@@ -25,6 +25,6 @@ public final class InventorySchemaMigration implements ModuleSchemaMigration {
 
     @Override
     public void migrate() {
-        ModuleSchemaScript.apply(jdbc, "db/inventory.sql");
+        ModuleSchemaScript.apply(jdbc, SCHEMA);
     }
 }

@@ -22,9 +22,9 @@ const EMPTY_UUID = "00000000-0000-0000-0000-000000000000";
 export class CreateShipmentForOrderCommandHandler {
   public constructor(
     private readonly deps: {
-  db: ShipmentsDb;
-  clock: Clock;
-},
+      db: ShipmentsDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: CreateShipmentForOrderCommand): Promise<Result<string>> {
@@ -64,7 +64,7 @@ export function createShipmentsOrderStockReservedIntegrationEventHandler(
     async handle(integrationEvent: OrderStockReservedIntegrationEvent): Promise<void> {
       const res = await handler.handle({
         customerId: integrationEvent.customerId ?? null,
-          orderId: integrationEvent.orderId,
+        orderId: integrationEvent.orderId,
         orderNumber: integrationEvent.orderNumber,
         recipientName: integrationEvent.recipientName,
         shippingStreet: integrationEvent.shippingStreet,

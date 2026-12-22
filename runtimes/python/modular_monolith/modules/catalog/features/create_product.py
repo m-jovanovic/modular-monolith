@@ -59,6 +59,7 @@ class CreateProductCommandHandler:
             check_unit_price(v, command.unit_price)
             .not_empty("Currency", command.currency)
             .exact_length("Currency", command.currency, 3)
+            .exact_length("Currency", command.currency.strip().upper(), 3)
             .greater_than("WeightGrams", command.weight_grams, 0)
             .less_than_or_equal("WeightGrams", command.weight_grams, INT32_MAX)
             .build_error()
@@ -136,7 +137,7 @@ def register_create_product_endpoint(
                 name=body.name,
                 description=body.description or "",
                 unit_price=body.unitPrice,
-                currency=body.currency or "",
+                currency=body.currency if body.currency is not None else "USD",
                 weight_grams=body.weightGrams,
                 publish_immediately=body.publishImmediately,
             )

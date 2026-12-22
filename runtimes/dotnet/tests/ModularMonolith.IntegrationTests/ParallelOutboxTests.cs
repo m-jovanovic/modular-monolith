@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using Dapper;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -20,7 +21,7 @@ namespace ModularMonolith.IntegrationTests;
 /// <summary>
 /// Runs the real outbox workers, in-memory event bus and inbox of one small module (schema <c>relay</c>) against
 /// PostgreSQL: several workers dispatch every message exactly once, and one worker with one consumer keeps the
-/// outbox order.
+/// outbox order. A message that uses up its attempts is parked until an operator retries it.
 /// </summary>
 public sealed class ParallelOutboxTests : IAsyncLifetime
 {
@@ -46,8 +47,12 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
 
     public sealed record RelayedIntegrationEvent(Guid Id, DateTime OccurredOnUtc, int Sequence) : IntegrationEvent(Id, OccurredOnUtc);
 
+    public sealed record PoisonDomainEvent(Guid Id, DateTime OccurredOnUtc) : DomainEvent(Id, OccurredOnUtc);
+
     private sealed class Relay : Entity
     {
+        public void EmitPoison(Guid id) => Raise(new PoisonDomainEvent(id, DateTime.UtcNow));
+
         public void Emit(int count)
         {
             DateTime start = DateTime.UtcNow.AddMinutes(-1);
@@ -80,6 +85,11 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
         /// </summary>
         public async Task DispatchAsync(int sequence, CancellationToken cancellationToken)
         {
+            if (sequence < 0)
+            {
+                throw new InvalidOperationException("x\0" + new string('a', 1997) + "\U0001F600tail");
+            }
+
             int dispatching = Interlocked.Increment(ref _dispatching);
             InterlockedMax(ref _maxDispatching, dispatching);
             try
@@ -140,9 +150,84 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
         }
     }
 
+    /// <summary>One handler succeeds at once, the other fails until the test repairs it.</summary>
+    public sealed class PoisonState
+    {
+        private int _healthyCalls;
+        private int _brokenCalls;
+        private volatile bool _repaired;
+
+        public int HealthyCalls => Volatile.Read(ref _healthyCalls);
+
+        public int BrokenCalls => Volatile.Read(ref _brokenCalls);
+
+        public void Repair() => _repaired = true;
+
+        public void HandleHealthy() => Interlocked.Increment(ref _healthyCalls);
+
+        public void HandleBroken()
+        {
+            Interlocked.Increment(ref _brokenCalls);
+            if (!_repaired)
+            {
+                throw new InvalidOperationException("Still broken.");
+            }
+        }
+    }
+
+    public sealed class HealthyPoisonHandler(PoisonState state) : DomainEventHandler<PoisonDomainEvent>
+    {
+        public override Task Handle(PoisonDomainEvent domainEvent, CancellationToken cancellationToken = default)
+        {
+            state.HandleHealthy();
+            return Task.CompletedTask;
+        }
+    }
+
+    public sealed class BrokenPoisonHandler(PoisonState state) : DomainEventHandler<PoisonDomainEvent>
+    {
+        public override Task Handle(PoisonDomainEvent domainEvent, CancellationToken cancellationToken = default)
+        {
+            state.HandleBroken();
+            return Task.CompletedTask;
+        }
+    }
+
     public Task InitializeAsync() => _postgres.StartAsync();
 
     public Task DisposeAsync() => _postgres.DisposeAsync().AsTask();
+
+    [Fact]
+    public async Task FailureText_FitsTheErrorColumnWithoutBreakingTheBatch()
+    {
+        using IHost host = await StartHostAsync(new Probe(1, requireOverlap: false), 1, 1);
+        try
+        {
+            await using NpgsqlConnection connection = await host.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
+            Guid id = Guid.NewGuid();
+            await connection.ExecuteAsync(
+                """
+                INSERT INTO relay.outbox_messages (id, type, content, occurred_on_utc)
+                VALUES (@id, 'RelayedDomainEvent.v1', '{"sequence":-1}', now())
+                """, new { id });
+            await EmitAsync(host, 1);
+            using CancellationTokenSource timeout = new(TestTimeout);
+            string? error;
+            while ((error = await connection.ExecuteScalarAsync<string>(
+                "SELECT error FROM relay.outbox_messages WHERE id = @id", new { id })) is null)
+            {
+                await Task.Delay(20, timeout.Token);
+            }
+
+            Assert.DoesNotContain('\0', error);
+            Assert.EndsWith("\U0001F600", error, StringComparison.Ordinal);
+            await host.Services.GetRequiredService<Probe>().AllConsumed;
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
 
     [Fact]
     public async Task SeveralWorkers_DispatchEveryMessageExactlyOnce_WithAtLeastTwoInFlightAtTheSameTime()
@@ -199,15 +284,95 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task ParkedMessage_IsListedAndCounted_AndRetriedWithoutRepeatingTheHandlersThatRan()
+    {
+        long parkedCount = 0;
+        using MeterListener listener = new();
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (instrument is { Name: "outbox.parked", Unit: "{message}", Meter.Name: OutboxTelemetry.MeterName })
+            {
+                meterListener.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+        {
+            if (tags.ToArray().Contains(new KeyValuePair<string, object?>("context", nameof(RelayDbContext))))
+            {
+                Interlocked.Add(ref parkedCount, value);
+            }
+        });
+        listener.Start();
+
+        using IHost host = await StartHostAsync(new Probe(0, requireOverlap: false), outboxWorkers: 1, consumerConcurrency: 1, maxAttempts: 2);
+        try
+        {
+            OutboxRecovery recovery = host.Services.GetRequiredService<OutboxRecovery>();
+            PoisonState state = host.Services.GetRequiredService<PoisonState>();
+            Guid id = Guid.CreateVersion7();
+            await EmitAsync(host, relay => relay.EmitPoison(id));
+
+            FailedOutboxMessage parked = await WaitForParkedAsync(recovery);
+            Assert.Equal(id, parked.Id);
+            Assert.Equal("Relay", parked.Module);
+            Assert.Equal("PoisonDomainEvent.v1", parked.Type);
+            Assert.Equal(DateTimeKind.Utc, parked.OccurredOnUtc.Kind);
+            Assert.Equal(2, parked.Attempts);
+            Assert.Null(parked.NextAttemptOnUtc);
+            Assert.Equal("Still broken.", parked.Error);
+            Assert.Equal((1, 2), (state.HealthyCalls, state.BrokenCalls));
+            Assert.Equal(1, Interlocked.Read(ref parkedCount));
+
+            // The retry starts at attempt 1, so with 2 attempts one more failure parks the message again.
+            Assert.True((await recovery.RetryAsync("rELAY", id)).IsSuccess);
+            Assert.Equal(id, (await WaitForParkedAsync(recovery)).Id);
+            Assert.Equal((1, 3), (state.HealthyCalls, state.BrokenCalls));
+            Assert.Equal(2, Interlocked.Read(ref parkedCount));
+
+            state.Repair();
+            Assert.True((await recovery.RetryAsync("Relay", id)).IsSuccess);
+            await WaitForEmptyOutboxAsync(host);
+            Assert.Equal((1, 4), (state.HealthyCalls, state.BrokenCalls));
+            Assert.Empty(await recovery.ListFailedAsync());
+
+            // A processed message, an unknown id and an unknown module cannot be retried.
+            Assert.Equal(ErrorType.NotFound, (await recovery.RetryAsync("Relay", id)).Error.Type);
+            Assert.Equal(ErrorType.NotFound, (await recovery.RetryAsync("Relay", Guid.NewGuid())).Error.Type);
+            Assert.Equal(ErrorType.NotFound, (await recovery.RetryAsync("Unknown", id)).Error.Type);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    private static async Task<FailedOutboxMessage> WaitForParkedAsync(OutboxRecovery recovery)
+    {
+        using CancellationTokenSource timeout = new(TestTimeout);
+        while (true)
+        {
+            FailedOutboxMessage? message = (await recovery.ListFailedAsync(timeout.Token)).SingleOrDefault();
+            if (message is { IsParked: true })
+            {
+                return message;
+            }
+
+            await Task.Delay(20, timeout.Token);
+        }
+    }
+
     /// <summary>All messages are written in one transaction, so the workers see them at once, after one pulse.</summary>
-    private static async Task EmitAsync(IHost host, int messages)
+    private static Task EmitAsync(IHost host, int messages) => EmitAsync(host, relay => relay.Emit(messages));
+
+    private static async Task EmitAsync(IHost host, Action<Relay> emit)
     {
         await using AsyncServiceScope scope = host.Services.CreateAsyncScope();
         DbSession session = scope.ServiceProvider.GetRequiredService<DbSession>();
         ModuleOutbox<RelayDbContext> outbox = scope.ServiceProvider.GetRequiredService<ModuleOutbox<RelayDbContext>>();
 
         Relay relay = new();
-        relay.Emit(messages);
+        emit(relay);
         await session.InTransactionAsync(() => outbox.AddAsync(session, CancellationToken.None, relay), CancellationToken.None);
     }
 
@@ -225,7 +390,7 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
         }
     }
 
-    private async Task<IHost> StartHostAsync(Probe probe, int outboxWorkers, int consumerConcurrency)
+    private async Task<IHost> StartHostAsync(Probe probe, int outboxWorkers, int consumerConcurrency, int maxAttempts = 10)
     {
         DefaultTypeMap.MatchNamesWithUnderscores = true;
 
@@ -234,6 +399,8 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Outbox:Workers"] = outboxWorkers.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["Outbox:MaxAttempts"] = maxAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["Outbox:RetryDelaySeconds"] = "0",
             ["EventBus:ConsumerConcurrency"] = consumerConcurrency.ToString(System.Globalization.CultureInfo.InvariantCulture)
         });
 
@@ -241,12 +408,16 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
         builder.Services.AddSingleton<OutboxSerializerRegistry>();
         builder.Services.AddSingleton<OutboxActivityTracker>();
         builder.Services.AddSingleton<OutboxWorkerCount>();
+        builder.Services.AddSingleton<OutboxRecovery>();
         builder.Services.Configure<OutboxOptions>(builder.Configuration.GetSection(OutboxOptions.SectionName));
         builder.Services.AddEventBus(builder.Configuration);
         builder.Services.AddModuleDatabase<RelayDbContext>("Relay", "relay");
 
         builder.Services.AddSingleton(probe);
         builder.Services.AddScoped<IDomainEventHandler<RelayedDomainEvent>, RelayedDomainEventHandler>();
+        builder.Services.AddSingleton<PoisonState>();
+        builder.Services.AddScoped<IDomainEventHandler<PoisonDomainEvent>, HealthyPoisonHandler>();
+        builder.Services.AddScoped<IDomainEventHandler<PoisonDomainEvent>, BrokenPoisonHandler>();
         builder.Services.AddIdempotentIntegrationEventHandler<RelayedIntegrationEvent, RelayedIntegrationEventHandler, RelayDbContext>(
             "relay.relayed");
 

@@ -22,9 +22,9 @@ export function validateStartShipmentPicking(cmd: StartShipmentPickingCommand): 
 export class StartShipmentPickingCommandHandler {
   public constructor(
     private readonly deps: {
-  db: ShipmentsDb;
-  clock: Clock;
-},
+      db: ShipmentsDb;
+      clock: Clock;
+    },
   ) {}
 
   public async handle(command: StartShipmentPickingCommand): Promise<Result<void>> {

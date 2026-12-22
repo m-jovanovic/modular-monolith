@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import APIRouter, Response
@@ -16,11 +15,6 @@ from modular_monolith.modules.inventory.features.get_stock_items import (
     map_stock_row,
     serialize_stock,
 )
-
-
-@dataclass(frozen=True)
-class GetStockByProductQuery:
-    product_id: UUID
 
 
 class GetStockByProductQueryHandler:

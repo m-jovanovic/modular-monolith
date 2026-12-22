@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import dataclass
 from uuid import UUID
 
+from modular_monolith.common.domain import Result
 from modular_monolith.common.event_bus.dispatcher import DeadLetterItem, SubscriptionDispatcher
 from modular_monolith.common.event_bus.events import EventBus
 from modular_monolith.common.event_bus.subscriptions import Subscriptions
@@ -19,6 +20,8 @@ class SubscriptionTelemetry:
     delivered_count: int
     retried_count: int
     dead_lettered_count: int
+    # The depth of the broker dead-letter queue; zero in memory.
+    dead_letter_queue_messages: int
 
 
 @dataclass(frozen=True)
@@ -57,6 +60,7 @@ class EventBusDiagnostics:
                 delivered_count=s.delivered,
                 retried_count=s.retried,
                 dead_lettered_count=s.dead_lettered,
+                dead_letter_queue_messages=await self._bus.dead_letter_count(s.name),
             )
             for s in self._subscriptions.all()
         ]
@@ -74,9 +78,17 @@ class EventBusDiagnostics:
         """Dead-lettered deliveries, newest first."""
         return sorted(self._dispatcher.dead_letters(), key=lambda d: d.failed_at_utc, reverse=True)
 
-    async def replay_dead_letter(self, dead_letter_id: UUID) -> bool:
-        """Runs the dead-lettered delivery's handler again in this process."""
+    async def replay_dead_letter(self, dead_letter_id: UUID) -> Result[None]:
+        """Runs the dead-lettered delivery's handler again in this process. Fails with NOT_FOUND for an unknown
+        id, and with CONFLICT and the handler's error when it used up its attempts again."""
         return await self._dispatcher.replay(dead_letter_id, self._bus.transport_name)
+
+    async def redrive(self, subscription_name: str) -> int | None:
+        """Moves a subscription's broker dead letters back to its queue and returns how many it moved, or None
+        for an unknown name. Raises when the broker is unreachable or fails midway."""
+        if not any(s.name == subscription_name for s in self._subscriptions.all()):
+            return None
+        return await self._bus.redrive(subscription_name)
 
     async def wait_for_idle(self, timeout_seconds: float = 10.0) -> bool:
         loop = asyncio.get_running_loop()

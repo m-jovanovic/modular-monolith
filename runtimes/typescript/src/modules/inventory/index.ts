@@ -24,7 +24,7 @@ import { createProductPublishedIntegrationEventHandler, ProvisionStockItemComman
 import { DemoOpeningStock } from "./features/demo-opening-stock.js";
 import { createInventoryOrderCancellationAcceptedIntegrationEventHandler, ReleaseOrderStockCommandHandler } from "./features/release-order-stock.js";
 import { RestockItemCommandHandler, registerRestockItemEndpoint } from "./features/restock-item.js";
-import type { LowStockDetectedDomainEvent, OrderStockRejectedDomainEvent, OrderStockReservedDomainEvent, ReservedLineSnapshot } from "./domain/index.js";
+import type { ReservedLineSnapshot } from "./domain/index.js";
 import { migrateInventoryModule } from "./database/migrations.js";
 import { INVENTORY_SCHEMA } from "./database/schema.js";
 
@@ -100,17 +100,18 @@ export function registerInventoryModule(deps: {
   const domainHandlers: readonly DomainEventHandler[] = [
     createOrderStockReservedDomainEventHandler({
       eventBus: deps.eventBus,
-    }) as DomainEventHandler<OrderStockReservedDomainEvent> as DomainEventHandler,
+    }),
     createOrderStockRejectedDomainEventHandler({
       eventBus: deps.eventBus,
-    }) as DomainEventHandler<OrderStockRejectedDomainEvent> as DomainEventHandler,
+    }),
     createLowStockDetectedDomainEventHandler({
       eventBus: deps.eventBus,
-    }) as DomainEventHandler<LowStockDetectedDomainEvent> as DomainEventHandler,
+    }),
   ];
 
   const outboxProcessor = new ModuleOutboxProcessor({
     pool: deps.pool,
+    moduleName: "Inventory",
     schemaName: INVENTORY_SCHEMA,
     contextName: "InventoryDbContext",
     signal: wakeupSignal,
@@ -219,9 +220,7 @@ export function registerInventoryInboxSubscriptions(deps: {
     schemaName: deps.schemaName,
     eventTypeName: "ProductDiscontinuedIntegrationEvent",
     name: "inventory.product-discontinued",
-    handler: createProductDiscontinuedIntegrationEventHandler(
-        deps.markStockDiscontinuedHandler,
-      ),
+    handler: createProductDiscontinuedIntegrationEventHandler(deps.markStockDiscontinuedHandler),
   });
 
   subscribeIdempotent<OrderPlacedIntegrationEvent>(deps.subscriptions, {
@@ -237,9 +236,7 @@ export function registerInventoryInboxSubscriptions(deps: {
     schemaName: deps.schemaName,
     eventTypeName: "OrderCancellationAcceptedIntegrationEvent",
     name: "inventory.order-cancellation-accepted",
-    handler: createInventoryOrderCancellationAcceptedIntegrationEventHandler(
-        deps.releaseOrderStockHandler,
-      ),
+    handler: createInventoryOrderCancellationAcceptedIntegrationEventHandler(deps.releaseOrderStockHandler),
   });
 
   subscribeIdempotent<ShipmentDispatchedIntegrationEvent>(deps.subscriptions, {
@@ -247,9 +244,7 @@ export function registerInventoryInboxSubscriptions(deps: {
     schemaName: deps.schemaName,
     eventTypeName: "ShipmentDispatchedIntegrationEvent",
     name: "inventory.shipment-dispatched",
-    handler: createInventoryShipmentDispatchedIntegrationEventHandler(
-        deps.commitDispatchedStockHandler,
-      ),
+    handler: createInventoryShipmentDispatchedIntegrationEventHandler(deps.commitDispatchedStockHandler),
   });
 }
 

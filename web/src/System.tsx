@@ -1,5 +1,12 @@
 import { useEffect, useState } from 'react';
-import { api, type ArchitectureSnapshot, type Order, type ReadinessReport } from './api';
+import {
+  api,
+  type ArchitectureSnapshot,
+  type DeadLetterItem,
+  type FailedOutboxMessage,
+  type Order,
+  type ReadinessReport
+} from './api';
 import { ActionForm, Badge, Empty, Title, type ScreenProps } from './ui';
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -12,16 +19,25 @@ export default function System({
   seeded
 }: ScreenProps & { seeded: boolean }) {
   const [arch, setArch] = useState<ArchitectureSnapshot>();
+  const [deadLetters, setDeadLetters] = useState<DeadLetterItem[]>([]);
+  const [failedEvents, setFailedEvents] = useState<FailedOutboxMessage[]>([]);
   const [ready, setReady] = useState<ReadinessReport>();
   const [error, setError] = useState('');
   const [revision, reload] = useState(0);
   const [results, setResults] = useState<Order[]>([]);
   useEffect(() => {
     let active = true;
-    Promise.all([api.getArchitecture(), api.getReadiness()])
-      .then(([snapshot, health]) => {
+    Promise.all([
+      api.getArchitecture(),
+      api.getReadiness(),
+      api.getDeadLetters(token),
+      api.getFailedOutbox(token)
+    ])
+      .then(([snapshot, health, undelivered, failed]) => {
         if (active) {
           setArch(snapshot);
+          setDeadLetters(undelivered);
+          setFailedEvents(failed);
           setReady(health);
           setError('');
         }
@@ -32,7 +48,13 @@ export default function System({
     return () => {
       active = false;
     };
-  }, [revision]);
+  }, [revision, token]);
+  const recovered = async (message: string) => {
+    done(message);
+    // The outbox and the consumers work in the background, so give them a moment before reading their state.
+    await delay(500);
+    reload((n) => n + 1);
+  };
   return (
     <>
       <Title
@@ -101,29 +123,82 @@ export default function System({
               </tbody>
             </table>
           </div>
+          {arch.eventBus.subscriptions
+            .filter((s) => s.deadLetterQueueMessages > 0)
+            .map((s) => (
+              <div className="detail" key={s.subscriptionName}>
+                <strong>{s.subscriptionName}</strong>
+                <p>Messages in the RabbitMQ dead-letter queue: {s.deadLetterQueueMessages}</p>
+                {can('system:manage') && (
+                  <ActionForm
+                    submit="Move back to queue"
+                    done={recovered}
+                    save={async () => {
+                      const { moved } = await api.redriveSubscription(s.subscriptionName, token);
+                      return `Messages moved back to the queue: ${moved}.`;
+                    }}
+                  />
+                )}
+              </div>
+            ))}
           <div className="panel-heading">
             <h3>Dead letters</h3>
           </div>
-          {arch.eventBus.deadLetters.length ? (
-            arch.eventBus.deadLetters.map((d) => (
+          {deadLetters.length ? (
+            deadLetters.map((d) => (
               <div className="detail" key={d.id}>
                 <strong>{d.subscriptionName}</strong>
                 <p>{d.errorMessage}</p>
-                <ActionForm
-                  submit="Replay message"
-                  done={(m) => {
-                    done(m);
-                    reload((n) => n + 1);
-                  }}
-                  save={async () => {
-                    await api.replayDeadLetter(d.id, token);
-                    return 'Message queued for replay.';
-                  }}
-                />
+                {can('system:manage') && (
+                  <ActionForm
+                    submit="Replay message"
+                    done={(m) => {
+                      done(m);
+                      reload((n) => n + 1);
+                    }}
+                    save={async () => {
+                      await api.replayDeadLetter(d.id, token);
+                      return 'Message replayed.';
+                    }}
+                  />
+                )}
               </div>
             ))
           ) : (
             <Empty>No messages awaiting replay.</Empty>
+          )}
+        </section>
+      )}
+      {arch && (
+        <section className="panel">
+          <div className="panel-heading">
+            <h2>Failed events</h2>
+          </div>
+          {failedEvents.length ? (
+            failedEvents.map((m) => (
+              <div className="detail" key={m.id}>
+                <strong>
+                  {m.module} · {m.type}
+                </strong>
+                <p>{m.error}</p>
+                <small>
+                  Failed attempts: {m.attempts}.{' '}
+                  {m.isParked ? 'Stopped until someone retries it.' : 'Will be retried automatically.'}
+                </small>
+                {can('system:manage') && (
+                  <ActionForm
+                    submit="Retry event"
+                    done={recovered}
+                    save={async () => {
+                      await api.retryOutboxMessage(m.module, m.id, token);
+                      return 'Event queued for another attempt.';
+                    }}
+                  />
+                )}
+              </div>
+            ))
+          ) : (
+            <Empty>Every event has been published.</Empty>
           )}
         </section>
       )}

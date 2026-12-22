@@ -74,33 +74,27 @@ impl UsersModule {
         });
 
         let mut routes = OutboxRoutes::default();
-        let m = Arc::clone(&module);
+        let pool = ctx.pool.clone();
+        let bus = Arc::clone(&ctx.event_bus);
         routes.on(
             UserRegisteredDomainEvent::EVENT_TYPE,
             "UserRegisteredDomainEventHandler",
             move |id, at, ev: UserRegisteredDomainEvent| {
-                let m = Arc::clone(&m);
+                let pool = pool.clone();
+                let bus = Arc::clone(&bus);
                 async move {
-                    UserRegisteredDomainEventHandler::handle(
-                        &m.pool,
-                        m.event_bus.as_ref(),
-                        id,
-                        at,
-                        ev,
-                    )
-                    .await
+                    UserRegisteredDomainEventHandler::handle(&pool, bus.as_ref(), id, at, ev).await
                 }
             },
         );
-        let m = Arc::clone(&module);
+        let bus = Arc::clone(&ctx.event_bus);
         routes.on(
             UserProfileUpdatedDomainEvent::EVENT_TYPE,
             "UserProfileUpdatedDomainEventHandler",
             move |id, at, ev: UserProfileUpdatedDomainEvent| {
-                let m = Arc::clone(&m);
+                let bus = Arc::clone(&bus);
                 async move {
-                    UserProfileUpdatedDomainEventHandler::handle(m.event_bus.as_ref(), id, at, ev)
-                        .await
+                    UserProfileUpdatedDomainEventHandler::handle(bus.as_ref(), id, at, ev).await
                 }
             },
         );

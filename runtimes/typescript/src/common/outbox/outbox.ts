@@ -5,6 +5,7 @@ import type { Entity, IDomainEvent } from "../domain/index.js";
 import type { PgPool, PgPoolClient, SchemaTransactionContext } from "../database.js";
 import { logger } from "../logger.js";
 import { MetricNames, metrics } from "../metrics.js";
+import { toIsoUtc } from "../timestamps.js";
 
 const VALID_SCHEMA_REGEX = /^[a-z][a-z0-9_]*$/;
 
@@ -155,6 +156,49 @@ interface OutboxRow {
   readonly attempt_count: number;
 }
 
+const MAX_FAILED_LISTED = 100;
+
+/** An unprocessed outbox message whose last dispatch failed. */
+export interface FailedOutboxMessage {
+  readonly id: string;
+  readonly module: string;
+  readonly type: string;
+  readonly occurredOnUtc: string;
+  readonly attempts: number;
+  /** Every attempt is used up: the message stays until someone retries it. */
+  readonly isParked: boolean;
+  readonly nextAttemptOnUtc: string | null;
+  readonly error: string;
+}
+
+/** The failed messages of every module, parked ones first, then newest first. */
+export async function listFailedOutboxMessages(processors: readonly ModuleOutboxProcessor[]): Promise<FailedOutboxMessage[]> {
+  const all: FailedOutboxMessage[] = [];
+  for (const processor of processors) {
+    all.push(...(await processor.listFailed()));
+  }
+  // The timestamps have one fixed-width format and the ids are lower-case, so both sort as text.
+  const descending = (a: string, b: string): number => (a < b ? 1 : a > b ? -1 : 0);
+  all.sort(
+    (a, b) =>
+      Number(b.isParked) - Number(a.isParked) || descending(a.occurredOnUtc, b.occurredOnUtc) || descending(a.id, b.id),
+  );
+  return all.slice(0, MAX_FAILED_LISTED);
+}
+
+/**
+ * Makes a failed message of the named module due now and wakes its outbox. Resolves to false when the module
+ * is unknown or the message is not a failed, unprocessed one.
+ */
+export async function retryFailedOutboxMessage(
+  processors: readonly ModuleOutboxProcessor[],
+  moduleName: string,
+  messageId: string,
+): Promise<boolean> {
+  const processor = processors.find((p) => p.moduleName.toLowerCase() === moduleName.toLowerCase());
+  return processor === undefined ? false : processor.retryFailed(messageId);
+}
+
 export interface OutboxOptions {
   readonly maxAttempts: number;
   readonly retryDelaySeconds: number;
@@ -200,6 +244,7 @@ export class ModuleOutboxProcessor {
   private static readonly BATCH_SIZE = 25;
   private static readonly FALLBACK_POLL_MS = 2000;
 
+  public readonly moduleName: string;
   private readonly pool: PgPool;
   private readonly schemaName: string;
   private readonly contextName: string;
@@ -214,6 +259,7 @@ export class ModuleOutboxProcessor {
 
   public constructor(params: {
     pool: PgPool;
+    moduleName: string;
     schemaName: string;
     contextName: string;
     signal: OutboxWakeupSignal;
@@ -225,6 +271,7 @@ export class ModuleOutboxProcessor {
     if (!VALID_SCHEMA_REGEX.test(params.schemaName)) {
       throw new Error(`Invalid schema name '${params.schemaName}'.`);
     }
+    this.moduleName = params.moduleName;
     this.pool = params.pool;
     this.schemaName = params.schemaName;
     this.contextName = params.contextName;
@@ -360,6 +407,9 @@ export class ModuleOutboxProcessor {
           );
         } else {
           metrics.add(MetricNames.outboxFailed, 1, { context: this.contextName });
+          if (row.attempt_count + 1 >= this.options.maxAttempts) {
+            metrics.add(MetricNames.outboxParked, 1, { context: this.contextName });
+          }
           this.logFailure(row, errorMessage);
           await client.query(
             `UPDATE ${this.schemaName}.outbox_messages
@@ -379,6 +429,55 @@ export class ModuleOutboxProcessor {
       client.release();
       this.activityTracker.exitBatch();
     }
+  }
+
+  /** This module's failed messages in the order of `listFailedOutboxMessages`. */
+  public async listFailed(): Promise<FailedOutboxMessage[]> {
+    const { maxAttempts } = this.options;
+    const res = await this.pool.query<{
+      id: string;
+      type: string;
+      occurred_on_utc: Date;
+      attempt_count: number;
+      next_attempt_on_utc: Date | null;
+      error: string;
+    }>(
+      `SELECT id, type, occurred_on_utc, attempt_count, next_attempt_on_utc, coalesce(error, '') AS error
+       FROM ${this.schemaName}.outbox_messages
+       WHERE processed_on_utc IS NULL AND attempt_count > 0
+       ORDER BY (attempt_count >= $1) DESC, occurred_on_utc DESC, id DESC
+       LIMIT $2`,
+      [maxAttempts, MAX_FAILED_LISTED],
+    );
+    return res.rows.map((row) => {
+      const isParked = row.attempt_count >= maxAttempts;
+      return {
+        id: row.id,
+        module: this.moduleName,
+        type: row.type,
+        occurredOnUtc: toIsoUtc(row.occurred_on_utc),
+        attempts: row.attempt_count,
+        isParked,
+        nextAttemptOnUtc: isParked || row.next_attempt_on_utc === null ? null : toIsoUtc(row.next_attempt_on_utc),
+        error: row.error,
+      };
+    });
+  }
+
+  /** Makes a failed message due now and wakes a worker; false when it is processed, has not failed or is unknown. */
+  public async retryFailed(messageId: string): Promise<boolean> {
+    // The attempt count stays above zero, so the handlers that already ran are still skipped.
+    const res = await this.pool.query(
+      `UPDATE ${this.schemaName}.outbox_messages
+       SET attempt_count = LEAST(1, $2 - 1), next_attempt_on_utc = NULL
+       WHERE id = $1 AND processed_on_utc IS NULL AND attempt_count > 0`,
+      [messageId, this.options.maxAttempts],
+    );
+    if (res.rowCount === 0) {
+      return false;
+    }
+    this.signal.pulse();
+    return true;
   }
 
   private async dispatch(client: PgPoolClient, row: OutboxRow): Promise<void> {

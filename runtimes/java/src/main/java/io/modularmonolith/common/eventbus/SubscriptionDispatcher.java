@@ -1,5 +1,7 @@
 package io.modularmonolith.common.eventbus;
 
+import io.modularmonolith.common.domain.DomainError;
+import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.Uuids;
 import io.modularmonolith.common.eventbus.EventBusSubscriptions.Subscription;
 import io.modularmonolith.common.telemetry.Metrics;
@@ -8,6 +10,7 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -72,17 +75,23 @@ public final class SubscriptionDispatcher {
         }
     }
 
-    /** Runs a dead letter's handler again. {@code false} when no dead letter has that id. */
-    public boolean replay(UUID deadLetterId, String transport) {
+    /** Runs a dead letter's handler again. Empty when no dead letter has that id. */
+    public Optional<Result<Void>> replay(UUID deadLetterId, String transport) {
         StoredDeadLetter stored = deadLetters.values().stream()
                 .filter(d -> d.item().id().equals(deadLetterId))
                 .findFirst()
                 .orElse(null);
         if (stored == null) {
-            return false;
+            return Optional.empty();
         }
-        deliver(stored.subscription(), stored.event(), null, transport);
-        return true;
+        if (deliver(stored.subscription(), stored.event(), null, transport)) {
+            return Optional.of(Result.success());
+        }
+        // The failed replay replaced the stored item, so it carries the latest error.
+        DeadLetterKey key = new DeadLetterKey(stored.event().id(), stored.subscription().name());
+        String error = deadLetters.getOrDefault(key, stored).item().errorMessage();
+        return Optional.of(Result.failure(
+                DomainError.conflict("EventBus.ReplayFailed", "The handler failed again: " + error)));
     }
 
     private boolean deliverWithRetry(

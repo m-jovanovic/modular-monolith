@@ -4,11 +4,11 @@ using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Npgsql;
 using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Orders.Domain.Orders;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Orders.Features.Orders;
 
@@ -100,7 +100,8 @@ internal sealed class GetOrderByIdQueryHandler(NpgsqlDataSource dataSource)
 
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(Sql(where), query);
+        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(
+            new CommandDefinition(Sql(where), query, cancellationToken: cancellationToken));
         OrderHeadRow? head = await multi.ReadSingleOrDefaultAsync<OrderHeadRow>();
         if (head is null)
         {
@@ -144,7 +145,8 @@ internal sealed class GetOrderByIdQueryHandler(NpgsqlDataSource dataSource)
             oi.unit_price AS UnitPrice,
             oi.line_total AS LineTotal
         FROM orders.order_items oi
-        WHERE oi.order_id = @OrderId
+        JOIN orders.orders o ON o.id = oi.order_id
+        {where}
         ORDER BY oi.sku ASC;
         """;
 }

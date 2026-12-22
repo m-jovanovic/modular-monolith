@@ -1,21 +1,79 @@
 using System.Net;
 using Dapper;
 using Microsoft.Extensions.DependencyInjection;
-using Npgsql;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using ModularMonolith.Common;
+using ModularMonolith.Common.Auth;
 using ModularMonolith.Common.Outbox;
 using ModularMonolith.Modules.Catalog.Database;
 using ModularMonolith.Modules.Catalog.Features.Categories;
 using ModularMonolith.Modules.Inventory.Features.Reservations;
 using ModularMonolith.Modules.Inventory.Features.Stock;
+using ModularMonolith.Modules.Orders.Database;
 using ModularMonolith.Modules.Orders.Features.Orders;
 using ModularMonolith.Modules.Shipments.Features.Shipments;
+using Npgsql;
 using Xunit;
 
 namespace ModularMonolith.IntegrationTests;
 
 public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClassFixture<ModularMonolithWebAppFactory>
 {
+    [Fact]
+    public async Task ConcurrentFirstSignIns_ResolveOneAccountWithoutLinkingByEmail()
+    {
+        string key = Guid.NewGuid().ToString("N");
+        ExternalIdentityInfo identity = new($"example|{key}", $"{key}@example.test", "First", "Login");
+        Guid[] ids = await Task.WhenAll(Enumerable.Range(0, 6).Select(async _ =>
+        {
+            await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+            IPermissionService permissions = scope.ServiceProvider.GetRequiredService<IPermissionService>();
+            return (await permissions.GetOrProvisionExternalUserAsync(identity)).ValueOrThrow.UserId;
+        }));
+        Assert.Single(ids.Distinct());
+
+        await using AsyncServiceScope other = factory.Services.CreateAsyncScope();
+        IPermissionService service = other.ServiceProvider.GetRequiredService<IPermissionService>();
+        var existing = await service.GetOrProvisionExternalUserAsync(identity with { Email = "changed@example.test" });
+        Assert.Equal(identity.Email, existing.ValueOrThrow.Email);
+        var conflict = await service.GetOrProvisionExternalUserAsync(identity with { IdentityId = $"other|{key}" });
+        Assert.Equal("Users.EmailAlreadyInUse", conflict.Error.Code);
+    }
+
+    [Fact]
+    public async Task Readiness_RejectsAMissingSchemaOnAReachableDatabase()
+    {
+        ServiceCollection services = new();
+        services.AddLogging();
+        services.AddSingleton(factory.Services.GetRequiredService<NpgsqlDataSource>());
+        services.AddModuleDatabase<CatalogDbContext>("Missing", "missing_schema");
+        await using ServiceProvider provider = services.BuildServiceProvider();
+
+        HealthReport report = await provider.GetRequiredService<HealthCheckService>().CheckHealthAsync();
+        HealthReportEntry entry = report.Entries["schema:missing_schema"];
+        Assert.Equal(HealthStatus.Unhealthy, entry.Status);
+        Assert.Null(entry.Exception);
+    }
+
+    [Fact]
+    public async Task SagaTransitions_AtTheSameTimestamp_PersistStatusAndLateTrackingDetails()
+    {
+        using HttpClient admin = await factory.CreateAuthenticatedClientAsync("admin@example.com", "Demo!Admin123");
+        using HttpClient buyer = await factory.CreateAuthenticatedClientAsync("buyer@example.com", "Demo!Buyer123");
+        Guid productId = await CreateStockedProductAsync(admin, admin, "TICK", 3);
+        Guid id = await PlaceOrderAsync(buyer, productId, 1, idempotencyKey: null);
+        await factory.WaitForAsyncProcessingAsync();
+
+        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+        OrdersDb db = scope.ServiceProvider.GetRequiredService<OrdersDb>();
+        await db.ApplySagaChangeAsync(id, o => o.MarkDelivered(o.UpdatedAtUtc), CancellationToken.None);
+        await db.ApplySagaChangeAsync(id, o => o.MarkShipped("DHL", "TRACK", o.UpdatedAtUtc), CancellationToken.None);
+
+        OrderResponse order = (await buyer.GetFromJsonAsync<OrderResponse>($"/api/orders/{id}"))!;
+        Assert.Equal("Delivered", order.Status);
+        Assert.Equal("TRACK", order.TrackingCode);
+    }
+
     [Fact]
     public async Task PlaceOrder_WithTheSameIdempotencyKey_CreatesOneOrder()
     {
@@ -56,7 +114,10 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
             .Items.Single(s => s.OrderId == orderId);
         Assert.Matches("^SHP-\\d{8}-[0-9A-F]{12}$", shipment.ShipmentNumber);
 
-        Assert.Equal(HttpStatusCode.NoContent, (await warehouse.PostAsync($"/api/shipments/{shipment.Id}/start-picking", null)).StatusCode);
+        string pick = $"/api/shipments/{shipment.Id}/start-picking";
+        HttpResponseMessage[] attempts = await Task.WhenAll(warehouse.PostAsync(pick, null), warehouse.PostAsync(pick, null));
+        Assert.Single(attempts, response => response.StatusCode == HttpStatusCode.NoContent);
+        Assert.Single(attempts, response => response.StatusCode == HttpStatusCode.Conflict);
         await factory.WaitForAsyncProcessingAsync();
 
         using HttpResponseMessage cancel = await buyer.PostAsJsonAsync($"/api/orders/{orderId}/cancel", new { reason = "Changed my mind" });

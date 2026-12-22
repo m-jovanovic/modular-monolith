@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { EVENT_BUS_IDS, OIDC_PROVIDER_IDS, getOidcProviderDescriptor, getRuntimeDescriptor } from "./banner.mjs";
+import { sortGoImports } from "./skeleton-edits.mjs";
 import { applySkeletonMode } from "./skeletons.mjs";
 import { copyCleanDirectory, extractTarGzBuffer, fetchBuffer } from "./tarball.mjs";
 import {
@@ -196,9 +197,12 @@ function applyProjectIdentity(root, runtime, projectName) {
   switch (runtime) {
     case "go": {
       const templateModule = "github.com/m-jovanovic/modular-monolith/runtimes/go";
-      replaceInFile(path.join(root, "go.mod"), `module ${templateModule}`, `module ${slug}`);
+      // Go reserves the module path "go".
+      const module = slug === "go" ? "go-app" : slug;
+      replaceInFile(path.join(root, "go.mod"), `module ${templateModule}`, `module ${module}`);
       for (const file of walkFiles(root).filter((f) => /\.(go|sh|ps1|md|ya?ml)$|Dockerfile$/.test(f))) {
-        replaceInFile(file, templateModule, slug, { required: false });
+        replaceInFile(file, templateModule, module, { required: false });
+        if (file.endsWith(".go")) fs.writeFileSync(file, sortGoImports(fs.readFileSync(file, "utf8")), "utf8");
       }
       break;
     }
@@ -309,6 +313,7 @@ export async function scaffoldProject({
         [dotnetSource, path.join(".config", "dotnet-tools.json")],
         [dotnetSource, "Directory.Build.props"],
         [dotnetSource, "Directory.Packages.props"],
+        [dotnetSource, path.join(".config", "dotnet-tools.json")],
         [sourceRoot, ".editorconfig"],
       ]) {
         const src = path.join(base, topFile);
@@ -430,6 +435,7 @@ export async function scaffoldProject({
     for (const docRel of [
       ["docs", "assets", "logo.svg"],
       ["docs", "assets", "banner.svg"],
+      ["docs", "cross-module-reports.md"],
       ["docs", "service-extraction-gateway.md"],
       ["docs", "pluggable-event-bus.md"],
       ["docs", "external-identity-providers.md"],
@@ -462,6 +468,7 @@ export async function scaffoldProject({
       buildDockerCompose({
         projectName,
         runtime: runtimeDescriptor.id,
+        mode,
         includeUi,
         authMode,
         oidcProvider: oidcProviderDescriptor?.id ?? null,

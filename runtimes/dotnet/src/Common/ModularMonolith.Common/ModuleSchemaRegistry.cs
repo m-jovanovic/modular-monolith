@@ -29,17 +29,19 @@ public sealed class ModuleSchemaRegistry
         ArgumentException.ThrowIfNullOrWhiteSpace(descriptor.ModuleName);
         ArgumentException.ThrowIfNullOrWhiteSpace(descriptor.SchemaName);
 
-        if (_modules.Any(m =>
-                string.Equals(m.SchemaName, descriptor.SchemaName, StringComparison.OrdinalIgnoreCase) &&
-                m.DbContextType != descriptor.DbContextType))
+        if (_modules.Contains(descriptor))
         {
-            throw new InvalidOperationException(
-                $"PostgreSQL schema '{descriptor.SchemaName}' is already owned by another module DbContext.");
+            return;
         }
 
-        if (_modules.All(m => m.DbContextType != descriptor.DbContextType))
+        if (_modules.Any(m => m.DbContextType == descriptor.DbContextType ||
+            string.Equals(m.ModuleName, descriptor.ModuleName, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(m.SchemaName, descriptor.SchemaName, StringComparison.OrdinalIgnoreCase)))
         {
-            _modules.Add(descriptor);
+            throw new InvalidOperationException(
+                $"Conflicting module registration for '{descriptor.ModuleName}' and schema '{descriptor.SchemaName}'.");
         }
+
+        _modules.Add(descriptor);
     }
 }

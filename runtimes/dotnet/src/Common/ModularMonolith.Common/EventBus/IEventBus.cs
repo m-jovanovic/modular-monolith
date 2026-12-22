@@ -1,3 +1,5 @@
+using ModularMonolith.Common.Domain;
+
 namespace ModularMonolith.Common.EventBus;
 
 /// <summary>
@@ -17,4 +19,13 @@ public interface IEventBus
 
     /// <summary>Messages waiting for, or being processed by, one subscription.</summary>
     ValueTask<int> GetPendingCountAsync(string subscriptionName, CancellationToken cancellationToken = default);
+
+    /// <summary>Messages in one subscription's broker dead-letter queue, or 0 while the broker is unreachable.</summary>
+    ValueTask<int> GetDeadLetterCountAsync(string subscriptionName, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Moves the messages in one subscription's broker dead-letter queue back to its queue and returns how many it
+    /// moved. The in-memory transport has no such queue.
+    /// </summary>
+    Task<Result<int>> RedriveAsync(string subscriptionName, CancellationToken cancellationToken = default);
 }

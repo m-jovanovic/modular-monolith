@@ -65,7 +65,7 @@ else
 
     READY=false
     for _ in $(seq 1 150); do
-      if docker exec "${CONTAINER_NAME}" pg_isready -U modular_monolith -d modular_monolith_test >/dev/null 2>&1; then
+      if docker exec "${CONTAINER_NAME}" pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith_test >/dev/null 2>&1; then
         READY=true
         break
       fi
@@ -81,7 +81,7 @@ else
     echo "==> [TypeScript] PostgreSQL 18 ready on 127.0.0.1:${HOST_PORT}"
   fi
 
-  echo "==> [TypeScript] Running Architecture, Unit & PostgreSQL Integration tests with >= 95% line coverage gate..."
+  echo "==> [TypeScript] Running Architecture, Unit & PostgreSQL Integration tests with the line coverage gate (test:coverage in package.json)..."
   npm run test:coverage
 fi
 

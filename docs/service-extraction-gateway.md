@@ -1,56 +1,72 @@
-# Zero-Downtime Module Extraction via the Traefik v3 Strangler-Fig Edge Gateway
+# Moving a Module into Its Own Service
 
-A Modular Monolith earns its keep when **95% of your domain runs with single-process velocity**, while the **5% with extreme contention or independent scaling** (for example, `Inventory` during flash-sale stock reservations) can be extracted into an independent service **without rewriting domain logic or breaking clients**.
+The module boundaries make this possible, but it is a project, not a setting. Pointing the gateway at a second copy of the app is **not** enough: both processes would run every module, share the RabbitMQ queues, and write to two different databases. [What goes wrong](#why-changing-the-upstream-is-not-enough) lists the results.
 
-The reference app places a cloud-native **Traefik v3 Strangler-Fig Reverse Proxy (`infra/gateway/traefik.yml` + `infra/gateway/dynamic/routes.yml`)** in front of the monolith from Day 1, complete with W3C OpenTelemetry trace propagation into `grafana/otel-lgtm`.
+Extract a module when you have a measured reason, such as separate scaling, separate deployment or a separate team. Until then, run more replicas of the whole app.
 
----
+## What the template gives you
 
-## 1. Day-1 Topology: One Monolith, Five Explicit Edge Routers
+| Already in place | What it saves you |
+| :--- | :--- |
+| Modules use each other only through `Contracts` | You can see every dependency you have to replace |
+| One PostgreSQL schema per module, no cross-schema SQL or foreign keys | The schema can move to another database |
+| Outbox, inbox and a RabbitMQ transport | Events survive a restart and duplicates are ignored |
+| A gateway route per module (`/api/<module>/*`) | Client URLs don't change |
 
-All external clients and the React 19 operations UI (`web`) talk exclusively to `gateway:8080` (`http://localhost:5000`), never directly to `api:8080`:
+Every runtime uses the same topics, payloads, schemas and HTTP API, so the new service can be in another language.
 
-| Traefik Router | Route Rule | Header Emitted | Upstream Env Var | Day-1 Target |
-| :--- | :--- | :--- | :--- | :--- |
-| `users-router` | `/api/users`, `/api/users/*` | `X-ModularMonolith-Module: Users` | `USERS_UPSTREAM` | `http://api:8080` |
-| `catalog-router` | `/api/catalog`, `/api/catalog/*` | `X-ModularMonolith-Module: Catalog` | `CATALOG_UPSTREAM` | `http://api:8080` |
-| `inventory-router` | `/api/inventory`, `/api/inventory/*` | `X-ModularMonolith-Module: Inventory` | `INVENTORY_UPSTREAM` | `http://api:8080` |
-| `orders-router` | `/api/orders`, `/api/orders/*` | `X-ModularMonolith-Module: Orders` | `ORDERS_UPSTREAM` | `http://api:8080` |
-| `shipments-router` | `/api/shipments`, `/api/shipments/*` | `X-ModularMonolith-Module: Shipments` | `SHIPMENTS_UPSTREAM` | `http://api:8080` |
-| `system-router` | Everything else (`PathPrefix(/)`, priority 1): `/health`, `/ready`, `/openapi/*`, `/api/system/*` | `X-ModularMonolith-Module: System` | `SYSTEM_UPSTREAM` | `http://api:8080` |
+## What you have to add first
 
-Because Traefik watches `/etc/traefik/dynamic/routes.yml` (`watch: true`) and exports OTLP HTTP spans (`serviceName: ModularMonolith.Gateway` -> `http://otel-lgtm:4318/v1/traces`), every incoming HTTP request starts a unified distributed trace at the edge gateway before crossing into the monolith, outbox, event bus, inbox, and PostgreSQL 18.
+1. **A way to run only some modules in a process.** Every process currently starts all five. The setting has to control the module's endpoints, event subscriptions, outbox workers, migrations and `/ready` check. Refuse to start with a partial list on the in-memory bus, because events would never reach the other process.
+2. **Permissions over HTTP.** Each request reads the user's permissions from the `users` schema, which the new service doesn't have. Add an endpoint that returns the caller's permissions, and call it from the new service with a short cache.
+3. **A replacement for each synchronous call.** `Orders` calls `CatalogPublicApi` in-process when an order is placed. If either of them moves, that call becomes HTTP, with a timeout and a decision about what happens when it fails. `Inventory` and `Shipments` have no such call, so they are the easiest to move.
+4. **A test that runs both processes.** Place orders through the gateway and check that each one reaches a final status and that stock never goes negative.
 
----
+## Steps, with Inventory as the example
 
-## 2. Four-Step Module Extraction Playbook (Even Across Languages!)
+The module's API is unavailable from step 2 until step 5. Orders placed in that time wait in RabbitMQ and stay in `PendingStock` until the new service starts. Rehearse this on a copy of your data.
 
-Because the app already enforces:
-1. **Zero cross-module internal project/package references**,
-2. **Exclusive PostgreSQL schemas (`0` tables in `public`, zero cross-schema SQL joins)**,
-3. **An event bus with an in-memory and a RabbitMQ transport, fed by a transactional outbox and consumed through an inbox**, and
-4. **6 wire-compatible runtime implementations (`.NET 11`, `Rust`, `Go`, `TypeScript`, `Python`, `Java 27`)**,
+1. **Move the whole app to RabbitMQ** with `EVENTBUS_TRANSPORT=RabbitMq` and every module still running. This creates the durable queues, which then hold events for a module that isn't running. See [pluggable-event-bus.md](./pluggable-event-bus.md).
+2. **Restart the app without Inventory.** Nothing writes to the `inventory` schema any more. Events it hadn't published yet move with its outbox table.
+3. **Copy the schema.** Roles, extensions and other database-level objects are not in a schema dump:
 
-extracting a hot module like `Inventory`—even from a `.NET 11` monolith into a standalone `Rust` service—requires **zero client URL changes**:
+   ```sh
+   pg_dump --schema=inventory "$MONOLITH_DB_URL" | psql -v ON_ERROR_STOP=1 "$INVENTORY_DB_URL"
+   ```
 
-### Step 1 — Switch Async Topics to RabbitMQ
-Start every process with `EVENTBUS_TRANSPORT=RabbitMq` (see [pluggable-event-bus.md](./pluggable-event-bus.md)) so `product-published`, `order-placed`, `order-cancellation-accepted`, `order-stock-reserved`, `order-stock-rejected`, and `shipment-dispatched` flow through durable queues between processes, while `<schema>.outbox_messages` and `<schema>.inbox_message_consumers` stay unchanged. The RabbitMQ topology is the same in all six runtimes. Kafka or NATS would need their own `IEventBus` implementation.
+   The `catalog` schema also needs `CREATE EXTENSION pg_trgm` in the new database first.
+4. **Start the new service** with only Inventory, the new database, the same RabbitMQ and the same `JWT_SECRET_KEY` or `AUTH_OIDC_AUTHORITY`. It starts on the waiting events.
+5. **Point the gateway at it:**
 
-### Step 2 — Move the Module's PostgreSQL Schema
-Because `inventory.*` has zero foreign keys or SQL joins to `users`, `catalog`, `orders`, or `shipments`, replicate or dump `inventory` cleanly into its own PostgreSQL instance:
+   ```sh
+   INVENTORY_UPSTREAM=http://inventory-service:8080 docker compose up -d gateway
+   ```
 
-```sh
-pg_dump --schema=inventory "$MONOLITH_DB_URL" | psql "$INVENTORY_DB_URL"
-```
+   Compose recreates the gateway container for this, so all requests can fail for a moment.
+6. **Keep the old schema** until you are sure, then drop it.
 
-### Step 3 — Boot the Extracted Service (Same Language or Polyglot!)
-Spin up the extracted `inventory-service` container (for example, built from `runtimes/rust/Dockerfile` pointed at `$INVENTORY_DB_URL` and sharing the same `JWT_SECRET_KEY` or `AUTH_OIDC_AUTHORITY`).
+**Going back:** before step 4, start the app with all modules again. After step 4 the new database holds the latest stock, so you have to stop the service and copy the schema back. Changing the upstream alone would serve old data.
 
-### Step 4 — Flip One Environment Variable on `gateway`
-Point `/api/inventory/*` to the new service at the Traefik edge proxy:
+## Why changing the upstream is not enough
 
-```sh
-INVENTORY_UPSTREAM=http://inventory-service:8080 docker compose up -d gateway
-```
+This was tested with two Go processes on RabbitMQ, both running every module, with separate databases:
 
-If latency or error budgets regress, roll back in `<1 second` by restoring `INVENTORY_UPSTREAM=http://api:8080`.
+- Both processes read the same queues, so each event went to only one of them. Of 44 orders, 24 were confirmed and 20 stayed in `PendingStock`, with no warning and no dead letter.
+- Stock was reserved in both databases. A product with 2 units ended up with 4 reserved.
+- The administrator got `403` from the new process, because its `users` schema was empty.
+- With Catalog, orders kept using the price in the old database.
+
+## Gateway routes
+
+Traefik routes each path to an upstream that defaults to the app itself. It also starts the trace that continues through the outbox, event bus and inbox.
+
+| Route | Upstream variable |
+| :--- | :--- |
+| `/api/users/*` | `USERS_UPSTREAM` |
+| `/api/catalog/*` | `CATALOG_UPSTREAM` |
+| `/api/inventory/*` | `INVENTORY_UPSTREAM` |
+| `/api/orders/*` | `ORDERS_UPSTREAM` |
+| `/api/shipments/*` | `SHIPMENTS_UPSTREAM` |
+| Everything else (`/health`, `/ready`, `/openapi/*`, `/api/system/*`) | `SYSTEM_UPSTREAM` |
+
+Each route adds an `X-ModularMonolith-Module` header. The routes are in `infra/gateway/dynamic/routes.yml`.

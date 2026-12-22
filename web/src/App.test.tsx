@@ -192,12 +192,15 @@ describe('event delivery and recovery', () => {
                 retriedCount: 1,
                 deadLetteredCount: 1
               }
-            ],
-            deadLetters: dead
-              ? [{ id: 'evt-1', subscriptionName: 'shipments', errorMessage: 'Handler failed' }]
-              : []
+            ]
           }
         });
+      if (url === '/api/system/event-bus/dead-letters')
+        return jsonResponse(
+          dead
+            ? [{ id: 'evt-1', subscriptionName: 'shipments', errorMessage: 'Handler failed' }]
+            : []
+        );
       if (url.endsWith('/replay')) {
         dead = false;
         return jsonResponse(null, 204);
@@ -221,6 +224,78 @@ describe('event delivery and recovery', () => {
     unavailable = false;
     click('Refresh diagnostics');
     await waitFor(() => expect(screen.queryByText('Readiness unavailable')).toBeNull());
+  });
+
+  it('retries a parked event, moves broker dead letters back and shows why a replay failed again', async () => {
+    let parked = true;
+    let queued = 2;
+    localStorage.setItem(SESSION_KEY, JSON.stringify(ADMIN_SESSION));
+    const requests = installFetchMock((url) => {
+      if (url === '/api/system/architecture')
+        return jsonResponse({
+          runtime: 'go',
+          messagingTransport: 'rabbitmq',
+          eventBus: {
+            subscriptions: [
+              {
+                subscriptionName: 'orders.user-registered',
+                topicName: 'user-registered',
+                pendingMessages: 0,
+                deliveredCount: 0,
+                retriedCount: 0,
+                deadLetteredCount: 2,
+                deadLetterQueueMessages: queued
+              }
+            ]
+          }
+        });
+      if (url === '/api/system/event-bus/dead-letters')
+        return jsonResponse([
+          { id: 'evt-1', subscriptionName: 'shipments', errorMessage: 'Handler failed' }
+        ]);
+      if (url.endsWith('/replay'))
+        return jsonResponse({ detail: 'The handler failed again: still broken' }, 409);
+      if (url === '/api/system/outbox/failed')
+        return jsonResponse([
+          ...(parked
+            ? [{ id: 'msg-1', module: 'Orders', type: 'OrderPlacedDomainEvent.v1', attempts: 10, isParked: true, error: 'Outage' }]
+            : []),
+          { id: 'msg-2', module: 'Users', type: 'UserRegisteredDomainEvent.v1', attempts: 2, isParked: false, error: 'Timeout' }
+        ]);
+      if (url === '/api/system/outbox/Orders/msg-1/retry') {
+        parked = false;
+        return jsonResponse(null, 204);
+      }
+      if (url === '/api/system/event-bus/subscriptions/orders.user-registered/redrive') {
+        queued = 0;
+        return jsonResponse({ moved: 2 });
+      }
+      return undefined;
+    });
+    await boot();
+    visit('system');
+    await screen.findByText('Orders · OrderPlacedDomainEvent.v1');
+    expect(screen.getByText(/Stopped until someone retries it/)).toBeVisible();
+    expect(screen.getByText(/Will be retried automatically/)).toBeVisible();
+
+    click('Replay message');
+    await screen.findByText('The handler failed again: still broken');
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Retry event' })[0]);
+    await screen.findByText('Event queued for another attempt.');
+    await waitFor(() => expect(screen.queryByText('Orders · OrderPlacedDomainEvent.v1')).toBeNull(), {
+      timeout: 3000
+    });
+
+    click('Move back to queue');
+    await screen.findByText('Messages moved back to the queue: 2.');
+    await waitFor(
+      () => expect(screen.queryByRole('button', { name: 'Move back to queue' })).toBeNull(),
+      { timeout: 3000 }
+    );
+    const posts = requests.mock.calls.filter(([, init]) => init?.method === 'POST').map(([url]) => url);
+    expect(posts).toContain('/api/system/outbox/Orders/msg-1/retry');
+    expect(posts).toContain('/api/system/event-bus/subscriptions/orders.user-registered/redrive');
   });
 
   it('runs a single-unit allocation test only from the seeded diagnostics view', async () => {

@@ -37,6 +37,7 @@ class DispatchShipmentCommandHandler:
             .not_empty("Carrier", command.carrier)
             .max_length("Carrier", command.carrier, 80)
             .max_length("TrackingCode", command.tracking_code, 80)
+            .max_length("TrackingCode", (command.tracking_code or "").strip().upper(), 80)
             .build_error()
         )
         if err is not None:

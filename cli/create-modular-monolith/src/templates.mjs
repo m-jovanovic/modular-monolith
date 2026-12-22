@@ -103,9 +103,16 @@ export function buildKeycloakRealmJson() {
   )}\n`;
 }
 
+/** The gateway's upstream variables: one per module, plus the shared system routes. */
+function upstreamNames(mode) {
+  const modules = mode === "skeleton" ? ["USERS"] : ["USERS", "CATALOG", "INVENTORY", "ORDERS", "SHIPMENTS"];
+  return [...modules, "SYSTEM"].map((name) => `${name}_UPSTREAM`);
+}
+
 export function buildDockerCompose({
   projectName,
   runtime,
+  mode = "reference",
   includeUi,
   authMode = "local-jwt",
   oidcProvider = null,
@@ -118,7 +125,7 @@ export function buildDockerCompose({
   const keycloakBlock = useLocalKeycloak
     ? `
   keycloak:
-    image: quay.io/keycloak/keycloak:26.1
+    image: quay.io/keycloak/keycloak:26.8
     container_name: ${safeSlug}-keycloak
     restart: unless-stopped
     command: start-dev --import-realm
@@ -145,7 +152,7 @@ export function buildDockerCompose({
   const rabbitMqBlock = useRabbitMq
     ? `
   rabbitmq:
-    image: rabbitmq:4.2-management-alpine
+    image: rabbitmq:4.4-management-alpine
     container_name: ${safeSlug}-rabbitmq
     restart: unless-stopped
     ports:
@@ -242,10 +249,6 @@ ${keycloakBlock}${rabbitMqBlock}
     build:
       context: .
       dockerfile: Dockerfile
-      args:
-        VITE_OIDC_CLIENT_ID: \${OIDC_CLIENT_ID:-modular-monolith-web}
-        VITE_OIDC_SCOPE: \${OIDC_SCOPE:-openid profile email}
-        VITE_OIDC_RESOURCE: \${OIDC_RESOURCE:-}
     container_name: ${safeSlug}-api
     restart: unless-stopped
     depends_on:
@@ -254,7 +257,7 @@ ${keycloakBlock}${rabbitMqBlock}
       otel-lgtm:
         condition: service_started${keycloakDependency}${rabbitMqDependency}
     environment:
-      ASPNETCORE_ENVIRONMENT: \${ASPNETCORE_ENVIRONMENT:-Development}
+      ASPNETCORE_ENVIRONMENT: \${ASPNETCORE_ENVIRONMENT:-Production}
       ASPNETCORE_HTTP_PORTS: "8080"
       PORT: "8080"
       DATABASE_URL: "postgres://\${POSTGRES_USER:-modular_monolith}:\${POSTGRES_PASSWORD:-modular_monolith_dev_password}@postgres:5432/\${POSTGRES_DB:-modular_monolith}"
@@ -265,7 +268,9 @@ ${authEnvBlock}
       Jwt__Issuer: \${JWT_ISSUER:-modular-monolith-api}
       Jwt__Audience: \${JWT_AUDIENCE:-modular-monolith-web}
       Jwt__SecretKey: \${JWT_SECRET_KEY:-modular-monolith-local-development-jwt-signing-key-do-not-use-in-production-64b!}
-      Jwt__ExpirationInMinutes: \${JWT_EXPIRATION_MINUTES:-480}
+      Jwt__ExpirationInMinutes: \${JWT_EXPIRATION_MINUTES:-60}
+      # Proxies whose X-Forwarded-For is believed when keying the login rate limit (nginx and Traefik on the compose network).
+      ForwardedHeaders__TrustedProxies: \${FORWARDED_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
       EventBus__Transport: \${EVENTBUS_TRANSPORT:-${useRabbitMq ? "RabbitMq" : "InMemory"}}
       EventBus__RabbitMq__ConnectionString: \${EVENTBUS_RABBITMQ_CONNECTION_STRING:-amqp://guest:guest@rabbitmq:5672/}
       EventBus__ChannelCapacity: \${EVENTBUS_CHANNEL_CAPACITY:-1024}
@@ -293,12 +298,7 @@ ${authEnvBlock}
       otel-lgtm:
         condition: service_started
     environment:
-      USERS_UPSTREAM: \${USERS_UPSTREAM:-http://api:8080}
-      CATALOG_UPSTREAM: \${CATALOG_UPSTREAM:-http://api:8080}
-      INVENTORY_UPSTREAM: \${INVENTORY_UPSTREAM:-http://api:8080}
-      ORDERS_UPSTREAM: \${ORDERS_UPSTREAM:-http://api:8080}
-      SHIPMENTS_UPSTREAM: \${SHIPMENTS_UPSTREAM:-http://api:8080}
-      SYSTEM_UPSTREAM: \${SYSTEM_UPSTREAM:-http://api:8080}
+${upstreamNames(mode).map((name) => `      ${name}: \${${name}:-http://api:8080}`).join("\n")}
     volumes:
       - ./infra/gateway/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./infra/gateway/dynamic:/etc/traefik/dynamic:ro
@@ -319,17 +319,6 @@ export function buildEnvExample({ projectName, mode, authMode, oidcProvider = nu
   const isOidc = authMode === "oidc";
   const provider = isOidc ? getOidcProviderDescriptor(oidcProvider ?? "keycloak") : null;
   const isLocalKeycloak = Boolean(provider?.localDocker);
-
-  const upstreams =
-    mode === "skeleton"
-      ? `USERS_UPSTREAM=http://api:8080
-SYSTEM_UPSTREAM=http://api:8080`
-      : `USERS_UPSTREAM=http://api:8080
-CATALOG_UPSTREAM=http://api:8080
-INVENTORY_UPSTREAM=http://api:8080
-ORDERS_UPSTREAM=http://api:8080
-SHIPMENTS_UPSTREAM=http://api:8080
-SYSTEM_UPSTREAM=http://api:8080`;
 
   const authBlock = isLocalKeycloak
     ? `# --- Authentication (Local Keycloak OIDC in Docker + In-App RBAC) ---
@@ -382,16 +371,30 @@ API_PORT=5000
 DATABASE_APPLY_MIGRATIONS=true
 DATABASE_SEED_DEMO_DATA=false
 
-# Per-module upstream targets behind Traefik v3 (override any hot module to extract it):
-${upstreams}
+# Where Traefik v3 sends each module's routes. Changing one is the last step of moving a module out:
+# read docs/service-extraction-gateway.md first.
+${upstreamNames(mode).map((name) => `${name}=http://api:8080`).join("\n")}
 
 ${authBlock}
-
+${
+  includeUi
+    ? `
+# OIDC client of the web console, compiled into the web image. OIDC_RESOURCE is for providers that need a resource indicator.
+OIDC_CLIENT_ID=modular-monolith-web
+OIDC_SCOPE=openid profile email
+OIDC_RESOURCE=
+`
+    : ""
+}
 # --- Local JWT Settings (used when AUTH_MODE=LocalJwt; HS512 requires >= 64 UTF-8 bytes) ---
 JWT_ISSUER=modular-monolith-api
 JWT_AUDIENCE=modular-monolith-web
 JWT_SECRET_KEY=replace-with-at-least-64-byte-cryptographically-random-signing-secret-key!
-JWT_EXPIRATION_MINUTES=480
+JWT_EXPIRATION_MINUTES=60
+
+# Proxies (IPs or CIDRs, comma-separated) allowed to set X-Forwarded-For. Loopback is always trusted.
+# Narrow this to your real load balancer addresses in production.
+FORWARDED_TRUSTED_PROXIES=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 
 # --- Event Bus: InMemory (bounded channels in the process) or RabbitMq (durable broker) ---
 EVENTBUS_TRANSPORT=${eventBus === "rabbitmq" ? "RabbitMq" : "InMemory"}
@@ -502,7 +505,7 @@ export function buildCiWorkflow({ runtime, includeUi, eventBus = "in-memory" }) 
   const rabbitMqService = useRabbitMq
     ? `
       rabbitmq:
-        image: rabbitmq:4.2-alpine
+        image: rabbitmq:4.4-alpine
         ports: ["5672:5672"]
         options: >-
           --health-cmd "rabbitmq-diagnostics -q ping"
@@ -590,11 +593,31 @@ export const AGENT_SKILLS = ["domain-adaptation", "scaffold-module", "observe-te
 
 const MODULE_LAYOUT = {
   dotnet: { modules: "src/Api/Modules/<Module>/" },
-  rust: { modules: "crates/modules/src/<module>/", schema: "crates/modules/src/<module>/database/schema.sql" },
-  go: { modules: "internal/modules/<module>/", schema: "internal/modules/<module>/database/schema.sql" },
-  typescript: { modules: "src/modules/<module>/", schema: "src/modules/<module>/database/schema-sql.ts" },
-  python: { modules: "modular_monolith/modules/<module>/", schema: "modular_monolith/modules/<module>/database/schema.sql" },
-  java: { modules: "src/main/java/io/modularmonolith/modules/<module>/", schema: "src/main/resources/db/<module>.sql" },
+  rust: {
+    modules: "crates/modules/src/<module>/",
+    schema: "crates/modules/src/<module>/database/schema.sql",
+    migration: "`crates/modules/src/<module>/database/0002_<name>.sql`, plus a line for it in `MIGRATIONS` in `migrations.rs` next to it.",
+  },
+  go: {
+    modules: "internal/modules/<module>/",
+    schema: "internal/modules/<module>/database/schema.sql",
+    migration: "`internal/modules/<module>/database/0002_<name>.sql`.",
+  },
+  typescript: {
+    modules: "src/modules/<module>/",
+    schema: "src/modules/<module>/database/schema-sql.ts",
+    migration: "an entry `{ id: \"0002_<name>\", sql }` in `MIGRATIONS` in `src/modules/<module>/database/migrations.ts`.",
+  },
+  python: {
+    modules: "modular_monolith/modules/<module>/",
+    schema: "modular_monolith/modules/<module>/database/schema.sql",
+    migration: "`modular_monolith/modules/<module>/database/0002_<name>.sql`.",
+  },
+  java: {
+    modules: "src/main/java/io/modularmonolith/modules/<module>/",
+    schema: "src/main/resources/db/<module>.sql",
+    migration: "`src/main/resources/db/<module>/0002_<name>.sql`.",
+  },
 };
 
 export function buildAgentsMd({ projectName, runtimeDescriptor, mode, includeUi }) {
@@ -606,7 +629,7 @@ export function buildAgentsMd({ projectName, runtimeDescriptor, mode, includeUi 
   const example =
     mode === "skeleton" ? "" : " The handlers that reserve stock for an order and create its shipment show how.";
   const schemaChanges = layout.schema
-    ? `Each module's schema is one SQL file, \`${layout.schema}\`, which the app runs at startup. Change it in place. It uses \`IF NOT EXISTS\`, so a changed column never reaches an existing database: recreate the local one with \`docker compose down -v\`, which deletes its data. Choose a migration tool before the product has production data.`
+    ? `Each module starts from one SQL file, \`${layout.schema}\`. The app runs it once per database and refuses to start when a file it already applied has changed, so don't edit it after that. Put each later change in a new migration: ${layout.migration} Number them from \`0002\` without gaps. The app applies new ones at startup, each in its own transaction, so leave out \`BEGIN\` and \`COMMIT\`.`
     : `Each module has its own EF Core migrations, which the app applies at startup. Change the entities or their configuration, then add one:
 
 \`\`\`sh
@@ -636,7 +659,7 @@ The architecture tests enforce these, and their failure messages name the fix. N
 
 Tests can't fully check these:
 
-- **Data from another module**: keep a local copy, updated by that module's events. Call another module's public API in \`contracts\` only when a request must validate or snapshot something right now, and never to change its state.
+- **Data from another module**: keep a local copy, updated by that module's events. Call another module's public API in \`contracts\` only when a request must validate or snapshot something right now, and never to change its state. For a report that needs facts from several modules, follow \`docs/cross-module-reports.md\`.
 - **Event handlers**: events arrive more than once, at the same time, and out of order. Lock the aggregate's row, check its state, and give the right result when a later event comes first.${example}
 - **Publishing**: raise a domain event on the aggregate. It is written to the module's outbox in the same transaction as the change. Don't publish to the bus from a command handler.
 - **Locking**: load what you change with \`SELECT ... FOR UPDATE\`. Lock several rows in one sorted statement (\`ORDER BY id FOR UPDATE\`), or concurrent requests deadlock.
@@ -741,7 +764,7 @@ Production-grade **Modular Monolith** in **${runtimeDescriptor.label}** (\`${run
 - **Strict Bounded Context Isolation** enforced on every build via \`${runtimeDescriptor.guardrail}\`
 - **PostgreSQL 18 Schema-per-Module** (\`0\` tables in \`public\`, static SQL \`<schema>.<table>\` scanner)
 ${eventBusBullet}
-- **Traefik v3 Strangler-Fig Edge Gateway** (\`infra/gateway/\` on \`:5000\` — extract any hot module by flipping one \`*_UPSTREAM\` env var)
+- **Traefik v3 Strangler-Fig Edge Gateway** (\`infra/gateway/\` on \`:5000\` — one route per module, so client URLs stay the same if a module later moves into its own service: [what that takes](docs/service-extraction-gateway.md))
 - **Grafana OpenTelemetry Stack (\`grafana/otel-lgtm\`)** on \`http://localhost:3001\` (Tempo distributed traces, Loki logs, Prometheus metrics) + pre-wired **Grafana MCP (\`.mcp.json\`)**
 - **Universal AI Agent Support** out of the box (\`AGENTS.md\`, \`CLAUDE.md\`, \`.mcp.json\`, and \`.agents/skills/\`)
 
@@ -812,6 +835,10 @@ ${
     ? `
     if ((-not $SkipWeb) -and (Test-Path "web/package.json")) {
         Write-Host "==> [Web] Building React 19 Operations UI..." -ForegroundColor Cyan
+        if (-not (Test-Path "web/node_modules")) {
+            npm --prefix web ci
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
         npm --prefix web run build
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
@@ -860,6 +887,7 @@ ${
     ? `
 if [[ "$SKIP_WEB" != "true" && -f "web/package.json" ]]; then
   echo "==> [Web] Building React 19 Operations UI..."
+  [[ -d "web/node_modules" ]] || npm --prefix web ci
   npm --prefix web run build
 fi
 `

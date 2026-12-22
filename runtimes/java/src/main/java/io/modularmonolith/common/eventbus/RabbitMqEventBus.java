@@ -6,6 +6,7 @@ import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.ConnectionFactory;
 import com.rabbitmq.client.DeliverCallback;
+import com.rabbitmq.client.GetResponse;
 import com.rabbitmq.client.MessageProperties;
 import io.modularmonolith.common.eventbus.EventBusSubscriptions.Subscription;
 import io.modularmonolith.common.telemetry.TraceContext;
@@ -84,6 +85,10 @@ public final class RabbitMqEventBus implements IEventBus {
         return options.exchange() + ".dead-letter";
     }
 
+    private static String deadLetterQueue(String subscriptionName) {
+        return subscriptionName + ".dead-letter";
+    }
+
     /** Connects in the background, retrying every 2 s until the broker answers. */
     @Override
     public synchronized void start() {
@@ -151,7 +156,7 @@ public final class RabbitMqEventBus implements IEventBus {
         channel.exchangeDeclare(options.exchange(), BuiltinExchangeType.TOPIC, true);
         channel.exchangeDeclare(deadLetterExchange(), BuiltinExchangeType.DIRECT, true);
         for (Subscription subscription : subscriptions.freeze()) {
-            String deadLetterQueue = subscription.name() + ".dead-letter";
+            String deadLetterQueue = deadLetterQueue(subscription.name());
             channel.queueDeclare(deadLetterQueue, true, false, false, null);
             channel.queueBind(deadLetterQueue, deadLetterExchange(), subscription.name());
             Map<String, Object> arguments = new HashMap<>();
@@ -168,6 +173,9 @@ public final class RabbitMqEventBus implements IEventBus {
             IIntegrationEvent event;
             try {
                 event = mapper.readValue(delivery.getBody(), subscription.eventType());
+                if (event == null || event.id() == null || event.occurredOnUtc() == null) {
+                    throw new IllegalArgumentException("Integration events require id and occurredOnUtc.");
+                }
             } catch (RuntimeException ex) {
                 LOG.error("Subscription {} received an unreadable message; dead-lettered.", subscription.name(), ex);
                 channel.basicNack(tag, false, false);
@@ -265,15 +273,86 @@ public final class RabbitMqEventBus implements IEventBus {
 
     @Override
     public int pendingCount(String subscriptionName) {
+        return queueDepth(subscriptionName);
+    }
+
+    @Override
+    public int deadLetterCount(String subscriptionName) {
+        return queueDepth(deadLetterQueue(subscriptionName));
+    }
+
+    /** The queue's ready messages, or zero while the broker is unreachable. */
+    private int queueDepth(String queue) {
         Connection conn = connection;
-        if (conn == null || !conn.isOpen() || connected.getCount() > 0) {
+        if (!isReady(conn)) {
             return 0;
         }
         try (Channel channel = conn.createChannel()) {
-            return (int) Math.min(Integer.MAX_VALUE, channel.messageCount(subscriptionName));
+            return (int) Math.min(Integer.MAX_VALUE, channel.messageCount(queue));
         } catch (Exception ex) {
             return 0;
         }
+    }
+
+    private boolean isReady(Connection conn) {
+        return conn != null && conn.isOpen() && connected.getCount() == 0;
+    }
+
+    /**
+     * Publishes each dead letter to the subscription's own queue (not to its topic, which would reach every
+     * subscriber) and acks it once the broker has the copy. If anything fails in between, the message is still in
+     * the dead-letter queue; at worst it is delivered twice, which the inbox ignores.
+     */
+    @Override
+    public int redrive(String subscriptionName) {
+        Connection conn = connection;
+        if (!isReady(conn)) {
+            throw new IllegalStateException("RabbitMQ is not connected.");
+        }
+        int moved = 0;
+        try {
+            Channel channel = conn.createChannel();
+            try {
+                channel.confirmSelect();
+                String source = deadLetterQueue(subscriptionName);
+                int depth = channel.queueDeclarePassive(source).getMessageCount();
+                // A copy published to a missing queue would be confirmed and lost.
+                channel.queueDeclarePassive(subscriptionName);
+                // Only what is there now: a message that fails again comes back to this queue.
+                while (moved < depth) {
+                    GetResponse message = channel.basicGet(source, false);
+                    if (message == null) {
+                        break;
+                    }
+                    channel.basicPublish("", subscriptionName, copyOf(message.getProps()), message.getBody());
+                    channel.waitForConfirmsOrDie(CONNECT_WAIT_MS);
+                    channel.basicAck(message.getEnvelope().getDeliveryTag(), false);
+                    moved++;
+                }
+            } finally {
+                // Returns a message that was not acked to the dead-letter queue.
+                channel.abort();
+            }
+            return moved;
+        } catch (IOException | TimeoutException | RuntimeException ex) {
+            throw new IllegalStateException(
+                    "RabbitMQ failed after " + moved + " dead letters of " + subscriptionName + " were moved.", ex);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while redriving " + subscriptionName + ".", ex);
+        }
+    }
+
+    /** The message's own properties and trace, without the broker's {@code x-death} headers. */
+    private static AMQP.BasicProperties copyOf(AMQP.BasicProperties original) {
+        String traceParent = traceParentOf(original);
+        return MessageProperties.PERSISTENT_BASIC.builder()
+                .messageId(original.getMessageId())
+                .type(original.getType())
+                .contentType(original.getContentType())
+                .timestamp(original.getTimestamp())
+                .headers(traceParent == null ? Map.of() : Map.of("traceparent", traceParent))
+                .build();
     }
 
     /** Cancels the consumers, waits up to 5 s for deliveries in progress, then closes the connection. */

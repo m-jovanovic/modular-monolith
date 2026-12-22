@@ -17,13 +17,16 @@ import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.common.eventbus.InMemoryEventBus;
 import io.modularmonolith.common.eventbus.SubscriptionDispatcher;
 import io.modularmonolith.common.inbox.Inbox;
+import io.modularmonolith.common.outbox.FailedOutboxMessage;
 import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.common.outbox.OutboxActivityTracker;
+import io.modularmonolith.common.outbox.OutboxDiagnostics;
 import io.modularmonolith.common.outbox.OutboxOptions;
 import io.modularmonolith.common.outbox.OutboxProcessor;
 import io.modularmonolith.common.outbox.OutboxSerializer;
 import io.modularmonolith.common.outbox.OutboxWakeupSignal;
+import io.modularmonolith.common.telemetry.Metrics;
 import io.modularmonolith.modules.catalog.contracts.ICatalogPublicApi;
 import io.modularmonolith.modules.catalog.contracts.ProductPriceUpdatedIntegrationEvent;
 import io.modularmonolith.modules.catalog.contracts.ProductPublishedIntegrationEvent;
@@ -47,6 +50,8 @@ import io.modularmonolith.modules.orders.OrdersModule;
 import io.modularmonolith.modules.orders.database.OrderRow;
 import io.modularmonolith.modules.orders.database.OrdersReadQueries;
 import io.modularmonolith.modules.orders.database.OrdersSchemaMigration;
+import io.modularmonolith.modules.orders.features.MarkOrderDelivered.MarkOrderDeliveredCommand;
+import io.modularmonolith.modules.orders.features.MarkOrderShipped.MarkOrderShippedCommand;
 import io.modularmonolith.modules.orders.features.PlaceOrder.PlaceOrderCommand;
 import io.modularmonolith.modules.orders.features.PlaceOrder.PlaceOrderLineRequest;
 import io.modularmonolith.modules.orders.features.UpdateCustomerProfile.UserProfileUpdatedIntegrationEventHandler;
@@ -56,6 +61,7 @@ import io.modularmonolith.modules.shipments.database.ShipmentsDb;
 import io.modularmonolith.modules.shipments.database.ShipmentRow;
 import io.modularmonolith.modules.shipments.database.ShipmentsReadQueries;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
+import io.modularmonolith.modules.shipments.features.CancelShipmentByOrder.CancelShipmentByOrderCommand;
 import io.modularmonolith.modules.shipments.features.CreateShipmentForOrder.CreateShipmentForOrderCommand;
 import io.modularmonolith.modules.users.UsersModule;
 import io.modularmonolith.modules.users.contracts.UserProfileUpdatedIntegrationEvent;
@@ -196,7 +202,7 @@ class FullStackIntegrationTests {
         for (JsonNode pathItem : openapi.getBody().get("paths")) {
             operations += pathItem.size();
         }
-        assertEquals(42, operations, "35 module routes + 6 system routes + the OpenAPI document");
+        assertEquals(45, operations, "35 module routes + 9 system routes + the OpenAPI document");
 
         // Dead letters: listing needs system:read, replay needs system:manage; 401 -> 403 -> 404
         assertEquals(HttpStatus.UNAUTHORIZED,
@@ -228,6 +234,38 @@ class FullStackIntegrationTests {
                 authEntity(adminToken, null),
                 JsonNode.class);
         assertEquals(HttpStatus.NOT_FOUND, badUuid.getStatusCode());
+
+        for (JsonNode subscription : arch.getBody().get("eventBus").get("subscriptions")) {
+            assertEquals(0, subscription.get("deadLetterQueueMessages").asInt());
+        }
+
+        // Redrive and outbox recovery: listing needs system:read, the actions need system:manage.
+        String redrivePath = "/api/system/event-bus/subscriptions/inventory.order-placed/redrive";
+        String retryPath = "/api/system/outbox/orders/" + UUID.randomUUID() + "/retry";
+        for (String path : List.of(redrivePath, retryPath)) {
+            assertEquals(HttpStatus.UNAUTHORIZED, postForEntity(path, null, String.class).getStatusCode());
+            assertEquals(HttpStatus.FORBIDDEN,
+                    exchange(path, HttpMethod.POST, authEntity(catalogManagerToken, null), String.class).getStatusCode());
+        }
+        assertEquals(HttpStatus.UNAUTHORIZED, getForEntity("/api/system/outbox/failed", String.class).getStatusCode());
+        assertEquals(HttpStatus.FORBIDDEN, exchange("/api/system/outbox/failed", HttpMethod.GET,
+                authEntity(buyerToken, null), String.class).getStatusCode());
+        assertEquals(HttpStatus.OK, exchange("/api/system/outbox/failed", HttpMethod.GET,
+                authEntity(catalogManagerToken, null), JsonNode.class).getStatusCode());
+        ResponseEntity<JsonNode> redriven =
+                exchange(redrivePath, HttpMethod.POST, authEntity(adminToken, null), JsonNode.class);
+        assertEquals(HttpStatus.OK, redriven.getStatusCode());
+        assertEquals("{\"moved\":0}", redriven.getBody().toString());
+        for (String path : List.of(
+                "/api/system/event-bus/subscriptions/unknown/redrive",
+                retryPath,
+                "/api/system/outbox/orders/not-a-uuid/retry",
+                "/api/system/outbox/unknown/" + UUID.randomUUID() + "/retry")) {
+            ResponseEntity<JsonNode> notFound =
+                    exchange(path, HttpMethod.POST, authEntity(adminToken, null), JsonNode.class);
+            assertEquals(HttpStatus.NOT_FOUND, notFound.getStatusCode(), path);
+            assertEquals("General.NotFound", notFound.getBody().get("title").asString(), path);
+        }
 
         // Unknown route -> 404 ProblemDetails
         ResponseEntity<JsonNode> missing = getForEntity("/api/does-not-exist", JsonNode.class);
@@ -343,7 +381,7 @@ class FullStackIntegrationTests {
                 exchange("/api/users/" + aliceId + "/role", HttpMethod.PUT,
                         authEntity(adminToken, Map.of("roleName", "CatalogManager")), Void.class).getStatusCode());
 
-        // External OIDC JIT provisioning (new user, repeat by identityId, link by existing email)
+        // External OIDC JIT provisioning (new user, repeat by identityId, reject email collision)
         String extSub = "oidc|user-" + UUID.randomUUID().toString().substring(0, 8);
         String extEmail = "oidc." + UUID.randomUUID().toString().substring(0, 8) + "@corp.io";
         Result<PermissionsResponse> ext1 = usersFacade.getOrProvisionExternalUser(
@@ -407,6 +445,12 @@ class FullStackIntegrationTests {
                         "unitPrice", 0,
                         "currency", "US",
                         "weightGrams", 0)), JsonNode.class).getStatusCode());
+
+        for (String currency : List.of(" U ", " USD ", "ßD", "UßD")) {
+            assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/catalog/products", HttpMethod.POST,
+                    authEntity(catalogToken, Map.of("categoryId", categoryId, "sku", sku, "name", "Smart PDU",
+                            "unitPrice", 450, "currency", currency, "weightGrams", 2500)), JsonNode.class).getStatusCode());
+        }
 
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/catalog/products", HttpMethod.POST,
                 authEntity(catalogToken, Map.of(
@@ -613,21 +657,37 @@ class FullStackIntegrationTests {
                                 Map.of("productId", eurProdId, "quantity", 1)))),
                 JsonNode.class).getStatusCode());
 
+        // Inventory was provisioned with the original name. Fulfilment must use the order snapshot.
+        String orderedName = "Saga Blade Pro";
+        assertEquals(HttpStatus.NO_CONTENT, exchange("/api/catalog/products/" + usdProdId, HttpMethod.PUT,
+                authEntity(catalogToken, Map.of("name", orderedName, "description", "Updated", "weightGrams", 2500)),
+                Void.class).getStatusCode());
+
         // Fallback customer auto-creation via OrdersModule when customer not yet projected
         UUID ghostCustId = UUID.randomUUID();
         assertTrue(ordersFacade.placeOrder(new PlaceOrderCommand(
                 ghostCustId, "", "Ghost", "1 St", "NYC", "USA", "10001",
                 List.of(new PlaceOrderLineRequest(usdProdId, 1)))).isFailure());
+        String temporaryName = "A".repeat(99) + "𠮷";
+        String recipient = temporaryName + "B".repeat(100);
         Result<UUID> fallbackOrder = ordersFacade.placeOrder(new PlaceOrderCommand(
-                ghostCustId, "ghost@example.com", "", "1 St", "NYC", "USA", "10001",
+                ghostCustId, "ghost@example.com", recipient, "1 St", "NYC", "USA", "10001",
                 List.of(new PlaceOrderLineRequest(usdProdId, 1))));
         assertTrue(fallbackOrder.isSuccess());
         awaitAllMessagingIdle();
+        assertCustomer(ghostCustId, "ghost@example.com", temporaryName, "", null);
+        OrdersReadQueries lookup = new OrdersReadQueries(jdbcTemplate);
+        assertTrue(lookup.findOrderById(fallbackOrder.value(), ghostCustId).isPresent());
+        assertTrue(lookup.findOrderById(fallbackOrder.value(), UUID.randomUUID()).isEmpty());
+        assertEquals(recipient, jdbcTemplate.queryForObject(
+                "SELECT recipient_name FROM shipments.shipments WHERE order_id = ?", String.class, fallbackOrder.value()));
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/orders/" + fallbackOrder.value(), HttpMethod.GET,
                 authEntity(buyerToken, null), JsonNode.class).getStatusCode());
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/orders/" + fallbackOrder.value() + "/cancel", HttpMethod.POST,
                 authEntity(buyerToken, Map.of("reason", "Owner check")), JsonNode.class).getStatusCode());
         UUID otherShipmentId = jdbcTemplate.queryForObject("SELECT id FROM shipments.shipments WHERE order_id = ?", UUID.class, fallbackOrder.value());
+        assertEquals(orderedName, jdbcTemplate.queryForObject(
+                "SELECT product_name FROM shipments.shipment_items WHERE shipment_id = ?", String.class, otherShipmentId));
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/shipments/" + otherShipmentId, HttpMethod.GET,
                 authEntity(buyerToken, null), JsonNode.class).getStatusCode());
         JsonNode visible = exchange("/api/shipments", HttpMethod.GET, authEntity(buyerToken, null), JsonNode.class).getBody();
@@ -911,7 +971,7 @@ class FullStackIntegrationTests {
         UUID orderId = UUID.randomUUID();
         UUID customerId = UUID.randomUUID();
         assertTrue(inventoryFacade.releaseOrderStock(new ReleaseOrderStockCommand(orderId, "ORD-TEST")).isSuccess());
-        assertTrue(shipmentsFacade.cancelByOrder(orderId, "ORD-TEST").isSuccess());
+        assertTrue(shipmentsFacade.cancelByOrder(new CancelShipmentByOrderCommand(orderId, "ORD-TEST")).isSuccess());
         assertTrue(inventoryFacade.reserveOrderStock(new ReserveOrderStockCommand(orderId, customerId, "ORD-TEST", "Recipient",
                 "Street", "City", "US", "10000", List.of())).isSuccess());
         assertTrue(shipmentsFacade.createShipmentForOrder(new CreateShipmentForOrderCommand(orderId, customerId, "ORD-TEST",
@@ -990,6 +1050,113 @@ class FullStackIntegrationTests {
             logger.setLevel(priorLevel);
             workers.forEach(OutboxProcessor::start);
         }
+    }
+
+    @Test
+    @Order(21)
+    void parkedOutboxMessagesAreListedAndRetriedWithoutRepeatingFinishedHandlers() {
+        awaitAllMessagingIdle();
+        workers.forEach(OutboxProcessor::close);
+        String admin = login("admin@example.com", "Demo!Admin123").get("accessToken").asString();
+        var parked = new UserRegisteredDomainEvent(UUID.randomUUID(), Instant.now());
+        var waiting = new UserRegisteredDomainEvent(UUID.randomUUID(), Instant.now());
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(OutboxProcessor.class);
+        var priorLevel = logger.getLevel();
+        boolean priorRecording = Metrics.global().isRecording();
+        try {
+            logger.setLevel(ch.qos.logback.classic.Level.OFF);
+            Metrics.global().setRecording(true);
+            insertUsersOutboxRow(parked.id(), OutboxSerializer.wireName(parked.getClass()), outboxSerializer.serialize(parked));
+            var finishedCalls = new AtomicInteger();
+            var failingCalls = new AtomicInteger();
+            IDomainEventHandler<UserRegisteredDomainEvent> finished = new IDomainEventHandler<>() {
+                public Class<UserRegisteredDomainEvent> eventType() { return UserRegisteredDomainEvent.class; }
+                public void handle(UserRegisteredDomainEvent item) { finishedCalls.incrementAndGet(); }
+            };
+            IDomainEventHandler<UserRegisteredDomainEvent> failing = new IDomainEventHandler<>() {
+                public Class<UserRegisteredDomainEvent> eventType() { return UserRegisteredDomainEvent.class; }
+                public void handle(UserRegisteredDomainEvent item) {
+                    failingCalls.incrementAndGet();
+                    throw new IllegalStateException("Still unavailable");
+                }
+            };
+            OutboxProcessor processor = new OutboxProcessor(UsersSchemaMigration.SCHEMA, "UsersDbContext", jdbcTemplate,
+                    transactionTemplate, new OutboxWakeupSignal(), outboxSerializer, outboxTracker,
+                    new OutboxOptions(3, 0), List.of(finished, failing));
+            OutboxDiagnostics diagnostics = new OutboxDiagnostics(List.of(processor));
+            long parkedBefore = parkedCount();
+            for (int attempt = 0; attempt < 3; attempt++) {
+                assertEquals(1, processor.processBatch());
+            }
+            assertEquals(0, processor.processBatch());
+            assertEquals(parkedBefore + 1, parkedCount(), "only the last attempt parks the message");
+
+            insertUsersOutboxRow(waiting.id(), OutboxSerializer.wireName(waiting.getClass()), outboxSerializer.serialize(waiting));
+            jdbcTemplate.update("UPDATE users.outbox_messages SET attempt_count = 1, error = 'broken once',"
+                    + " next_attempt_on_utc = now() + interval '1 hour', occurred_on_utc = now() + interval '1 hour'"
+                    + " WHERE id = ?", waiting.id());
+            List<FailedOutboxMessage> failed = diagnostics.failedMessages();
+            assertEquals(List.of(parked.id(), waiting.id()), failed.stream().map(FailedOutboxMessage::id).toList(),
+                    "parked first although the other message is newer");
+            FailedOutboxMessage first = failed.getFirst();
+            assertEquals("Users", first.module());
+            assertEquals("UserRegisteredDomainEvent.v1", first.type());
+            assertEquals(3, first.attempts());
+            assertTrue(first.isParked());
+            assertNull(first.nextAttemptOnUtc());
+            assertEquals("Still unavailable", first.error());
+            assertFalse(failed.getLast().isParked());
+            assertNotNull(failed.getLast().nextAttemptOnUtc());
+
+            // Retried, it gets the attempts after the first and skips the handler that already ran.
+            assertFalse(diagnostics.retry("Unknown", parked.id()));
+            assertFalse(diagnostics.retry("Users", UUID.randomUUID()));
+            assertTrue(diagnostics.retry("users", parked.id()));
+            assertEquals(1, processor.processBatch());
+            assertEquals(1, processor.processBatch());
+            assertEquals(0, processor.processBatch());
+            assertEquals(1, finishedCalls.get());
+            assertEquals(5, failingCalls.get());
+
+            // Over HTTP, with the application's own limit of 10 attempts.
+            jdbcTemplate.update("UPDATE users.outbox_messages SET attempt_count = 10 WHERE id = ?", parked.id());
+            JsonNode listed = exchange("/api/system/outbox/failed", HttpMethod.GET, authEntity(admin, null), JsonNode.class)
+                    .getBody().get(0);
+            assertEquals(parked.id().toString(), listed.get("id").asString());
+            assertTrue(listed.get("isParked").asBoolean());
+            assertTrue(listed.get("nextAttemptOnUtc").isNull());
+            assertEquals(Set.of("id", "module", "type", "occurredOnUtc", "attempts", "isParked", "nextAttemptOnUtc", "error"),
+                    Set.copyOf(listed.propertyNames()));
+            assertEquals(HttpStatus.NOT_FOUND, exchange("/api/system/outbox/catalog/" + parked.id() + "/retry",
+                    HttpMethod.POST, authEntity(admin, null), String.class).getStatusCode());
+            assertEquals(HttpStatus.NO_CONTENT, exchange("/api/system/outbox/USERS/" + parked.id() + "/retry",
+                    HttpMethod.POST, authEntity(admin, null), String.class).getStatusCode());
+            assertEquals(Boolean.TRUE, jdbcTemplate.queryForObject(
+                    "SELECT attempt_count = 1 AND next_attempt_on_utc IS NULL FROM users.outbox_messages WHERE id = ?",
+                    Boolean.class, parked.id()));
+
+            // A processed message is not a failed one.
+            jdbcTemplate.update("UPDATE users.outbox_messages SET processed_on_utc = now() WHERE id = ?", parked.id());
+            assertFalse(diagnostics.retry("Users", parked.id()));
+        } finally {
+            Metrics.global().setRecording(priorRecording);
+            logger.setLevel(priorLevel);
+            deleteUsersOutboxRows(List.of(parked.id(), waiting.id()));
+            workers.forEach(OutboxProcessor::start);
+        }
+    }
+
+    private static long parkedCount() {
+        JsonNode metrics = OutboxSerializer.createObjectMapper().valueToTree(Metrics.global().collect(1));
+        long total = 0;
+        for (JsonNode metric : metrics) {
+            if (metric.get("name").asString().equals(Metrics.OUTBOX_PARKED)) {
+                for (JsonNode point : metric.at("/sum/dataPoints")) {
+                    total += Long.parseLong(point.get("asInt").asString());
+                }
+            }
+        }
+        return total;
     }
 
     private OutboxProcessor usersTestProcessor(OutboxOptions options, IDomainEventHandler<?> handler) {
@@ -1406,15 +1573,15 @@ class FullStackIntegrationTests {
         assertEquals("Confirmed", jdbcTemplate.queryForMap(orderSql, orderId).get("status"));
 
         // The two shipment events reach Orders swapped: delivered first, dispatched second.
-        assertTrue(ordersFacade.markDelivered(orderId).isSuccess());
+        assertTrue(ordersFacade.markDelivered(new MarkOrderDeliveredCommand(orderId)).isSuccess());
         Map<String, Object> delivered = jdbcTemplate.queryForMap(orderSql, orderId);
         assertEquals("Delivered", delivered.get("status"));
         assertNull(delivered.get("carrier"));
         assertNull(delivered.get("tracking_code"));
 
-        assertTrue(ordersFacade.markShipped(orderId, "DHL Express", "DHL-SWAP").isSuccess());
+        assertTrue(ordersFacade.markShipped(new MarkOrderShippedCommand(orderId, "DHL Express", "DHL-SWAP")).isSuccess());
         // A redelivered dispatch with other values changes nothing.
-        assertTrue(ordersFacade.markShipped(orderId, "FedEx", "FDX-SWAP").isSuccess());
+        assertTrue(ordersFacade.markShipped(new MarkOrderShippedCommand(orderId, "FedEx", "FDX-SWAP")).isSuccess());
         Map<String, Object> shipped = jdbcTemplate.queryForMap(orderSql, orderId);
         assertEquals("Delivered", shipped.get("status"));
         assertEquals("DHL Express", shipped.get("carrier"));

@@ -106,7 +106,7 @@ func (h *ReserveOrderStockHandler) Handle(ctx context.Context, cmd ReserveOrderS
 			snapshots = append(snapshots, invdomain.ReservedLineSnapshot{
 				ProductID:   line.ProductID,
 				SKU:         stockItem.SKU,
-				ProductName: stockItem.ProductName,
+				ProductName: line.ProductName,
 				Quantity:    line.Quantity,
 			})
 		}

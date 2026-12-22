@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 
@@ -124,6 +124,25 @@ def _dispatched_event_count(shipment_id: str) -> int:
             (shipment_id,),
         ).fetchone()
     return int(row[0]) if row else 0
+
+
+class StartupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_migration_closes_pool_and_exporter(self) -> None:
+        from modular_monolith.api import main
+
+        pool = AsyncMock()
+        exporter = AsyncMock()
+        with (
+            patch.object(main, "create_async_pool", return_value=pool),
+            patch.object(main, "OtlpHttpExporter", return_value=exporter),
+            patch.object(main, "apply_users_migrations", side_effect=RuntimeError("migration failed")),
+        ):
+            app = main.create_app(_make_settings())
+            with self.assertRaisesRegex(RuntimeError, "migration failed"):
+                async with app.router.lifespan_context(app):
+                    self.fail("Application served requests after a startup failure")
+        exporter.stop.assert_awaited_once()
+        pool.close.assert_awaited_once()
 
 
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
@@ -352,9 +371,21 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual("Healthy", ready_body["status"])
         self.assertEqual(5, len(ready_body["checks"]))
 
+        failed = {"name": "schema:users", "status": "Unhealthy", "durationMs": 1, "error": "internal DB details"}
+        with patch("modular_monolith.api.main.check_schemas_readiness", return_value=(False, 1, [failed])):
+            unavailable = self.client.get("/ready")
+        self.assertEqual(503, unavailable.status_code)
+        self.assertEqual("schema:users", unavailable.json()["checks"][0]["name"])
+        self.assertNotIn("internal DB details", unavailable.text)
+
         r_openapi = self.client.get("/openapi/v1.json")
         self.assertEqual(200, r_openapi.status_code)
-        self.assertIn("paths", r_openapi.json())
+        for method, path in (
+            ("post", "/api/system/event-bus/subscriptions/{name}/redrive"),
+            ("get", "/api/system/outbox/failed"),
+            ("post", "/api/system/outbox/{module}/{message_id}/retry"),
+        ):
+            self.assertIn(method, r_openapi.json()["paths"][path])
 
         r_personas = self.client.get("/api/system/demo-personas")
         self.assertEqual(200, r_personas.status_code)
@@ -400,6 +431,57 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         r_dead = self.client.get("/api/system/event-bus/dead-letters", headers=self.admin_headers)
         self.assertEqual(200, r_dead.status_code)
         self.assertEqual([], r_dead.json())
+        self.assertEqual({0}, {s["deadLetterQueueMessages"] for s in arch["eventBus"]["subscriptions"]})
+
+    def test_12_failed_outbox_messages_are_listed_and_retried_by_operators(self) -> None:
+        import psycopg
+
+        parked_id = uuid4()
+        with psycopg.connect(TEST_DB_URL, autocommit=True) as conn:
+            conn.execute(
+                "INSERT INTO orders.outbox_messages (id, type, content, occurred_on_utc, attempt_count, error) "
+                "VALUES (%s, 'Unknown.v1', '{}', '2026-01-02T03:04:05Z', 100, 'broken')",
+                (parked_id,),
+            )
+            try:
+                listed = self.client.get("/api/system/outbox/failed", headers=self.admin_headers)
+                self.assertEqual(200, listed.status_code)
+                self.assertIn(
+                    {
+                        "id": str(parked_id),
+                        "module": "Orders",
+                        "type": "Unknown.v1",
+                        "occurredOnUtc": "2026-01-02T03:04:05Z",
+                        "attempts": 100,
+                        "isParked": True,
+                        "nextAttemptOnUtc": None,
+                        "error": "broken",
+                    },
+                    listed.json(),
+                )
+
+                # Listing needs system:read; retrying and redriving need system:manage.
+                retry = f"/api/system/outbox/orders/{parked_id}/retry"
+                redrive = "/api/system/event-bus/subscriptions/unknown/redrive"
+                self.assertEqual(401, self.client.get("/api/system/outbox/failed").status_code)
+                forbidden = self.client.get("/api/system/outbox/failed", headers=self.buyer_headers)
+                self.assertEqual(403, forbidden.status_code)
+                for path in (retry, redrive):
+                    self.assertEqual(401, self.client.post(path).status_code)
+                    self.assertEqual(403, self.client.post(path, headers=self.warehouse_headers).status_code)
+
+                for path in (
+                    f"/api/system/outbox/catalog/{parked_id}/retry",
+                    f"/api/system/outbox/unknown/{parked_id}/retry",
+                    "/api/system/outbox/orders/not-a-uuid/retry",
+                    redrive,
+                ):
+                    missing = self.client.post(path, headers=self.admin_headers)
+                    self.assertEqual(404, missing.status_code, path)
+                    self.assertEqual("General.NotFound", missing.json()["title"])
+                self.assertEqual(204, self.client.post(retry, headers=self.admin_headers).status_code)
+            finally:
+                conn.execute("DELETE FROM orders.outbox_messages WHERE id = %s", (parked_id,))
 
     def test_02_users_auth_rbac_profile_and_role_management(self) -> None:
         # Auth edge cases -> 401
@@ -448,6 +530,12 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             json={"email": "invalid", "password": "short", "firstName": "", "lastName": ""},
         )
         self.assertEqual(400, r_reg_bad.status_code)
+        expanding_email = self.client.post(
+            "/api/users/register",
+            json={"email": "İ" * 130 + "@example.test", "password": "Demo!User123", "firstName": "A", "lastName": "B"},
+        )
+        self.assertEqual(400, expanding_email.status_code)
+        self.assertEqual("Email.MaxLength", expanding_email.json()["errors"][0]["code"])
 
         email = f"user-{uuid4().hex[:8]}@example.com"
         r_reg = self.client.post(
@@ -508,6 +596,8 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         )
         r_role_empty = self.client.put(f"/api/users/{user_id}/role", headers=self.admin_headers, json={"roleName": ""})
         self.assertEqual(400, r_role_empty.status_code)
+        null_role = self.client.put(f"/api/users/{user_id}/role", headers=self.admin_headers, json={"roleName": None})
+        self.assertEqual(r_role_empty.json(), null_role.json())
         self.assertEqual(
             400,
             self.client.put(
@@ -545,6 +635,14 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual("General.NotFound", r_bad_uuid.json()["title"])
 
     def test_03_catalog_lifecycle_search_and_inventory_sync(self) -> None:
+        invalid_search = self.client.get("/api/catalog/products", params={"search": "item\0"})
+        self.assertEqual(400, invalid_search.status_code)
+        invalid_name = self.client.post(
+            "/api/catalog/categories",
+            headers=self.catalog_headers,
+            json={"slug": "bad-name", "name": "bad\0name"},
+        )
+        self.assertEqual(400, invalid_name.status_code)
         r_cats = self.client.get("/api/catalog/categories")
         self.assertEqual(200, r_cats.status_code)
         self.assertGreaterEqual(len(r_cats.json()), 3)
@@ -618,6 +716,13 @@ class PostgresApiIntegrationTests(unittest.TestCase):
 
         # Create draft product, then duplicate SKU -> 409
         sku = f"OPT-{uuid4().hex[:6].upper()}"
+        expanded = self.client.post(
+            "/api/catalog/products",
+            headers=self.catalog_headers,
+            json={"categoryId": cat_id, "sku": sku, "name": "A", "unitPrice": 1, "weightGrams": 1, "currency": "ßSD"},
+        )
+        self.assertEqual(400, expanded.status_code)
+        self.assertEqual("Currency.Length", expanded.json()["errors"][0]["code"])
         r_prod = self.client.post(
             "/api/catalog/products",
             headers=self.catalog_headers,
@@ -627,7 +732,6 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                 "name": "Optical Transceiver Draft",
                 "description": "Draft unit",
                 "unitPrice": 250.00,
-                "currency": "USD",
                 "weightGrams": 150,
                 "publishImmediately": False,
             },
@@ -656,6 +760,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         r_get = self.client.get(f"/api/catalog/products/{prod_id}")
         self.assertEqual(200, r_get.status_code)
         self.assertEqual("Draft", r_get.json()["status"])
+        self.assertEqual("USD", r_get.json()["currency"])
         self.assertEqual(404, self.client.get(f"/api/catalog/products/{uuid4()}").status_code)
 
         r_search = self.client.get(
@@ -879,10 +984,27 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertTrue({"Restock", "Adjustment"}.issubset(mov_types))
         self.assertNotIn("InitialStock", mov_types)
 
+    def test_order_line_validation_uses_the_same_defaults_as_missing_fields(self) -> None:
+        address = dict(shippingStreet="1 Main", shippingCity="London", shippingCountry="UK", shippingPostalCode="N1")
+        for items, expected in (
+            (None, ["Items.NotEmpty"]),
+            ([None], ["Items[0].ProductId.NotEmpty", "Items[0].Quantity.GreaterThan"]),
+            ([None] * 1000, ["Items.MaxLength"]),
+        ):
+            response = self.client.post("/api/orders", headers=self.buyer_headers, json={**address, "items": items})
+            self.assertEqual(400, response.status_code, response.text)
+            self.assertEqual(expected, [error["code"] for error in response.json()["errors"]])
+
     def test_05_orders_happy_path_to_shipment_delivery_saga(self) -> None:
         product_id, _sku = self._create_active_product_and_wait_stock(
             sku_prefix="HAPPY", initial_stock=20, reorder_threshold=3, unit_price=125.00
         )
+        renamed = self.client.put(
+            f"/api/catalog/products/{product_id}",
+            headers=self.catalog_headers,
+            json={"name": "Renamed after publication", "weightGrams": 120},
+        )
+        self.assertEqual(204, renamed.status_code, renamed.text)
 
         # Duplicate product lines in request are consolidated (1 + 2 = 3)
         r_order = self.client.post(
@@ -914,6 +1036,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(confirmed)
         self.assertEqual(1, len(confirmed["items"]))
         self.assertEqual(3, confirmed["items"][0]["quantity"])
+        self.assertEqual("Renamed after publication", confirmed["items"][0]["productName"])
         self.assertEqual(375.0, confirmed["totalAmount"])
 
         # Orders list & overview & 404
@@ -947,6 +1070,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             )
         )
         self.assertIsNotNone(shipment)
+        self.assertEqual(confirmed["items"][0]["productName"], shipment["items"][0]["productName"])
         shipment_id = shipment["id"]
 
         other_email = f"other-{uuid4().hex}@example.test"
@@ -1005,6 +1129,13 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         )
 
         # Dispatch (validation 400, 404, 204, 409)
+        expanded = self.client.post(
+            f"/api/shipments/{shipment_id}/dispatch",
+            headers=self.warehouse_headers,
+            json={"carrier": "FedEx", "trackingCode": "ß" * 41},
+        )
+        self.assertEqual(400, expanded.status_code)
+        self.assertEqual("TrackingCode.MaxLength", expanded.json()["errors"][0]["code"])
         self.assertEqual(
             400,
             self.client.post(
@@ -1737,6 +1868,101 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(peak, workers)
         self.assertFalse(outbox.is_busy)
 
+    async def test_a_parked_message_is_listed_and_a_retry_runs_only_the_failed_handler_again(self) -> None:
+        from modular_monolith.common.domain import DomainEvent
+        from modular_monolith.common.metrics import OUTBOX_FAILED, OUTBOX_PARKED, Metrics
+        from modular_monolith.common.outbox import (
+            OutboxOptions,
+            OutboxProcessor,
+            list_failed_messages,
+            retry_failed_message,
+        )
+
+        @dataclass(frozen=True)
+        class _StepDomainEvent(DomainEvent):
+            sequence: int = 0
+
+        ran: list[str] = []
+
+        async def _first(_ev: _StepDomainEvent) -> None:
+            ran.append("first")
+
+        async def _second(ev: _StepDomainEvent) -> None:
+            if ev.sequence > 0:
+                ran.append("second")
+                raise RuntimeError("always fails")
+
+        self.db.on(_StepDomainEvent, "First", _first)
+        self.db.on(_StepDomainEvent, "Second", _second)
+        healthy, poison, delayed = (_StepDomainEvent(sequence=index) for index in range(3))
+        outbox = OutboxProcessor(self.db, OutboxOptions(3, 0, retention_days=0, workers=1))
+        registry = Metrics()
+
+        def _count(name: str) -> str:
+            metric = next(m for m in registry.collect() if m["name"] == name)
+            self.assertEqual("{message}", metric["unit"])
+            (point,) = metric["sum"]["dataPoints"]
+            self.assertEqual("OutboxWorkersTestDbContext", point["attributes"][0]["value"]["stringValue"])
+            return point["asInt"]
+
+        with (
+            patch("modular_monolith.common.outbox.metrics", registry),
+            self.assertLogs("modular_monolith.outbox", level="WARNING"),
+        ):
+            await self._stage([healthy, poison])
+            for _ in range(4):
+                await outbox.process_pending()
+            self.assertEqual(["first", "first", "second", "second", "second"], ran)
+            self.assertEqual(("3", "1"), (_count(OUTBOX_FAILED), _count(OUTBOX_PARKED)))
+
+            # The parked message comes first, although a message that is still being retried is newer.
+            await self._stage([delayed])
+            async with self.pool.connection() as conn:
+                await conn.execute(
+                    f"UPDATE {self.SCHEMA}.outbox_messages SET attempt_count = 1, occurred_on_utc = now(), "
+                    "next_attempt_on_utc = now() + interval '1 hour' WHERE id = %s",
+                    (delayed.id,),
+                )
+            failed = await list_failed_messages([outbox])
+            self.assertEqual([poison.id, delayed.id], [m.id for m in failed])
+            self.assertEqual(
+                ("OutboxWorkersTest", "_StepDomainEvent.v1", 3, True, None, "always fails"),
+                (
+                    failed[0].module,
+                    failed[0].type,
+                    failed[0].attempts,
+                    failed[0].is_parked,
+                    failed[0].next_attempt_on_utc,
+                    failed[0].error,
+                ),
+            )
+            self.assertEqual((1, False, ""), (failed[1].attempts, failed[1].is_parked, failed[1].error))
+            self.assertIsNotNone(failed[1].next_attempt_on_utc)
+
+            # A retry wakes the outbox, gets max_attempts - 1 more attempts and skips the handler that ran.
+            ran.clear()
+            self.assertTrue(await retry_failed_message([outbox], "outboxworkerstest", poison.id))
+            self.assertTrue(await self.db.wakeup.wait(0))
+            for _ in range(3):
+                await outbox.process_pending()
+            self.assertEqual(["second", "second"], ran)
+            self.assertEqual("2", _count(OUTBOX_PARKED))
+
+            for module, message_id in (
+                ("OutboxWorkersTest", healthy.id),  # processed
+                ("OutboxWorkersTest", uuid4()),
+                ("Unknown", poison.id),
+            ):
+                self.assertFalse(await retry_failed_message([outbox], module, message_id))
+            self.assertFalse(await self.db.wakeup.wait(0))
+
+            # With a single attempt allowed, the retried message still becomes due.
+            only_one = OutboxProcessor(self.db, OutboxOptions(1, 0, retention_days=0, workers=1))
+            ran.clear()
+            self.assertTrue(await retry_failed_message([only_one], "OutboxWorkersTest", poison.id))
+            await only_one.process_pending()
+            self.assertIn("second", ran)
+
     async def test_one_worker_and_one_consumer_handle_events_in_outbox_order(self) -> None:
         from modular_monolith.common.domain import DomainEvent
         from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, create_event_bus
@@ -2224,12 +2450,13 @@ class CustomerProjectionOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
 
         self.db.on(OrderPlacedDomainEvent, "Test", _published)
         place = PlaceOrderCommandHandler(_OneProductCatalog(), system_clock, self.db)
+        recipient = "📦" * 200
         async with self.db.transaction_scope() as scope:
             placed = await place.handle(
                 PlaceOrderCommand(
                     customer_id=self.user_id,
                     fallback_email=self.email,
-                    recipient_name="A. Recipient",
+                    recipient_name=recipient,
                     shipping_street="1 Main",
                     shipping_city="London",
                     shipping_country="UK",
@@ -2239,12 +2466,15 @@ class CustomerProjectionOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(placed.is_success)
             # No order-placed outbox row: the other modules must not start a saga for this order.
-            await scope.conn.execute(
-                "DELETE FROM orders.outbox_messages WHERE content->>'orderId' = %s", (str(placed.value),)
+            cursor = await scope.conn.execute(
+                "DELETE FROM orders.outbox_messages WHERE content->>'orderId' = %s "
+                "RETURNING content->>'customerName' AS recipient",
+                (str(placed.value),),
             )
+            self.assertEqual(recipient, (await cursor.fetchone())["recipient"])
         fallback = await self._row()
         assert fallback is not None
-        self.assertEqual((self.email, "A. Recipient", "", None), fallback[:4])
+        self.assertEqual((self.email, recipient[:100], "", None), fallback[:4])
 
         # Older than the fallback row itself, and still it replaces the placeholder name.
         registered = await self._handle(self._registered(self.T1, "Ada", "Byron"))
@@ -2306,6 +2536,12 @@ class UserProfileUpdateLockTests(unittest.IsolatedAsyncioTestCase):
                 (user_id, email, str(user_id)),
             )
         self.addAsyncCleanup(self._delete_user, pool, user_id)
+        async with pool.connection() as conn:
+            role = await conn.execute(
+                "INSERT INTO users.user_roles (user_id, role_name) VALUES (%s, 'Customer') RETURNING xmin",
+                (user_id,),
+            )
+            original_role = await role.fetchone()
 
         class _Rollback(Exception):
             pass
@@ -2325,6 +2561,8 @@ class UserProfileUpdateLockTests(unittest.IsolatedAsyncioTestCase):
                     (str(user_id),),
                 )
                 stamped.extend(tuple(row.values()) for row in await cur.fetchall())
+                role = await scope.conn.execute("SELECT xmin FROM users.user_roles WHERE user_id = %s", (user_id,))
+                self.assertEqual(original_role, await role.fetchone(), "Profile edits must leave roles untouched")
                 raise _Rollback
 
         # Another transaction holds the user's row, as a concurrent profile update would.
@@ -2569,6 +2807,12 @@ class CommandRowLockAndUniqueRaceTests(unittest.IsolatedAsyncioTestCase):
         async def _no_email(_email: str) -> Any:
             return None
 
+        with patch.object(db, "get_user_by_identity_id", return_value=None):
+            appeared = await provision.handle(ProvisionExternalUserCommand(identity, email, "Ada", "Byron"))
+            collision = await provision.handle(ProvisionExternalUserCommand(identity, other_email, "A", "B"))
+        self.assertEqual(user_id, appeared.value)
+        self.assertEqual("Users.EmailAlreadyInUse", collision.error.code)
+
         with (
             patch.object(db, "get_user_by_identity_id", _not_there_yet),
             patch.object(db, "get_user_by_email", _no_email),
@@ -2675,6 +2919,130 @@ class RabbitMqConsumerConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(0, snap.subscriptions[0].pending_messages)
         finally:
             await runtime.bus.stop()
+
+
+@unittest.skipUnless(TEST_EVENT_BUS == "RabbitMq", "Set APP_TEST_EVENT_BUS=RabbitMq to run the broker tests.")
+class RabbitMqRedriveTests(unittest.IsolatedAsyncioTestCase):
+    async def _until_dead_letters(self, bus: Any, subscription: str, count: int) -> None:
+        async with asyncio.timeout(15):
+            while await bus.dead_letter_count(subscription) != count:
+                await asyncio.sleep(0.02)
+
+    async def test_redriving_moves_a_message_once_and_only_to_the_subscription_that_failed(self) -> None:
+        from modular_monolith.common.domain import utc_now
+        from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, RabbitMqOptions, create_event_bus
+        from modular_monolith.common.event_bus.events import IntegrationEvent
+
+        @dataclass(frozen=True)
+        class _StepIntegrationEvent(IntegrationEvent):
+            sequence: int
+
+        run = uuid4().hex[:8]
+        healthy, failing = f"redrive-test.{run}.ok", f"redrive-test.{run}.fails"
+        runtime = create_event_bus(
+            EventBusConfig(
+                transport="RabbitMq",
+                options=EventBusOptions(max_delivery_attempts=1),
+                rabbitmq=RabbitMqOptions(connection_string=TEST_RABBITMQ_URL, exchange=f"redrive-test-{run}"),
+            )
+        )
+        bus, diagnostics = runtime.bus, runtime.diagnostics
+        delivered: list[UUID] = []
+        attempted: list[UUID] = []
+        recovered: asyncio.Queue[UUID] = asyncio.Queue()
+        broken = True
+
+        async def _healthy(ev: _StepIntegrationEvent) -> None:
+            delivered.append(ev.id)
+
+        async def _failing(ev: _StepIntegrationEvent) -> None:
+            attempted.append(ev.id)
+            if broken:
+                raise RuntimeError("fails until it is fixed")
+            recovered.put_nowait(ev.id)
+
+        runtime.subscriptions.subscribe(_StepIntegrationEvent, healthy, "HealthyHandler", _healthy)
+        runtime.subscriptions.subscribe(_StepIntegrationEvent, failing, "FailingHandler", _failing)
+        await bus.start()
+        try:
+            event = _StepIntegrationEvent(uuid4(), utc_now(), 1)
+            with self.assertLogs("modular_monolith.event_bus", level="ERROR"):
+                await bus.publish(event)
+                await self._until_dead_letters(bus, failing, 1)
+                self.assertTrue(await diagnostics.wait_for_idle(10))
+                rows = {s.subscription_name: s for s in (await diagnostics.snapshot()).subscriptions}
+                self.assertEqual(1, rows[failing].dead_letter_queue_messages)
+                self.assertEqual(0, rows[healthy].dead_letter_queue_messages)
+
+                # It fails again and comes back to the dead-letter queue, but it was moved only once.
+                self.assertEqual(1, await diagnostics.redrive(failing))
+                async with asyncio.timeout(15):
+                    while len(attempted) < 2:
+                        await asyncio.sleep(0.02)
+                await self._until_dead_letters(bus, failing, 1)
+            broken = False
+            self.assertEqual(1, await diagnostics.redrive(failing))
+            self.assertEqual(event.id, await asyncio.wait_for(recovered.get(), 15))
+            self.assertTrue(await diagnostics.wait_for_idle(10))
+            self.assertEqual([event.id] * 3, attempted)
+            self.assertEqual([event.id], delivered)
+            self.assertEqual([], diagnostics.dead_letters())
+            self.assertEqual(0, await diagnostics.redrive(failing))
+        finally:
+            await bus.stop()
+
+    async def test_a_redriven_copy_keeps_its_properties_and_a_failure_keeps_the_dead_letter(self) -> None:
+        import aio_pika
+
+        from modular_monolith.common.event_bus import EventBusOptions, RabbitMqEventBus, RabbitMqOptions, Subscriptions
+        from modular_monolith.common.event_bus.dispatcher import SubscriptionDispatcher
+
+        name = f"redrive-test.{uuid4().hex[:8]}.copy"
+        options = RabbitMqOptions(connection_string=TEST_RABBITMQ_URL, exchange=f"{name}.exchange")
+        bus = RabbitMqEventBus(options, Subscriptions(), SubscriptionDispatcher(EventBusOptions()))
+        await bus.start()
+        connection = await aio_pika.connect(TEST_RABBITMQ_URL)
+        try:
+            channel = await connection.channel()
+            dead_letters = await channel.declare_queue(f"{name}.dead-letter", durable=True)
+            await channel.default_exchange.publish(
+                aio_pika.Message(
+                    body=b'{"kept": true}',
+                    message_id="message-1",
+                    type="topic-1",
+                    content_type="application/json",
+                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
+                    timestamp=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC),
+                    headers={"traceparent": "00-trace", "x-first-death-queue": name},
+                ),
+                routing_key=dead_letters.name,
+            )
+
+            # The subscription's queue is missing: nothing moves and nothing is lost.
+            with (
+                self.assertLogs("modular_monolith.event_bus.rabbitmq", level="ERROR"),
+                self.assertRaises(aio_pika.exceptions.ChannelNotFoundEntity),
+            ):
+                await bus.redrive(name)
+            self.assertEqual(1, await bus.dead_letter_count(name))
+
+            queue = await channel.declare_queue(name, durable=True)
+            self.assertEqual(1, await bus.redrive(name))
+            self.assertEqual(0, await bus.dead_letter_count(name))
+            copy = await queue.get()
+            await copy.ack()
+            self.assertEqual(
+                (b'{"kept": true}', "message-1", "topic-1", "application/json"),
+                (copy.body, copy.message_id, copy.type, copy.content_type),
+            )
+            self.assertEqual(aio_pika.DeliveryMode.PERSISTENT, copy.delivery_mode)
+            self.assertEqual(datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC), copy.timestamp)
+            self.assertEqual({"traceparent": "00-trace"}, copy.headers)
+            await queue.delete()
+            await dead_letters.delete()
+        finally:
+            await connection.close()
+            await bus.stop()
 
 
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
@@ -2906,11 +3274,13 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             # A retried message skips the handlers that already ran, and a cycle ends with the first
             # batch that is not full instead of claiming again.
             ran: list[str] = []
+            deliveries: list[UserProfileUpdatedDomainEvent] = []
 
             async def _first(_ev: Any) -> None:
                 ran.append("first")
 
-            async def _second(_ev: Any) -> None:
+            async def _second(event: UserProfileUpdatedDomainEvent) -> None:
+                deliveries.append(event)
                 ran.append("second")
                 if ran.count("second") == 1:
                     raise RuntimeError("transient")
@@ -2920,17 +3290,20 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             retry_db.on(UserProfileUpdatedDomainEvent, "Second", _second)
             retry_outbox = OutboxProcessor(retry_db, OutboxOptions(max_attempts=3, retry_delay_seconds=0))
             retried = UserProfileUpdatedDomainEvent(user_id=uuid4(), email="a@b.io", first_name="A", last_name="B")
+            payload = encode(retried)
+            del payload["id"], payload["occurredOnUtc"]
             async with pool.connection() as conn:
                 await conn.execute(
                     "INSERT INTO users.outbox_messages (id, type, content, occurred_on_utc) "
-                    "VALUES (%s, 'UserProfileUpdatedDomainEvent.v1', %s::jsonb, now())",
-                    (retried.id, json.dumps(encode(retried))),
+                    "VALUES (%s, 'UserProfileUpdatedDomainEvent.v1', %s::jsonb, %s)",
+                    (retried.id, json.dumps(payload), retried.occurred_on_utc),
                 )
             with self.assertLogs("modular_monolith.outbox", level="WARNING"):
                 await retry_outbox.process_pending()
             self.assertEqual(["first", "second"], ran)
             await retry_outbox.process_pending()
             self.assertEqual(["first", "second", "second"], ran)
+            self.assertEqual([retried, retried], deliveries)
             self.assertIsNotNone(
                 await qe.fetch_val("SELECT processed_on_utc FROM users.outbox_messages WHERE id = %s", (retried.id,))
             )

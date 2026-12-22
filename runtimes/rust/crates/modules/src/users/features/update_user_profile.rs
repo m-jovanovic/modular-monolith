@@ -56,7 +56,10 @@ impl UpdateUserProfileHandler {
             // the Orders customer projection keeps the profile with the newest timestamp.
             user.update_profile(&cmd.first_name, &cmd.last_name, clock.utc_now())?;
             let events = user.take_domain_events();
-            db.update(&user, &events).await
+            if events.is_empty() {
+                return Ok(());
+            }
+            db.update_profile(&user, &events).await
         })
         .await
     }
@@ -151,6 +154,14 @@ mod tests {
 
         async fn pending_count(&self, _subscription_name: &str) -> usize {
             0
+        }
+
+        async fn dead_letter_count(&self, _subscription_name: &str) -> usize {
+            0
+        }
+
+        async fn redrive(&self, _subscription_name: &str) -> AppResult<usize> {
+            Ok(0)
         }
     }
 

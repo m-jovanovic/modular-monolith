@@ -13,6 +13,7 @@ const (
 	MetricHTTPServerRequestDuration = "http.server.request.duration"
 	MetricOutboxDispatched          = "outbox.dispatched"
 	MetricOutboxFailed              = "outbox.failed"
+	MetricOutboxParked              = "outbox.parked"
 	MetricEventBusPublished         = "eventbus.published"
 	MetricEventBusDelivered         = "eventbus.delivered"
 	MetricEventBusRetried           = "eventbus.retried"
@@ -26,6 +27,7 @@ var metricUnits = map[string]string{
 	MetricHTTPServerRequestDuration: "s",
 	MetricOutboxDispatched:          "{message}",
 	MetricOutboxFailed:              "{message}",
+	MetricOutboxParked:              "{message}",
 	MetricEventBusPublished:         "{event}",
 	MetricEventBusDelivered:         "{delivery}",
 	MetricEventBusRetried:           "{delivery}",

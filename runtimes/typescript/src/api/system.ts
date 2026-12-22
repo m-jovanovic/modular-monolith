@@ -1,11 +1,14 @@
 import { performance } from "node:perf_hooks";
 import { Hono } from "hono";
 import type { EventBusDiagnostics } from "../common/event-bus/diagnostics.js";
+import { Errors } from "../common/domain/index.js";
 import { isValidUuid } from "../common/kernel.js";
+import { logger } from "../common/logger.js";
 import type { ModuleSchemaRegistry } from "../common/migration.js";
 import type { AppConfig } from "../common/config.js";
 import type { PgPool } from "../common/database.js";
-import { type AppHttpEnv, requirePermission } from "../common/web/api-results.js";
+import { listFailedOutboxMessages, type ModuleOutboxProcessor, retryFailedOutboxMessage } from "../common/outbox/outbox.js";
+import { type AppHttpEnv, problemResponse, requirePermission, serviceUnavailableResponse } from "../common/web/api-results.js";
 
 export interface DemoPersonaDescriptor {
   readonly label: string;
@@ -66,6 +69,7 @@ export function createSystemRouter(deps: {
   config: AppConfig;
   schemaRegistry: ModuleSchemaRegistry;
   eventBusDiagnostics: EventBusDiagnostics;
+  outboxProcessors: readonly ModuleOutboxProcessor[];
 }): Hono<AppHttpEnv> {
   const router = new Hono<AppHttpEnv>();
 
@@ -117,14 +121,14 @@ export function createSystemRouter(deps: {
             error: `Schema '${schemaName}' does not exist.`,
           });
         }
-      } catch (err) {
+      } catch {
         allHealthy = false;
         const durationMs = Math.round((performance.now() - checkStart) * 100) / 100;
         checks.push({
           name: `schema:${schemaName}`,
           status: "Unhealthy",
           durationMs,
-          error: err instanceof Error ? err.message : String(err),
+          error: "Database readiness check failed.",
         });
       }
     }
@@ -176,8 +180,37 @@ export function createSystemRouter(deps: {
     if (!isValidUuid(id)) {
       return c.body(null, 404);
     }
-    const replayed = await deps.eventBusDiagnostics.replayDeadLetter(id);
-    return replayed ? c.body(null, 204) : c.body(null, 404);
+    const { found, error } = await deps.eventBusDiagnostics.replayDeadLetter(id);
+    if (!found) {
+      return c.body(null, 404);
+    }
+    return error === null
+      ? c.body(null, 204)
+      : problemResponse(c, Errors.conflict("EventBus.ReplayFailed", `The handler failed again: ${error}`));
+  });
+
+  router.post("/api/system/event-bus/subscriptions/:name/redrive", requirePermission("system:manage"), async (c) => {
+    const subscription = c.req.param("name");
+    try {
+      const moved = await deps.eventBusDiagnostics.redrive(subscription);
+      return moved === null ? c.body(null, 404) : c.json({ moved }, 200);
+    } catch (err) {
+      logger.error(`Redriving dead letters failed for ${subscription}: ${err instanceof Error ? err.message : String(err)}`);
+      return serviceUnavailableResponse(
+        c,
+        "The message broker is unavailable. Messages that were not moved are still in the dead-letter queue.",
+      );
+    }
+  });
+
+  router.get("/api/system/outbox/failed", requirePermission("system:read"), async (c) =>
+    c.json(await listFailedOutboxMessages(deps.outboxProcessors), 200),
+  );
+
+  router.post("/api/system/outbox/:module/:id/retry", requirePermission("system:manage"), async (c) => {
+    const id = c.req.param("id");
+    const retried = isValidUuid(id) && (await retryFailedOutboxMessage(deps.outboxProcessors, c.req.param("module"), id));
+    return c.body(null, retried ? 204 : 404);
   });
 
   return router;

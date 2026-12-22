@@ -4,13 +4,94 @@
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{BTreeSet, HashMap, HashSet};
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::LazyLock;
 
-    use regex::Regex;
+    use regex::{Captures, Regex};
 
-    const MODULES: &[&str] = &["users", "catalog", "inventory", "orders", "shipments"];
+    /// A bounded context found on disk: its folder under `crates/modules/src` and the PostgreSQL schema it
+    /// declares as `SCHEMA`. Nothing registers a module here, so a new folder is under every rule at once.
+    #[derive(Debug)]
+    struct Module {
+        name: String,
+        schema: String,
+    }
+
+    fn discover_modules(root: &Path) -> Result<Vec<Module>, String> {
+        let mut entries: Vec<PathBuf> = fs::read_dir(modules_src(root))
+            .map_err(|e| format!("{MODULES_SRC}: {e}"))?
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        entries.sort();
+
+        let mut modules: Vec<Module> = Vec::new();
+        for path in entries {
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            if !path.is_dir() {
+                if name.ends_with(".rs") && name != "lib.rs" {
+                    return Err(format!(
+                        "{MODULES_SRC}/{name} is outside every module: move it into a module folder"
+                    ));
+                }
+                continue;
+            }
+            let schema = declared_schema(&path).map_err(|e| format!("Module '{name}': {e}"))?;
+            if let Some(owner) = modules.iter().find(|m| m.schema == schema) {
+                return Err(format!(
+                    "Modules '{}' and '{name}' both declare schema '{schema}': every module owns its own",
+                    owner.name
+                ));
+            }
+            modules.push(Module { name, schema });
+        }
+        if modules.is_empty() {
+            return Err(format!("No modules found under {MODULES_SRC}"));
+        }
+        Ok(modules)
+    }
+
+    /// Reads `const SCHEMA: &str = "..."` from the module's `mod.rs` or `database/`.
+    fn declared_schema(module_dir: &Path) -> Result<String, String> {
+        let schema_re =
+            Regex::new(r#"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?const\s+SCHEMA(?:_NAME)?\s*:\s*&(?:'static\s+)?str\s*=\s*"([^"]*)""#)
+                .expect("schema regex");
+        let mut files = vec![module_dir.join("mod.rs")];
+        collect_rs_files(&module_dir.join("database"), &mut files);
+        let found: BTreeSet<String> = files
+            .iter()
+            .filter_map(|f| fs::read_to_string(f).ok())
+            .flat_map(|source| {
+                schema_re
+                    .captures_iter(&source)
+                    .map(|c| c[1].to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let name_re = Regex::new("^[a-z][a-z0-9_]*$").expect("schema name regex");
+        match found.first() {
+            Some(schema) if found.len() == 1 && schema != "public" && name_re.is_match(schema) => {
+                Ok(schema.clone())
+            }
+            _ => Err(format!(
+                "found schemas {found:?}: declare exactly one snake_case schema, never 'public', by adding `pub(crate) const SCHEMA: &str = \"<schema>\";` to its database/"
+            )),
+        }
+    }
+
+    fn modules() -> Vec<Module> {
+        discover_modules(&workspace_root()).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn assert_none(violations: &[String]) {
+        assert!(violations.is_empty(), "{}", violations.join("\n"));
+    }
 
     #[derive(Debug, Clone)]
     struct CrateManifest {
@@ -88,15 +169,16 @@ mod tests {
 
     const PARTS: &[&str] = &["contracts", "domain", "features", "database"];
 
-    fn modules_src() -> PathBuf {
-        workspace_root().join("crates/modules/src")
+    const MODULES_SRC: &str = "crates/modules/src";
+
+    fn modules_src(root: &Path) -> PathBuf {
+        root.join(MODULES_SRC)
     }
 
     /// Every `.rs` file of a module, with its path relative to the workspace root.
-    fn module_files(module: &str) -> Vec<(String, String)> {
-        let root = workspace_root();
+    fn module_files(root: &Path, module: &str) -> Vec<(String, String)> {
         let mut files = Vec::new();
-        collect_rs_files(&modules_src().join(module), &mut files);
+        collect_rs_files(&modules_src(root).join(module), &mut files);
         assert!(
             !files.is_empty(),
             "No .rs files found for module '{module}'"
@@ -105,7 +187,7 @@ mod tests {
             .into_iter()
             .map(|p| {
                 let rel = p
-                    .strip_prefix(&root)
+                    .strip_prefix(root)
                     .unwrap_or(&p)
                     .to_string_lossy()
                     .replace('\\', "/");
@@ -124,13 +206,42 @@ mod tests {
         }
     }
 
-    /// Source without line comments, so doc text never trips a rule.
+    /// The code without comments and with every literal emptied, so text never trips a rule, and the
+    /// contents of its string literals with their escapes read.
+    fn split_source(source: &str) -> (String, Vec<String>) {
+        static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(concat!(
+                r"(?s)//[^\n]*|/\*.*?\*/|'(?:\\(?:u\{[^}]*\}|x..|.)|[^\\'])'",
+                r##"|\bb?r#"(.*?)"#|\bb?r"([^"]*)"|"((?:\\.|[^"\\])*)""##,
+            ))
+            .expect("token regex")
+        });
+        static CONTINUED_LINE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\\\r?\n\s*").expect("continued line regex"));
+        let mut literals = Vec::new();
+        let code = TOKEN.replace_all(source, |token: &Captures| {
+            if let Some(raw) = token.get(1).or(token.get(2)) {
+                literals.push(raw.as_str().to_string());
+            } else if let Some(plain) = token.get(3) {
+                literals.push(
+                    CONTINUED_LINE
+                        .replace_all(plain.as_str(), "")
+                        .replace("\\n", "\n")
+                        .replace("\\t", "\t")
+                        .replace("\\\"", "\""),
+                );
+            }
+            if token[0].starts_with('/') {
+                " "
+            } else {
+                "\"\""
+            }
+        });
+        (code.replace("r#", ""), literals)
+    }
+
     fn code_only(source: &str) -> String {
-        source
-            .lines()
-            .map(|l| l.split("//").next().unwrap_or(""))
-            .collect::<Vec<_>>()
-            .join("\n")
+        split_source(source).0
     }
 
     /// Every path a `use` declaration names, with groups expanded, so a grouped import is checked
@@ -185,6 +296,131 @@ mod tests {
         let code = code_only(source);
         let paths = use_paths(&code).join("\n");
         format!("{code}\n{paths}")
+    }
+
+    /// A path in a module's code, from the crate root: `super::super::shipments::domain` written in
+    /// `orders/features/place_order.rs` is `shipments::domain`.
+    struct CratePath {
+        segments: Vec<String>,
+        imported: bool,
+    }
+
+    impl CratePath {
+        /// The path is in `module::part`, or imports the whole module and with it every part.
+        fn reaches(&self, module: &str, part: &str) -> bool {
+            self.segments.first().is_some_and(|m| m == module)
+                && match self.segments.get(1).map(String::as_str) {
+                    None | Some("*") => self.imported,
+                    Some(second) => second == part,
+                }
+        }
+    }
+
+    /// Every path in the file that starts at `crate`, `self` or `super`, in and outside `use`
+    /// declarations. `rel` is the file's path from the workspace root.
+    fn crate_paths(rel: &str, source: &str) -> Vec<CratePath> {
+        let use_re = Regex::new(r"\buse\s[^;]+;").expect("use regex");
+        let path_re = Regex::new(r"\b(?:crate|super|self)(?:\s*::\s*\w+)+").expect("path regex");
+        let inline_mod_re = Regex::new(r"\bmod\s+(\w+)\s*\{").expect("inline mod regex");
+
+        let code = code_only(source);
+        let file_module: Vec<&str> = rel
+            .trim_start_matches(MODULES_SRC)
+            .trim_end_matches(".rs")
+            .split('/')
+            .filter(|s| !["", "mod", "lib"].contains(s))
+            .collect();
+        // `super` in `mod tests { ... }` is the file's own module.
+        let inline_mods: Vec<(std::ops::Range<usize>, &str)> = inline_mod_re
+            .captures_iter(&code)
+            .map(|cap| {
+                let start = cap.get(0).expect("match").end();
+                let mut depth = 1usize;
+                let end = code[start..].find(|c| {
+                    match c {
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                    depth == 0
+                });
+                let end = end.map_or(code.len(), |len| start + len);
+                (start..end, cap.get(1).expect("name").as_str())
+            })
+            .collect();
+        let resolve = |path: &str, at: usize, imported: bool| -> Option<CratePath> {
+            let mut scope: Vec<&str> = file_module.clone();
+            scope.extend(
+                inline_mods
+                    .iter()
+                    .filter(|(r, _)| r.contains(&at))
+                    .map(|(_, name)| *name),
+            );
+            let path = path.split(" as ").next().unwrap_or_default();
+            let mut parts = path.split("::").map(str::trim).peekable();
+            match *parts.peek()? {
+                "crate" => scope.clear(),
+                "self" | "super" => {}
+                _ if scope.is_empty() => {}
+                _ => return None,
+            }
+            for part in parts {
+                match part {
+                    "crate" | "self" => {}
+                    "super" => {
+                        scope.pop();
+                    }
+                    _ => scope.push(part),
+                }
+            }
+            Some(CratePath {
+                segments: scope.into_iter().map(str::to_string).collect(),
+                imported,
+            })
+        };
+
+        let mut out = Vec::new();
+        for declaration in use_re.find_iter(&code) {
+            for path in use_paths(declaration.as_str()) {
+                out.extend(resolve(&path, declaration.start(), true));
+            }
+        }
+        let rest = use_re.replace_all(&code, |d: &Captures| " ".repeat(d[0].len()));
+        for path in path_re.find_iter(&rest) {
+            out.extend(resolve(path.as_str(), path.start(), false));
+        }
+        out
+    }
+
+    #[test]
+    fn crate_paths_resolve_super_chains_from_the_module_they_are_in() {
+        let paths: Vec<String> = crate_paths(
+            "crates/modules/src/orders/features/place_order.rs",
+            r#"
+            use super::super::database::{self, OrdersDb as Db};
+            use sqlx::PgPool; // use crate::commented::out;
+            const TEXT: &str = "crate::quoted::text";
+            fn f<'a>(x: &'a str, y: char) -> super :: Id { x.trim_matches('"'); crate::r#catalog::contracts::f::<u8>() }
+            mod tests { use super::*; fn g() { super::super::h(); } }
+            fn last() { self::f(); super::super::super::users::contracts::u() }
+            "#,
+        )
+        .into_iter()
+        .map(|p| p.segments.join("::"))
+        .collect();
+        assert_eq!(
+            paths,
+            [
+                "orders::database",
+                "orders::database::OrdersDb",
+                "orders::features::place_order::*",
+                "orders::features::Id",
+                "catalog::contracts::f",
+                "orders::features::h",
+                "orders::features::place_order::f",
+                "users::contracts::u",
+            ]
+        );
     }
 
     #[test]
@@ -295,8 +531,8 @@ mod tests {
     fn modules_declare_no_repository_or_application_service_types() {
         let type_re = Regex::new(r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|trait)\s+(\w*(?:Repository|ApplicationService|UnitOfWork)\w*)")
             .expect("type regex");
-        for &module in MODULES {
-            for (rel, source) in module_files(module) {
+        for Module { name: module, .. } in modules() {
+            for (rel, source) in module_files(&workspace_root(), &module) {
                 if let Some(cap) = type_re.captures(&code_only(&source)) {
                     panic!(
                         "{rel} declares '{}': use cases talk to the module database directly",
@@ -307,55 +543,103 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_module_has_only_contracts_domain_features_database_and_a_root() {
-        for &module in MODULES {
-            let dir = modules_src().join(module);
-            assert!(
-                dir.join("mod.rs").exists(),
-                "Module '{module}' needs a mod.rs root"
-            );
-            for entry in fs::read_dir(&dir).expect("module dir").flatten() {
-                let path = entry.path();
-                let name = entry.file_name().to_string_lossy().to_string();
-                if path.is_dir() {
-                    assert!(
-                        PARTS.contains(&name.as_str()),
-                        "Unexpected folder '{module}/{name}': a module holds only contracts/, domain/, features/, database/"
-                    );
-                }
-            }
-            for part in PARTS {
-                assert!(
-                    dir.join(part).join("mod.rs").exists(),
-                    "Module '{module}' is missing {part}/"
-                );
+    fn layout_violations(root: &Path, module: &Module) -> Vec<String> {
+        let name = &module.name;
+        let dir = modules_src(root).join(name);
+        let mut out = Vec::new();
+        for entry in fs::read_dir(&dir).expect("module dir").flatten() {
+            let folder = entry.file_name().to_string_lossy().to_string();
+            if entry.path().is_dir() && !PARTS.contains(&folder.as_str()) {
+                out.push(format!(
+                    "Unexpected folder '{name}/{folder}': a module holds only contracts/, domain/, features/, database/"
+                ));
             }
         }
+        if !dir.join("mod.rs").exists() {
+            out.push(format!(
+                "Module '{name}' needs a root: add {MODULES_SRC}/{name}/mod.rs"
+            ));
+        }
+        for part in PARTS {
+            if !dir.join(part).join("mod.rs").exists() {
+                out.push(format!(
+                    "Module '{name}' is missing {part}/: add {MODULES_SRC}/{name}/{part}/mod.rs"
+                ));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_module_has_only_contracts_domain_features_database_and_a_root() {
+        for module in modules() {
+            assert_none(&layout_violations(&workspace_root(), &module));
+        }
+    }
+
+    /// Outside its own folder a module is only reachable as `<module>::contracts`. An import of the
+    /// module itself or of the crate root would put the rest of it in scope under another name.
+    fn foreign_module_paths(
+        rel: &str,
+        source: &str,
+        own: &str,
+        all: &[Module],
+    ) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for path in crate_paths(rel, source) {
+            let written = format!("crate::{}", path.segments.join("::"));
+            match path.segments.first().map(String::as_str) {
+                None | Some("*") if path.imported => {
+                    out.insert(format!(
+                        "Module isolation violation in {rel}: imports the crate root, and every module with it; name what you use"
+                    ));
+                }
+                Some(target)
+                    if target != own
+                        && all.iter().any(|m| m.name == target)
+                        && path.segments.get(1).is_none_or(|part| part != "contracts") =>
+                {
+                    out.insert(format!(
+                        "Module isolation violation in {rel}: uses {written} (only crate::{target}::contracts is allowed)"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn isolation_violations(root: &Path, module: &Module, all: &[Module]) -> Vec<String> {
+        let own_crate_re = Regex::new(r"\bmodular_monolith_modules\b|\bextern\s+crate\s+self\b")
+            .expect("own crate regex");
+        let mut out = Vec::new();
+        for (rel, source) in module_files(root, &module.name) {
+            if own_crate_re.is_match(&code_only(&source)) {
+                out.push(format!(
+                    "{rel} must use crate:: paths, not modular_monolith_modules::"
+                ));
+            }
+            out.extend(foreign_module_paths(&rel, &source, &module.name, all));
+        }
+        out
     }
 
     #[test]
     fn modules_only_use_other_modules_through_their_contracts() {
-        let path_re = Regex::new(r"crate::(\w+)::(\w+)").expect("path regex");
-        for &module in MODULES {
-            for (rel, source) in module_files(module) {
-                let code = code_with_use_paths(&source);
-                assert!(
-                    !code.contains("modular_monolith_modules::"),
-                    "{rel} must use crate:: paths, not modular_monolith_modules::"
-                );
-                for cap in path_re.captures_iter(&code) {
-                    let (target, part) = (&cap[1], &cap[2]);
-                    if target == module || !MODULES.contains(&target) {
-                        continue;
-                    }
-                    assert_eq!(
-                        part, "contracts",
-                        "Module isolation violation in {rel}: uses crate::{target}::{part} (only crate::{target}::contracts is allowed)"
-                    );
-                }
-            }
+        let all = modules();
+        for module in &all {
+            assert_none(&isolation_violations(&workspace_root(), module, &all));
         }
+        assert_none(&crate_root_violations(&workspace_root(), &all));
+    }
+
+    /// `lib.rs` belongs to no module, so a re-export there would open one to all of them.
+    fn crate_root_violations(root: &Path, all: &[Module]) -> Vec<String> {
+        let rel = format!("{MODULES_SRC}/lib.rs");
+        let source = fs::read_to_string(root.join(&rel)).expect("read lib.rs");
+        foreign_module_paths(&rel, &source, "", all)
+            .into_iter()
+            .collect()
     }
 
     #[test]
@@ -363,28 +647,86 @@ mod tests {
         let root = workspace_root();
         let mut files = Vec::new();
         collect_rs_files(&root.join("crates/modular-monolith-api/src"), &mut files);
-        let path_re = Regex::new(r"modular_monolith_modules::(\w+)::(\w+)").expect("path regex");
         for file in files {
-            let code = code_with_use_paths(&fs::read_to_string(&file).expect("read"));
-            for cap in path_re.captures_iter(&code) {
-                let part = &cap[2];
-                assert!(
-                    !["domain", "features", "database"].contains(&part),
-                    "Composition root {} reaches into modular_monolith_modules::{}::{part}; use the module root or contracts",
-                    file.display(),
-                    &cap[1]
-                );
+            let source = fs::read_to_string(&file).expect("read");
+            assert_none(&host_violations(&file.display().to_string(), &source));
+        }
+    }
+
+    /// The host may import a module and use its root through that name, so imports are followed.
+    fn host_violations(file: &str, source: &str) -> Vec<String> {
+        let code = code_only(source);
+        let mut names = HashMap::from([("modular_monolith_modules".to_string(), String::new())]);
+        let imports = use_paths(&code);
+        let resolve = |path: &str, names: &HashMap<String, String>| -> Option<String> {
+            let path = path.trim_start_matches("self::");
+            let (first, rest) = path.split_once("::").unwrap_or((path, ""));
+            let target = names.get(first)?;
+            Some(format!("{target}::{rest}").trim_matches(':').to_string())
+        };
+        // Once per import, so a chain of aliases resolves whatever order it is written in.
+        for _ in &imports {
+            for import in &imports {
+                let (path, alias) = import.split_once(" as ").unwrap_or((import, ""));
+                let name = if alias.is_empty() {
+                    path.rsplit("::").next().unwrap_or(path)
+                } else {
+                    alias.trim()
+                };
+                if let Some(target) = resolve(path, &names) {
+                    names.insert(name.to_string(), target);
+                }
             }
         }
+
+        let path_re = Regex::new(r"\b\w+(?:\s*::\s*\w+)+").expect("path regex");
+        let used = path_re
+            .find_iter(&code)
+            .map(|m| m.as_str().split_whitespace().collect::<String>());
+        let mut out = BTreeSet::new();
+        for path in used.chain(imports.iter().cloned()) {
+            let Some(target) = resolve(path.split(" as ").next().unwrap_or(""), &names) else {
+                continue;
+            };
+            let mut segments = target.split("::");
+            let module = segments.next().unwrap_or("");
+            let part = segments.next().unwrap_or("");
+            if module == "*" || ["domain", "features", "database"].contains(&part) {
+                out.insert(format!(
+                    "Composition root {file} reaches into modular_monolith_modules::{target}; use the module root or contracts"
+                ));
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    #[test]
+    fn the_host_check_follows_imported_names() {
+        for source in [
+            "use modular_monolith_modules::shipments::domain::Shipment;",
+            "use modular_monolith_modules::shipments;\nfn f(x: shipments::domain::Shipment) {}",
+            "use modular_monolith_modules::{orders, shipments as s};\nuse s::database as db;",
+            "use modular_monolith_modules as m;\nfn f(x: m::shipments::features::Handler) {}",
+            "use modular_monolith_modules::*;",
+        ] {
+            assert!(!host_violations("lib.rs", source).is_empty(), "{source}");
+        }
+        assert_none(&host_violations(
+            "lib.rs",
+            "use modular_monolith_modules::{orders::OrdersModule, shipments, users::contracts};\n\
+             fn f(x: shipments::ShipmentsModule, y: contracts::User, z: sqlx::database::Database) {}",
+        ));
     }
 
     #[test]
     fn layers_inside_a_module_keep_their_dependency_direction() {
-        for &module in MODULES {
-            for (rel, source) in module_files(module) {
+        let all = modules();
+        for module in all.iter().map(|m| m.name.as_str()) {
+            for (rel, source) in module_files(&workspace_root(), module) {
                 let code = code_with_use_paths(&source);
                 let part = part_of(&rel, module);
-                let own = |p: &str| code.contains(&format!("crate::{module}::{p}"));
+                let paths = crate_paths(&rel, &source);
+                let own = |part: &str| paths.iter().any(|p| p.reaches(module, part));
                 let forbidden: Vec<&str> = match part.as_str() {
                     "domain" => {
                         let mut bad = Vec::new();
@@ -406,10 +748,10 @@ mod tests {
                         if own("features") || own("database") || own("contracts") {
                             bad.push("module features/database/contracts");
                         }
-                        if MODULES
-                            .iter()
-                            .any(|m| *m != module && code.contains(&format!("crate::{m}::")))
-                        {
+                        if all.iter().any(|m| {
+                            m.name != module
+                                && paths.iter().any(|p| p.segments.first() == Some(&m.name))
+                        }) {
                             bad.push("another module");
                         }
                         bad
@@ -458,9 +800,9 @@ mod tests {
     fn features_and_database_declare_no_traits() {
         let trait_re =
             Regex::new(r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?trait\s+(\w+)").expect("trait regex");
-        for &module in MODULES {
-            for (rel, source) in module_files(module) {
-                let part = part_of(&rel, module);
+        for Module { name: module, .. } in modules() {
+            for (rel, source) in module_files(&workspace_root(), &module) {
+                let part = part_of(&rel, &module);
                 if part != "features" && part != "database" {
                     continue;
                 }
@@ -479,9 +821,9 @@ mod tests {
         let endpoint_re = Regex::new(r"(?s)pub\(crate\) async fn (\w+)\(\s*State\(module\)")
             .expect("endpoint regex");
         let handler_re = Regex::new(r"pub struct \w+Handler\b").expect("handler regex");
-        for &module in MODULES {
-            for (rel, source) in module_files(module) {
-                if part_of(&rel, module) != "features" {
+        for Module { name: module, .. } in modules() {
+            for (rel, source) in module_files(&workspace_root(), &module) {
+                if part_of(&rel, &module) != "features" {
                     continue;
                 }
                 if let Some(cap) = endpoint_re.captures(&source) {
@@ -558,128 +900,214 @@ mod tests {
         }
     }
 
-    #[test]
-    fn static_sql_guardrail_enforces_owned_schema_qualification_in_every_module() {
-        let root = workspace_root();
-        let sql_table_re = sql_table_regex();
+    /// The number of schema-qualified references in the module's SQL, and every rule it breaks.
+    fn scan_sql(root: &Path, module: &Module, all: &[Module]) -> (usize, Vec<String>) {
+        let sql = SqlScanner::new();
+        let sql_re = sql_literal_regex(all);
         let messaging_macro_re =
             Regex::new(r#"define_module_messaging_sql!\(\s*"([^"]+)""#).expect("macro regex");
+        let Module { name, schema } = module;
+        let mut qualified_sql_count = 0usize;
+        let mut out = Vec::new();
 
-        for &module in MODULES {
-            let mod_dir = modules_src().join(module);
-            let mut rs_files = Vec::new();
-            collect_rs_files(&mod_dir, &mut rs_files);
-            assert!(
-                !rs_files.is_empty(),
-                "No .rs files found for module '{module}'"
-            );
+        for (rel, source) in module_files(root, name) {
+            // Verify define_module_messaging_sql! targets only owned schema
+            for cap in messaging_macro_re.captures_iter(&source) {
+                if &cap[1] != schema {
+                    out.push(format!(
+                        "Module '{name}' ({rel}) wired outbox/inbox SQL to foreign schema '{}'!",
+                        &cap[1]
+                    ));
+                }
+                qualified_sql_count += 1;
+            }
 
-            let mut qualified_sql_count = 0usize;
-
-            for file_path in rs_files {
-                let source = fs::read_to_string(&file_path).expect("read .rs file");
-                let rel = file_path
-                    .strip_prefix(&root)
-                    .unwrap_or(&file_path)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-
-                // Verify define_module_messaging_sql! targets only owned schema
-                for cap in messaging_macro_re.captures_iter(&source) {
-                    let macro_schema = &cap[1];
-                    assert_eq!(
-                        macro_schema, module,
-                        "Module '{module}' ({rel}) wired outbox/inbox SQL to foreign schema '{macro_schema}'!"
-                    );
-                    qualified_sql_count += 1;
+            // Scan string literals containing SQL keywords
+            for literal in split_source(&source).1 {
+                if !sql_re.is_match(&literal) {
+                    continue;
                 }
 
-                // Scan string literals containing SQL keywords
-                for literal in extract_string_literals(&source) {
-                    // A quoted identifier in a plain string literal is written `\"name\"`.
-                    let literal = literal.replace("\\\"", "\"");
-                    let upper = literal.to_ascii_uppercase();
-                    let looks_like_sql = upper.contains("SELECT ")
-                        || upper.contains("INSERT INTO ")
-                        || upper.contains("UPDATE ")
-                        || upper.contains("DELETE FROM ")
-                        || upper.contains("CREATE TABLE ")
-                        || upper.contains("CREATE SCHEMA ");
-                    if !looks_like_sql {
-                        continue;
-                    }
-
-                    assert!(
-                        rel.contains("/database/") || rel.contains("/features/"),
+                if !rel.contains("/database/") && !rel.contains("/features/") {
+                    out.push(format!(
                         "Layer SQL leak: SQL belongs in database/ or features/, found in '{rel}': {literal}"
-                    );
-
-                    assert!(
-                        !literal.to_ascii_lowercase().contains("public."),
+                    ));
+                }
+                if literal.to_ascii_lowercase().contains("public.") {
+                    out.push(format!(
                         "Forbidden 'public.' schema reference in '{rel}': {literal}"
-                    );
+                    ));
+                }
 
-                    for (schema, target) in referenced_tables(&sql_table_re, &literal) {
-                        let Some(schema_prefix) = schema else {
-                            panic!(
-                                "Unqualified SQL table reference '{target}' in module '{module}' ({rel})! Every table MUST be prefixed with '{module}.<table>'. SQL: {literal}"
-                            );
-                        };
-                        assert_eq!(
-                            schema_prefix, module,
-                            "Cross-schema SQL violation in module '{module}' ({rel}): referenced '{target}' instead of '{module}.*'!"
-                        );
-                        qualified_sql_count += 1;
+                for (prefix, target) in sql.referenced_tables(&literal) {
+                    match prefix {
+                        None => out.push(format!(
+                            "Unqualified SQL table reference '{target}' in module '{name}' ({rel})! Every table MUST be prefixed with '{schema}.<table>'. SQL: {literal}"
+                        )),
+                        Some(prefix) if prefix != *schema => out.push(format!(
+                            "Cross-schema SQL violation in module '{name}' ({rel}): referenced '{target}' instead of '{schema}.*'!"
+                        )),
+                        Some(_) => qualified_sql_count += 1,
                     }
                 }
             }
-
-            assert!(
-                qualified_sql_count >= 5,
-                "Expected module '{module}' to have schema-qualified SQL statements, found {qualified_sql_count}"
-            );
         }
+        (qualified_sql_count, out)
     }
 
-    /// The table named after `FROM`, `JOIN`, `INSERT INTO`, `UPDATE`, `DELETE FROM` and
-    /// `CREATE TABLE`, each part plain or double-quoted (`"orders"."orders"`).
-    fn sql_table_regex() -> Regex {
-        const IDENT: &str = r#"(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_]*)"#;
+    #[test]
+    fn static_sql_guardrail_enforces_owned_schema_qualification_in_every_module() {
+        let mut total = 0usize;
+        let all = modules();
+        for module in &all {
+            let (qualified_sql_count, violations) = scan_sql(&workspace_root(), module, &all);
+            assert_none(&violations);
+            total += qualified_sql_count;
+        }
+        // A new module may have no SQL yet, but a scan that finds next to none is broken.
+        assert!(
+            total >= 5,
+            "Expected schema-qualified SQL statements in the modules, found {total}"
+        );
+    }
+
+    /// A literal that is SQL, or a piece of it that names a table of any module, as in
+    /// `concat!("SELECT id ", "FROM orders.orders")`.
+    fn sql_literal_regex(all: &[Module]) -> Regex {
+        let schemas: Vec<&str> = all.iter().map(|m| m.schema.as_str()).collect();
         Regex::new(&format!(
-            r#"(?i)\b(?:FROM|JOIN|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?)\s+({IDENT})(?:\s*\.\s*({IDENT}))?"#
+            r#"(?i)\b(?:(?:SELECT|INSERT\s+INTO|MERGE\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE|CREATE\s+(?:TABLE|SCHEMA))\s|(?:FROM|JOIN|USING|INTO|UPDATE)\s+"?(?:{})"?\s*\.)"#,
+            schemas.join("|")
         ))
-        .expect("valid SQL regex")
+        .expect("SQL literal regex")
     }
 
-    /// `(schema, as written)` for every table the SQL names; the schema is unquoted, and `None`
-    /// when the table is unqualified.
-    fn referenced_tables(sql_table_re: &Regex, sql: &str) -> Vec<(Option<String>, String)> {
-        let unquote = |ident: &str| ident.trim_matches('"').to_string();
-        let mut out = Vec::new();
-        for cap in sql_table_re.captures_iter(sql) {
-            let first = &cap[1];
-            let Some(table) = cap.get(2) else {
-                // ON CONFLICT DO UPDATE SET / FROM ONLY / JOIN LATERAL are keywords, not tables;
-                // the tables inside a LATERAL subquery are still scanned.
-                if ["ONLY", "SET", "LATERAL"]
-                    .iter()
-                    .any(|k| first.eq_ignore_ascii_case(k))
-                {
-                    continue;
-                }
-                out.push((None, first.to_string()));
-                continue;
+    struct SqlScanner {
+        noise: Regex,
+        distinct_from: Regex,
+        group: Regex,
+        subquery: Regex,
+        cte: Regex,
+        clause_end: Regex,
+        clause_start: Regex,
+        source: Regex,
+        target: Regex,
+    }
+
+    impl SqlScanner {
+        fn new() -> Self {
+            const IDENT: &str = r#"(?:"[^"]+"|[a-zA-Z_]\w*)"#;
+            let re = |pattern: &str| {
+                Regex::new(&format!("(?is){}", pattern.replace("IDENT", IDENT))).expect("SQL regex")
             };
-            out.push((Some(unquote(first)), format!("{first}.{}", table.as_str())));
+            Self {
+                noise: re(r"'(?:''|[^'])*'|--[^\n]*|/\*.*?\*/"),
+                distinct_from: re(r"\bIS\s+(?:NOT\s+)?DISTINCT\s+FROM\b"),
+                group: re(r"(\b(?:FROM|JOIN|EXTRACT|SUBSTRING|TRIM|OVERLAY)\s*)?\(([^()]*)\)"),
+                subquery: re(r"^\s*(?:SELECT|WITH|VALUES)\b"),
+                cte: re(
+                    r"(?:\bWITH\s+(?:RECURSIVE\s+)?|,\s*)(IDENT)\s*(?:\[\]\s*)?AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\[\]",
+                ),
+                clause_end: re(
+                    r"[\s\]'](?:WHERE|GROUP|HAVING|ORDER|LIMIT|OFFSET|FETCH|FOR|UNION|INTERSECT|EXCEPT|RETURNING|WINDOW|SET|VALUES|SELECT)\b|;",
+                ),
+                clause_start: re(r"\b(?:FROM|JOIN|MERGE\s+INTO)\b"),
+                source: re(
+                    r"(?:,|\b(?:FROM|JOIN|USING)\b)\s*(?:(?:ONLY|LATERAL)\s+)?(IDENT)(?:\s*\.\s*(IDENT))?(\s*\[\])?",
+                ),
+                target: re(
+                    r"(\b(?:FOR|KEY|DO|ON)\s+)?\b(?:INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:CREATE|ALTER|DROP|LOCK)\s+TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?|INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?IDENT\s+ON)\s+(?:ONLY\s+)?(IDENT)(?:\s*\.\s*(IDENT))?",
+                ),
+            }
         }
-        out
+
+        /// `(schema, as written)` for every table the SQL names; the schema is unquoted, and `None`
+        /// when the table is unqualified. Commas only separate tables inside a FROM list, so each
+        /// parenthesised group is read on its own, innermost first, and then replaced by `[]`: what
+        /// is left is flat clauses. CTE names and unqualified function calls are not tables.
+        fn referenced_tables(&self, sql: &str) -> Vec<(Option<String>, String)> {
+            let text = self.noise.replace_all(sql, |noise: &Captures| {
+                if noise[0].starts_with('\'') {
+                    "''"
+                } else {
+                    " "
+                }
+            });
+            let mut text = self
+                .distinct_from
+                .replace_all(&text, "=")
+                .replace('[', "(")
+                .replace(']', ")");
+            let mut ctes = HashSet::new();
+            let mut out = Vec::new();
+            while let Some(group) = self.group.captures(&text) {
+                let before = group.get(1).map_or("", |m| m.as_str());
+                let body = &group[2];
+                match before.trim().to_ascii_uppercase().as_str() {
+                    // FROM (a JOIN b ON ...) is a list of tables, not a subquery.
+                    "FROM" | "JOIN" if !self.subquery.is_match(body) => {
+                        self.read_clauses(&format!("FROM {body}"), &mut ctes, &mut out);
+                    }
+                    // Any other group: a subquery, a CTE, a column list or call arguments.
+                    "" | "FROM" | "JOIN" => self.read_clauses(body, &mut ctes, &mut out),
+                    // EXTRACT(field FROM source) and its kind name no table.
+                    _ => {}
+                }
+                let whole = group.get(0).expect("group").range();
+                let reduced = format!("{before} [] ");
+                text.replace_range(whole, &reduced);
+            }
+            // A parenthesis without its pair comes from SQL split over several literals.
+            let rest = text.replace('(', " [] ;").replace(')', ";");
+            self.read_clauses(&rest, &mut ctes, &mut out);
+            out.retain(|(schema, table)| schema.is_some() || !ctes.contains(&cte_key(table)));
+            out
+        }
+
+        fn read_clauses(
+            &self,
+            text: &str,
+            ctes: &mut HashSet<String>,
+            out: &mut Vec<(Option<String>, String)>,
+        ) {
+            const KEYWORDS: [&str; 6] = ["SET", "ON", "OR", "OF", "ONLY", "LATERAL"];
+            let mut add = |first: &str, table: Option<regex::Match>| match table {
+                Some(table) => out.push((
+                    Some(first.trim_matches('"').to_ascii_lowercase()),
+                    format!("{first}.{}", table.as_str()),
+                )),
+                None if KEYWORDS.iter().any(|k| first.eq_ignore_ascii_case(k)) => {}
+                None => out.push((None, first.to_string())),
+            };
+            ctes.extend(self.cte.captures_iter(text).map(|cap| cte_key(&cap[1])));
+            for clause in self.clause_end.split(text) {
+                let Some(start) = self.clause_start.find(clause) else {
+                    continue;
+                };
+                for cap in self.source.captures_iter(&clause[start.start()..]) {
+                    let is_call = cap.get(3).is_some();
+                    if cap.get(2).is_some() || !is_call {
+                        add(&cap[1], cap.get(2));
+                    }
+                }
+            }
+            for cap in self.target.captures_iter(text) {
+                if cap.get(1).is_none() {
+                    add(&cap[2], cap.get(3));
+                }
+            }
+        }
+    }
+
+    fn cte_key(name: &str) -> String {
+        name.trim_matches('"').to_ascii_lowercase()
     }
 
     #[test]
     fn the_sql_scanner_sees_quoted_identifiers() {
-        let re = sql_table_regex();
         let schemas = |sql: &str| -> Vec<Option<String>> {
-            referenced_tables(&re, sql)
+            SqlScanner::new()
+                .referenced_tables(sql)
                 .into_iter()
                 .map(|(schema, _)| schema)
                 .collect()
@@ -699,77 +1127,440 @@ mod tests {
         );
     }
 
-    fn extract_string_literals(src: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        let bytes = src.as_bytes();
-        let mut i = 0;
+    /// Every table, view, sequence and index that schema SQL (`schema.sql` or a numbered migration) names, in
+    /// lowercase and as written (`schema.table`). Comments, string literals and the uses of FROM and UPDATE that
+    /// name no table are removed first.
+    fn schema_file_references(sql: &str) -> Vec<String> {
+        let regex = |pattern: &str| Regex::new(pattern).expect("valid SQL regex");
+        let noise = regex(r"(?s)--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'");
+        let no_reference = regex(
+            r"(?i)\b(?:(?:ON|DO|FOR|KEY|BEFORE|AFTER|OR)\s+UPDATE|DISTINCT\s+FROM|EXTRACT\s*\(\s*\w+\s+FROM)\b",
+        );
+        let cte = regex(r"(?i)\b(\w+)\s+AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\(");
+        let table = regex(
+            r"(?i)\b(FROM|JOIN|(?:INSERT|MERGE)\s+INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:TABLE|VIEW|SEQUENCE|(?:DROP|ALTER)\s+INDEX)(?:\s+IF\s+(?:NOT\s+)?EXISTS)?|INDEX\b[^;()]*?\sON)(?:\s+ONLY)?\s+([a-z_]\w*(?:\.\w+)?)(\s*\()?",
+        );
 
-        while i < bytes.len() {
-            // Skip line comments
-            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
+        let sql = noise.replace_all(sql, " ").replace('"', "");
+        let sql = no_reference.replace_all(&sql, " ");
+        let ctes: HashSet<String> = cte
+            .captures_iter(&sql)
+            .map(|cap| cap[1].to_lowercase())
+            .collect();
+        table
+            .captures_iter(&sql)
+            .filter_map(|cap| {
+                let reference = cap[2].to_lowercase();
+                // FROM and JOIN can also name a common table expression or call a function.
+                let reads = matches!(cap[1].to_uppercase().as_str(), "FROM" | "JOIN");
+                (!reads || (cap.get(3).is_none() && !ctes.contains(&reference)))
+                    .then_some(reference)
+            })
+            .collect()
+    }
+
+    /// The files listed as `("name.sql", include_str!("name.sql"))` in a module's `migrations.rs`.
+    fn listed_migrations(source: &str) -> Vec<String> {
+        let comment = Regex::new(r"//[^\n]*").expect("comment regex");
+        let entry = Regex::new(r#"\(\s*"([^"]+)"\s*,\s*include_str!\(\s*"([^"]+)"\s*\)\s*,?\s*\)"#)
+            .expect("entry regex");
+        entry
+            .captures_iter(&comment.replace_all(source, ""))
+            .map(|cap| {
+                assert_eq!(
+                    &cap[1], &cap[2],
+                    "a migration is listed under another file's name"
+                );
+                cap[1].to_string()
+            })
+            .collect()
+    }
+
+    /// Checks a module's sorted `.sql` files next to `schema.sql` against the list in `migrations.rs`.
+    fn check_migration_list(files: &[String], listed: &[String]) -> Result<(), String> {
+        for (index, file) in files.iter().enumerate() {
+            let number = format!("{:04}_", index + 2);
+            if !file.starts_with(&number) {
+                return Err(format!(
+                    "{file} should start with {number}: files are numbered from 0002 without gaps or duplicates"
+                ));
             }
-            // Raw string r#"..."# or r"..."
-            if bytes[i] == b'r'
-                && i + 1 < bytes.len()
-                && (bytes[i + 1] == b'#' || bytes[i + 1] == b'"')
-            {
-                let mut hashes = 0usize;
-                let mut j = i + 1;
-                while j < bytes.len() && bytes[j] == b'#' {
-                    hashes += 1;
-                    j += 1;
-                }
-                if j < bytes.len() && bytes[j] == b'"' {
-                    let start = j + 1;
-                    let mut k = start;
-                    while k < bytes.len() {
-                        if bytes[k] == b'"' {
-                            let mut end_hashes = 0usize;
-                            while k + 1 + end_hashes < bytes.len()
-                                && bytes[k + 1 + end_hashes] == b'#'
-                                && end_hashes < hashes
-                            {
-                                end_hashes += 1;
-                            }
-                            if end_hashes == hashes {
-                                if let Ok(s) = std::str::from_utf8(&bytes[start..k]) {
-                                    out.push(s.to_string());
-                                }
-                                i = k + 1 + hashes;
-                                break;
-                            }
-                        }
-                        k += 1;
-                    }
-                    continue;
-                }
-            }
-            // Normal string "..."
-            if bytes[i] == b'"' {
-                let start = i + 1;
-                let mut k = start;
-                while k < bytes.len() {
-                    if bytes[k] == b'\\' {
-                        k += 2;
-                        continue;
-                    }
-                    if bytes[k] == b'"' {
-                        if let Ok(s) = std::str::from_utf8(&bytes[start..k]) {
-                            out.push(s.to_string());
-                        }
-                        i = k + 1;
-                        break;
-                    }
-                    k += 1;
-                }
-                continue;
-            }
-            i += 1;
         }
-        out
+        if files != listed {
+            return Err(format!(
+                "MIGRATIONS in migrations.rs must list every numbered file once, in order: files {files:?}, listed {listed:?}"
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn migration_lists_match_their_files_and_only_name_the_owned_schema() {
+        fn collect_sql_files(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(dir).expect("read module dir").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    collect_sql_files(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "sql") {
+                    out.push(path);
+                }
+            }
+        }
+
+        let root = workspace_root();
+        for Module { name, schema } in modules() {
+            let module_dir = modules_src(&root).join(&name);
+            let database = module_dir.join("database");
+            let mut sql_files = Vec::new();
+            collect_sql_files(&module_dir, &mut sql_files);
+            sql_files.sort();
+
+            let mut numbered = Vec::new();
+            for path in &sql_files {
+                assert_eq!(
+                    path.parent(),
+                    Some(database.as_path()),
+                    "{path:?}: schema files belong directly in the module's database folder"
+                );
+                let references =
+                    schema_file_references(&fs::read_to_string(path).expect("read .sql file"));
+                let foreign: Vec<&String> = references
+                    .iter()
+                    .filter(|r| !r.starts_with(&format!("{schema}.")))
+                    .collect();
+                assert!(
+                    foreign.is_empty(),
+                    "{path:?} names tables outside schema '{schema}' or without a schema: {foreign:?}"
+                );
+
+                let file = path.file_name().expect("file name").to_string_lossy();
+                if file == "schema.sql" {
+                    assert!(!references.is_empty(), "no table references in {path:?}");
+                } else {
+                    numbered.push(file.into_owned());
+                }
+            }
+
+            // A new module may have no migrations.rs yet, but then it may not have .sql files either.
+            let source = fs::read_to_string(database.join("migrations.rs")).unwrap_or_default();
+            if let Err(problem) = check_migration_list(&numbered, &listed_migrations(&source)) {
+                panic!("module '{name}': {problem}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_duplicated_or_misordered_migration_is_reported() {
+        let names =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+        let source = r#"
+            /// `("0002_example.sql", include_str!("0002_example.sql")),`
+            const MIGRATIONS: &[MigrationFile] = &[
+                ("0002_a.sql", include_str!("0002_a.sql")),
+                ("0003_b.sql", include_str!("0003_b.sql")),
+            ];"#;
+        let listed = listed_migrations(source);
+        assert_eq!(listed, names(&["0002_a.sql", "0003_b.sql"]));
+        assert_eq!(check_migration_list(&listed, &listed), Ok(()));
+
+        for (files, listed) in [
+            (names(&["0002_a.sql", "0003_b.sql"]), names(&["0002_a.sql"])),
+            (names(&["0002_a.sql"]), names(&["0002_a.sql", "0003_b.sql"])),
+            (
+                names(&["0002_a.sql", "0003_b.sql"]),
+                names(&["0003_b.sql", "0002_a.sql"]),
+            ),
+            (names(&["0002_a.sql"]), names(&["0002_a.sql", "0002_a.sql"])),
+            (
+                names(&["0002_a.sql", "0002_b.sql"]),
+                names(&["0002_a.sql", "0002_b.sql"]),
+            ),
+            (names(&["0003_b.sql"]), names(&["0003_b.sql"])),
+        ] {
+            assert!(
+                check_migration_list(&files, &listed).is_err(),
+                "files {files:?} with list {listed:?} were accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn the_schema_file_scanner_finds_foreign_and_unqualified_tables() {
+        let clean = r#"
+            -- copied from the old notes table
+            ALTER TABLE users.users ADD COLUMN note text NOT NULL DEFAULT 'moved from orders';
+            ALTER TABLE "users"."user_roles" ADD CONSTRAINT fk FOREIGN KEY (role) REFERENCES users.roles(name)
+                ON UPDATE CASCADE;
+            CREATE UNIQUE INDEX IF NOT EXISTS ix_note ON users.users (note) WHERE note IS DISTINCT FROM email;
+            WITH recent AS (SELECT id FROM users.users) UPDATE users.users SET note = '' FROM recent;
+            INSERT INTO users.roles (name) SELECT * FROM unnest(ARRAY['x']) ON CONFLICT (name) DO UPDATE SET name = 'x';"#;
+        let references = schema_file_references(clean);
+        assert_eq!(references.len(), 7, "{references:?}");
+        assert!(
+            references.iter().all(|r| r.starts_with("users.")),
+            "{references:?}"
+        );
+
+        for (sql, expected) in [
+            (
+                "ALTER TABLE accounts ADD COLUMN note text;",
+                vec!["accounts"],
+            ),
+            (
+                "ALTER TABLE IF EXISTS ONLY billing.accounts DROP COLUMN note;",
+                vec!["billing.accounts"],
+            ),
+            (
+                r#"CREATE TABLE public."notes" (id uuid);"#,
+                vec!["public.notes"],
+            ),
+            (
+                "CREATE TABLE users.notes (id uuid REFERENCES accounts (id));",
+                vec!["users.notes", "accounts"],
+            ),
+            ("CREATE INDEX ix_note ON accounts (note);", vec!["accounts"]),
+            ("DROP INDEX IF EXISTS ix_note;", vec!["ix_note"]),
+            (
+                "UPDATE users.users u SET note = a.note FROM accounts a;",
+                vec!["users.users", "accounts"],
+            ),
+            ("DELETE FROM accounts;", vec!["accounts"]),
+            ("TRUNCATE billing.accounts;", vec!["billing.accounts"]),
+        ] {
+            assert_eq!(schema_file_references(sql), expected, "{sql}");
+        }
+    }
+
+    #[test]
+    fn the_sql_scanner_reads_every_table_in_a_from_list() {
+        let scanner = SqlScanner::new();
+        let outside_billing = |sql: &str| -> Vec<String> {
+            scanner
+                .referenced_tables(sql)
+                .into_iter()
+                .filter(|(schema, _)| schema.as_deref() != Some("billing"))
+                .map(|(_, table)| table)
+                .collect()
+        };
+        for sql in [
+            "SELECT 1 FROM billing.a x, purchase_orders.lines y",
+            "SELECT x.id,\n y.id\nFROM billing.a AS x,\n     purchase_orders.lines AS y\nWHERE x.id = y.id",
+            "SELECT 1 FROM billing.a x JOIN billing.b y ON y.id = x.id, purchase_orders.lines l",
+            "SELECT 1 FROM billing.a x, LATERAL (SELECT 1, 2 FROM billing.b) y, purchase_orders.lines l",
+            "SELECT 1 FROM billing.a x, unnest($1::int[], $2::int[]) u, purchase_orders.lines",
+            "SELECT (SELECT count(*) FROM billing.a x, purchase_orders.lines y), 2",
+            "SELECT 1 FROM (billing.a x CROSS JOIN purchase_orders.lines y)",
+            "DELETE FROM billing.a USING billing.b, purchase_orders.lines l",
+            "UPDATE billing.a AS x SET n = 1 FROM billing.b, purchase_orders.lines l",
+            "SELECT 1 FROM billing.a, -- it's here\n purchase_orders.lines",
+        ] {
+            assert_eq!(outside_billing(sql), ["purchase_orders.lines"], "{sql}");
+        }
+        assert_eq!(
+            outside_billing("SELECT 1 FROM billing.a x, lines y"),
+            ["lines"]
+        );
+        assert_eq!(
+            outside_billing("INSERT INTO lines (id, n) VALUES ($1, $2)"),
+            ["lines"]
+        );
+
+        for sql in [
+            "SELECT x.id, lower(x.m), y.n FROM billing.a x ORDER BY x.id, y.n",
+            "SELECT x.id FROM billing.a x JOIN billing.b y ON coalesce(x.m, y.m) = y.m WHERE x.id IN ($1, $2) GROUP BY x.id, y.n",
+            "SELECT t.id FROM unnest($1::uuid[], $2::int[]) AS t(id, n), billing.a",
+            "WITH a AS (SELECT 1 FROM billing.a), b (m, n) AS (SELECT 1, 2 FROM a) SELECT 1 FROM a, b",
+            "SELECT EXTRACT(EPOCH FROM x.created_at), x.id FROM billing.a x",
+            "UPDATE billing.a SET m = 1, n = 2 WHERE o IS DISTINCT FROM p RETURNING m, n",
+            "INSERT INTO billing.a (m, n) SELECT x.m, x.n FROM billing.b x ON CONFLICT (m) DO UPDATE SET n = 1, o = 2",
+            "SELECT 'FROM b, c', x.n FROM billing.a x FOR UPDATE OF x SKIP LOCKED",
+        ] {
+            assert_eq!(outside_billing(sql), Vec::<String>::new(), "{sql}");
+        }
+    }
+
+    // The rules above prove nothing about a module they never look at. These trees hold modules that no
+    // test names.
+
+    /// A temporary workspace with one clean module, removed when the test ends.
+    struct FakeWorkspace(PathBuf);
+
+    impl FakeWorkspace {
+        fn new(test: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("arch-{test}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let workspace = Self(root);
+            workspace.write("lib.rs", "");
+            workspace.module(
+                "purchase_orders",
+                "purchase_orders",
+                "",
+                "SELECT id FROM purchase_orders.lines",
+            );
+            workspace
+        }
+
+        fn write(&self, file: &str, source: &str) {
+            let path = modules_src(&self.0).join(file);
+            fs::create_dir_all(path.parent().expect("parent")).expect("create folder");
+            fs::write(path, source).expect("write file");
+        }
+
+        fn module(&self, name: &str, schema: &str, uses: &str, sql: &str) {
+            self.write(&format!("{name}/mod.rs"), "pub mod contracts;\n");
+            self.write(&format!("{name}/contracts/mod.rs"), "");
+            self.write(&format!("{name}/domain/mod.rs"), "");
+            self.write(
+                &format!("{name}/features/mod.rs"),
+                &format!("{uses}\nconst QUERY: &str = r#\"{sql}\"#;\n"),
+            );
+            self.write(
+                &format!("{name}/database/mod.rs"),
+                &format!("pub(crate) const SCHEMA: &str = \"{schema}\";\n"),
+            );
+        }
+
+        fn violations(&self) -> Vec<String> {
+            let all = discover_modules(&self.0).expect("modules");
+            all.iter()
+                .flat_map(|m| {
+                    let mut out = layout_violations(&self.0, m);
+                    out.extend(isolation_violations(&self.0, m, &all));
+                    out.extend(scan_sql(&self.0, m, &all).1);
+                    out
+                })
+                .chain(crate_root_violations(&self.0, &all))
+                .collect()
+        }
+    }
+
+    impl Drop for FakeWorkspace {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn an_unregistered_clean_module_passes() {
+        let workspace = FakeWorkspace::new("clean");
+        workspace.module(
+            "billing",
+            "billing",
+            "use crate::purchase_orders::contracts::PurchaseOrderPlaced;",
+            "SELECT id FROM billing.invoices",
+        );
+        assert_eq!(workspace.violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_unregistered_module_is_caught_crossing_a_boundary() {
+        let workspace = FakeWorkspace::new("crossing");
+        workspace.module(
+            "billing",
+            "billing",
+            "use crate::purchase_orders::{contracts, domain::PurchaseOrder};",
+            "SELECT i.id FROM billing.invoices i JOIN purchase_orders.lines l ON l.id = i.line_id",
+        );
+        let violations = workspace.violations();
+        assert_eq!(violations.len(), 2, "{violations:?}");
+        assert!(violations[0].contains("uses crate::purchase_orders::domain"));
+        assert!(violations[1].contains("referenced 'purchase_orders.lines'"));
+    }
+
+    #[test]
+    fn every_way_to_name_another_modules_internals_is_reported() {
+        for uses in [
+            "use crate::purchase_orders;\nfn f(x: purchase_orders::domain::PurchaseOrder) {}",
+            "use crate::purchase_orders as po;\nfn f(x: po::domain::PurchaseOrder) {}",
+            "use crate::{billing::contracts, purchase_orders::{self as po}};",
+            "use crate::{billing, purchase_orders::domain};",
+            "use crate::purchase_orders::*;",
+            "use super::super::purchase_orders::domain::PurchaseOrder;",
+            "fn f(x: super::super::purchase_orders::domain::PurchaseOrder) {}",
+            "mod inner { fn f(x: super::super::super::purchase_orders::domain::X) {} }",
+            "use super::super as root;\nfn f(x: root::purchase_orders::domain::PurchaseOrder) {}",
+            "use crate::*;\nfn f(x: purchase_orders::domain::PurchaseOrder) {}",
+            "fn f(x: crate :: purchase_orders\n    :: domain::PurchaseOrder) {}",
+            "extern crate self as modules;",
+        ] {
+            let workspace = FakeWorkspace::new("evasions");
+            workspace.module("billing", "billing", uses, "");
+            let violations = workspace.violations();
+            assert_eq!(violations.len(), 1, "{uses}: {violations:?}");
+            assert!(
+                violations[0].contains("billing/features/mod.rs"),
+                "{violations:?}"
+            );
+        }
+
+        let workspace = FakeWorkspace::new("re-export");
+        workspace.write(
+            "lib.rs",
+            "pub mod purchase_orders;\npub use purchase_orders::domain::PurchaseOrder;",
+        );
+        let violations = workspace.violations();
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(violations[0].contains("src/lib.rs: uses crate::purchase_orders::domain"));
+
+        let workspace = FakeWorkspace::new("look-alikes");
+        workspace.module(
+            "billing",
+            "billing",
+            "use crate::{billing::domain, purchase_orders::contracts as po};\n\
+             use super::{database, super::purchase_orders::contracts::PurchaseOrderPlaced};\n\
+             // use crate::purchase_orders::domain;\n\
+             const TEXT: &str = \"crate::purchase_orders::domain\";\n\
+             mod purchase_orders { pub mod domain {} }\n\
+             fn f(x: purchase_orders::domain::Local, y: super::purchase_orders::domain::Local) {}\n\
+             mod tests { use super::*; use super::super::domain::Invoice; }",
+            "",
+        );
+        assert_eq!(workspace.violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn every_sql_literal_is_scanned_for_foreign_tables() {
+        for sql in [
+            "SELECT\n  id\nFROM purchase_orders.lines",
+            "SELECT i.id FROM billing.invoices i, purchase_orders.lines l",
+            "\"#; const PLAIN: &str = \"SELECT\\n id\\nFROM purchase_orders.lines\"; const X: &str = r#\"",
+            "\"#; const SPLIT: &str = concat!(\"SELECT id \", \" FROM purchase_orders.lines\"); const X: &str = r#\"",
+            "\"#; const QUOTE: char = '\"'; const Y: &str = \"SELECT id FROM purchase_orders.lines\"; const X: &str = r#\"",
+        ] {
+            let workspace = FakeWorkspace::new("sql");
+            workspace.module("billing", "billing", "", sql);
+            let violations = workspace.violations();
+            assert_eq!(violations.len(), 1, "{sql}: {violations:?}");
+            assert!(violations[0].contains("referenced 'purchase_orders.lines'"), "{violations:?}");
+        }
+    }
+
+    #[test]
+    fn a_missing_part_is_reported() {
+        let workspace = FakeWorkspace::new("part");
+        fs::remove_dir_all(modules_src(&workspace.0).join("purchase_orders/domain"))
+            .expect("remove");
+        let violations = workspace.violations();
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(violations[0].contains("add crates/modules/src/purchase_orders/domain/mod.rs"));
+    }
+
+    #[test]
+    fn discovery_never_skips_a_module_it_cannot_check() {
+        let error = |workspace: &FakeWorkspace| discover_modules(&workspace.0).unwrap_err();
+
+        let workspace = FakeWorkspace::new("discovery");
+        workspace.write("billing/mod.rs", "");
+        assert!(error(&workspace).contains("adding `pub(crate) const SCHEMA"));
+
+        workspace.module("billing", "purchase_orders", "", "");
+        assert!(error(&workspace).contains("both declare schema 'purchase_orders'"));
+
+        fs::remove_dir_all(modules_src(&workspace.0)).expect("remove");
+        workspace.write("lib.rs", "");
+        assert!(error(&workspace).contains("No modules found"));
+
+        workspace.write("billing.rs", "");
+        assert!(error(&workspace).contains("outside every module"));
     }
 }

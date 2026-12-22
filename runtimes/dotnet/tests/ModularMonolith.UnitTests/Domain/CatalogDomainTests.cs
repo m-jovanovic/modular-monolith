@@ -1,6 +1,7 @@
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Modules.Catalog.Domain.Categories;
 using ModularMonolith.Modules.Catalog.Domain.Products;
+using ModularMonolith.Modules.Catalog.Features.Products;
 using Xunit;
 
 namespace ModularMonolith.UnitTests.Domain;
@@ -8,6 +9,17 @@ namespace ModularMonolith.UnitTests.Domain;
 public sealed class CatalogDomainTests
 {
     private static readonly DateTime Now = new(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void Product_CurrencyMustHaveThreeCharactersAfterTrimming()
+    {
+        CreateProductCommandValidator validator = new();
+        CreateProductCommand command = new(Guid.NewGuid(), "SKU-1", "Unit", "", 1m, " U ", 10, false);
+        var failure = Assert.Single(validator.Validate(command).Errors);
+        Assert.Equal("Currency", failure.PropertyName);
+        Assert.Equal("Length", failure.ErrorCode);
+        Assert.True(validator.Validate(command with { Currency = "usd" }).IsValid);
+    }
 
     [Fact]
     public void Category_Create_ValidatesAndNormalizesFields()

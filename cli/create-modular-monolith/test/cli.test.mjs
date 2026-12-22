@@ -176,7 +176,7 @@ describe("create-modular-monolith CLI", () => {
       assert.ok(envExample.includes("DATABASE_SEED_DEMO_DATA=false"));
 
       const compose = fs.readFileSync(path.join(targetDir, "docker-compose.yml"), "utf8");
-      assert.ok(compose.includes("quay.io/keycloak/keycloak:26.1"));
+      assert.ok(compose.includes("quay.io/keycloak/keycloak:26.8"));
       assert.equal(compose.includes("  web:"), false);
 
       if (runtime === "rust") {
@@ -185,6 +185,10 @@ describe("create-modular-monolith CLI", () => {
         assert.equal(fs.existsSync(path.join(targetDir, "crates/modules/src/catalog")), false);
         const manifest = fs.readFileSync(path.join(targetDir, "Cargo.toml"), "utf8");
         assert.match(manifest, /^sqlx = /m);
+        assert.match(
+          fs.readFileSync(path.join(targetDir, "crates/modular-monolith-api/src/lib.rs"), "utf8"),
+          /^const OUTBOX_MODULE_COUNT: usize = 1;$/m,
+        );
       } else if (runtime === "java") {
         const guards = fs.readFileSync(
           path.join(targetDir, "src/test/java/io/modularmonolith/architecture/ArchitectureAndSchemaTests.java"), "utf8",
@@ -193,10 +197,14 @@ describe("create-modular-monolith CLI", () => {
         assert.equal(fs.existsSync(path.join(targetDir, "src/main/java/io/modularmonolith/modules/catalog")), false);
         const pom = fs.readFileSync(path.join(targetDir, "pom.xml"), "utf8");
         assert.match(pom, new RegExp(`<artifactId>skel-java</artifactId>`));
+        const tests = collectText(path.join(targetDir, "src/test"), /\.java$/);
+        assert.doesNotMatch(tests, /^import io\.modularmonolith\.modules\.(?:catalog|inventory|orders|shipments)\./m);
       } else if (runtime === "python") {
         const unit = fs.readFileSync(path.join(targetDir, "tests/test_unit.py"), "utf8");
         assert.match(unit, /^from decimal import Decimal$/m);
         assert.match(unit, /^class DomainInvariantsTests\(/m);
+        assert.doesNotMatch(unit, /_pending_order|\bdef _order\b|build_catalog_module/);
+        assert.match(fs.readFileSync(path.join(targetDir, "modular_monolith/common/config.py"), "utf8"), /^OUTBOX_MODULE_COUNT = 1$/m);
         assert.match(fs.readFileSync(path.join(targetDir, "pyproject.toml"), "utf8"), /^name = "skel-python"$/m);
       } else if (runtime === "go") {
         for (const suite of ["integration_test.go", "fault_test.go", "edge_cases_test.go", "hardening_test.go"]) {
@@ -205,6 +213,10 @@ describe("create-modular-monolith CLI", () => {
         assert.match(fs.readFileSync(path.join(targetDir, "go.mod"), "utf8"), /^module skel-go$/m);
         const main = fs.readFileSync(path.join(targetDir, "cmd/modular-monolith-api/main.go"), "utf8");
         assert.equal(main.includes("github.com/m-jovanovic/modular-monolith"), false);
+        assert.match(main, /^const outboxModuleCount = 1$/m);
+      } else if (runtime === "dotnet") {
+        // `dotnet ef` needs the tool manifest.
+        assert.equal(fs.existsSync(path.join(targetDir, ".config", "dotnet-tools.json")), true);
       } else if (runtime === "typescript") {
         const pkg = JSON.parse(fs.readFileSync(path.join(targetDir, "package.json"), "utf8"));
         assert.equal(pkg.name, "skel-typescript");
@@ -220,6 +232,21 @@ describe("create-modular-monolith CLI", () => {
       }
     });
   }
+
+  it("gives a Go project named 'go' a module path that Go accepts", async () => {
+    const targetDir = path.join(TMP_ROOT, "go");
+    await scaffoldProject({ targetDir, projectName: "go", runtime: "go", includeUi: false, initGit: false, fromLocal: REPO_ROOT });
+    assert.match(fs.readFileSync(path.join(targetDir, "go.mod"), "utf8"), /^module go-app$/m);
+  });
+
+  it("keeps Go imports in gofmt order when the module path sorts before the other imports", async () => {
+    const targetDir = path.join(TMP_ROOT, "acme");
+    await scaffoldProject({ targetDir, projectName: "acme", runtime: "go", mode: "reference", includeUi: false, initGit: false, fromLocal: REPO_ROOT });
+    const user = fs.readFileSync(path.join(targetDir, "internal/modules/users/domain/user.go"), "utf8");
+    const paths = [.../^import \(\n([\s\S]*?)^\)/m.exec(user)[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    assert.ok(paths.some((p) => p.startsWith("acme/")) && paths.some((p) => p.startsWith("github.com/")), paths.join());
+    assert.ok(paths.findIndex((p) => p.startsWith("acme/")) < paths.findIndex((p) => p.startsWith("github.com/")), paths.join());
+  });
 
   describe("skeleton runtime verification", { concurrency: true }, () => {
     it("compiles and passes Architecture & Unit Guardrails on scaffolded .NET 11 skeleton project", async () => {

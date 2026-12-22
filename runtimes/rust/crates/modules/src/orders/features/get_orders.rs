@@ -5,7 +5,6 @@ use crate::orders::features::permissions::PERM_MANAGE_ORDERS;
 use crate::orders::features::permissions::PERM_READ_ORDERS;
 use crate::orders::OrdersModule;
 use axum::extract::Extension;
-use axum::extract::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -18,6 +17,7 @@ use modular_monolith_common::kernel::normalize_paging;
 use modular_monolith_common::kernel::PagedList;
 use modular_monolith_common::web::api_problem;
 use modular_monolith_common::web::require_permission;
+use modular_monolith_common::web::ApiQuery;
 use modular_monolith_common::web::AuthOutcome;
 use serde::Deserialize;
 use sqlx::Row;
@@ -62,7 +62,7 @@ pub(crate) struct GetOrdersParams {
 pub(crate) async fn get_orders(
     State(module): State<Arc<OrdersModule>>,
     auth: Option<Extension<AuthOutcome>>,
-    Query(params): Query<GetOrdersParams>,
+    ApiQuery(params): ApiQuery<GetOrdersParams>,
 ) -> Response {
     let principal = match require_permission(auth.as_ref().map(|e| &e.0), PERM_READ_ORDERS) {
         Ok(p) => p,

@@ -29,20 +29,17 @@ func NewGetShipmentByIDHandler(pool *pgxpool.Pool) *GetShipmentByIDHandler {
 }
 
 func (h *GetShipmentByIDHandler) Handle(ctx context.Context, query GetShipmentByIDQuery) (domain.Result[ShipmentResponse], error) {
-	const headSQL = `
+	headSQL := `
 		SELECT s.id, s.shipment_number, s.order_id, s.order_number, s.recipient_name,
 		       s.shipping_street, s.shipping_city, s.shipping_country, s.shipping_postal_code,
 		       s.status, s.carrier, s.tracking_code, s.created_at_utc, s.dispatched_at_utc, s.delivered_at_utc
 		FROM shipments.shipments s
 		WHERE s.id = $1`
-	// A caller who may only see their own shipments gets the ownership check added.
-	const ownedHeadSQL = headSQL + ` AND s.customer_id = $2`
 
-	const itemsSQL = `
+	itemsSQL := `
 		SELECT si.id, si.product_id, si.sku, si.product_name, si.quantity
 		FROM shipments.shipment_items si
-		WHERE si.shipment_id = $1
-		ORDER BY si.sku ASC`
+		WHERE si.shipment_id = $1`
 
 	var sid, oid uuid.UUID
 	var r ShipmentResponse
@@ -52,18 +49,21 @@ func (h *GetShipmentByIDHandler) Handle(ctx context.Context, query GetShipmentBy
 
 	// The shipment and its lines go in one batch: one pooled connection and one round trip.
 	batch := &pgx.Batch{}
-	headQuery, headArgs := headSQL, []any{query.ShipmentID}
+	args := []any{query.ShipmentID}
 	if query.CustomerID != nil {
-		headQuery, headArgs = ownedHeadSQL, append(headArgs, *query.CustomerID)
+		headSQL += " AND s.customer_id = $2"
+		itemsSQL += " AND EXISTS (SELECT 1 FROM shipments.shipments s WHERE s.id = si.shipment_id AND s.customer_id = $2)"
+		args = append(args, *query.CustomerID)
 	}
-	batch.Queue(headQuery, headArgs...).QueryRow(func(row pgx.Row) error {
+	itemsSQL += " ORDER BY si.sku ASC"
+	batch.Queue(headSQL, args...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(
 			&sid, &r.ShipmentNumber, &oid, &r.OrderNumber, &r.RecipientName,
 			&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
 			&r.Status, &r.Carrier, &r.TrackingCode, &createdAt, &dispatchedAt, &deliveredAt,
 		)
 	})
-	batch.Queue(itemsSQL, query.ShipmentID).Query(func(rows pgx.Rows) error {
+	batch.Queue(itemsSQL, args...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var iid, pid uuid.UUID
 			var it ShipmentItemResponse

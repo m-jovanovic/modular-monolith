@@ -14,7 +14,7 @@ export const OrderErrors = {
   productUnavailable(productId: string): DomainError {
     return Errors.problem(
       "Orders.ProductUnavailable",
-      `Product '{${productId}}' is not active in the catalog.`.replace("{", "").replace("}", ""),
+      `Product '${productId}' is not active in the catalog.`,
     );
   },
   amountTooLarge: Errors.problem(

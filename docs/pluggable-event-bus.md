@@ -5,7 +5,7 @@ Modules never depend on a transport. Every bounded context publishes integration
 | `EventBus__Transport` | Implementation | When to use it |
 | :--- | :--- | :--- |
 | `InMemory` *(default)* | Per-subscription bounded channels inside the process | One process, no extra infrastructure. |
-| `RabbitMq` | Durable topic exchange + one durable queue per subscription | Several replicas, or a module extracted behind the gateway. |
+| `RabbitMq` | Durable topic exchange + one durable queue per subscription | Several replicas, or a module that runs [in its own service](./service-extraction-gateway.md). |
 
 Any other value fails fast at startup. `GET /api/system/architecture` reports the active transport as `in-memory` or `rabbitmq`.
 
@@ -25,7 +25,7 @@ Domain aggregate raises a domain event
 ## 1. Outbox: at-least-once publishing
 
 - Rows are claimed with `SELECT … FOR UPDATE SKIP LOCKED` inside a transaction, so any number of workers or replicas can poll the same schema without double-publishing a row.
-- Only rows with `attempt_count < Outbox__MaxAttempts` (default `10`) and `next_attempt_on_utc` due are claimed. A failure increments `attempt_count` and schedules the next attempt `Outbox__RetryDelaySeconds` (default `30`) later. A row that reaches the limit stays in the table, unprocessed, as a dead letter you can inspect with SQL.
+- Only rows with `attempt_count < Outbox__MaxAttempts` (default `10`) and `next_attempt_on_utc` due are claimed. A failure increments `attempt_count` and schedules the next attempt `Outbox__RetryDelaySeconds` (default `30`) later. A row that reaches the limit stays in the table, unprocessed, until someone [retries it](#5-recovering-failed-events).
 - Only versioned wire types (`<Event>.v1`) are dispatched. An unknown or unversioned type is parked the same way instead of crashing the worker.
 - Each module runs `Outbox__Workers` workers per process (default `4`). A commit wakes one idle worker, a worker that claims a full batch of 25 wakes one more, and one worker per module also polls every 2 seconds, so idle workers add no database load. Each worker dispatches its own batch in claim order.
 - A worker holds its connection for the whole batch while the handlers it waits for need connections of their own, so the effective number is `min(Outbox__Workers, max(1, floor(poolMax / (2 × modules))))`. With the default pool of 64 connections and 5 modules that allows 6. A TypeScript or Python worker process (`Server__Workers` > 1) has a share of the pool and gets fewer, down to 1. The runtime logs the effective number at startup when it differs.
@@ -80,7 +80,7 @@ The topology is identical in every runtime, so a module extracted into a separat
 
 - Publishing waits for the broker's publisher confirm, so the outbox marks a row processed only once RabbitMQ has it.
 - Consumers run with prefetch `EventBus__ConsumerConcurrency` (default `4`), handle that many deliveries of a queue at the same time and ack each one only after its inbox transaction commits. After `EventBus__MaxDeliveryAttempts` failed in-process attempts the message is rejected into its dead-letter queue.
-- The process also records each dead letter in the same list as the in-memory bus, so `GET /api/system/event-bus/dead-letters` and the replay endpoint work for both transports. A replay runs the subscription handler again (through the inbox, so it stays idempotent). The message also stays in its RabbitMQ dead-letter queue for inspection.
+- The process also records each dead letter in the same list as the in-memory bus, so `GET /api/system/event-bus/dead-letters` and the replay endpoint work for both transports. A replay runs the subscription handler again (through the inbox, so it stays idempotent). The message also stays in its RabbitMQ dead-letter queue until someone [moves it back](#5-recovering-failed-events).
 
 Settings: `EventBus__RabbitMq__ConnectionString` (default `amqp://guest:guest@localhost:5672/`, an empty vhost means `/`).
 
@@ -92,7 +92,7 @@ cp .env.example .env
 docker compose --profile rabbitmq up -d --build
 ```
 
-The `rabbitmq` profile starts `rabbitmq:4.2-management-alpine` (management UI on `http://localhost:15672`, `guest` / `guest`), and the API waits for it to be healthy. Without the profile the API starts without it, which is what the `InMemory` default wants.
+The `rabbitmq` profile starts `rabbitmq:4.4-management-alpine` (management UI on `http://localhost:15672`, `guest` / `guest`), and the API waits for it to be healthy. Without the profile the API starts without it, which is what the `InMemory` default wants.
 
 Projects generated with `npx create-modular-monolith --event-bus rabbitmq` get the broker in their Compose file and CI workflow from the start.
 
@@ -106,7 +106,21 @@ APP_CONFORMANCE_RUNTIMES=go APP_CONFORMANCE_EVENT_BUS=rabbitmq dotnet test tests
 
 Each runtime's integration tests use `APP_TEST_EVENT_BUS=rabbitmq` and `APP_TEST_RABBITMQ_URL` to run against a broker.
 
-## 5. Adding another broker
+## 5. Recovering failed events
+
+Fix the cause first, then retry. Every handler runs through its inbox, so a retry never repeats work that already succeeded, unless the inbox record is older than `Outbox__RetentionDays`. The console's **System diagnostics** page has a button for each of these.
+
+| What you see | Where the event is | How to retry it |
+| :--- | :--- | :--- |
+| A message in `GET /api/system/outbox/failed` | The publishing module's `outbox_messages` table. One with `isParked: true` used up its attempts and is not tried again. | `POST /api/system/outbox/{module}/{id}/retry` |
+| `deadLetterQueueMessages` above zero for a subscription in `GET /api/system/architecture` (RabbitMQ only) | The queue `<subscription>.dead-letter` | `POST /api/system/event-bus/subscriptions/{name}/redrive` moves every message there back to its queue |
+| An entry in `GET /api/system/event-bus/dead-letters` | The memory of the process that failed, so a restart clears it | `POST /api/system/event-bus/dead-letters/{id}/replay` runs the handler now and returns `409` with the error if it fails again |
+
+The first two survive a restart. The third is the quickest way to see an error and test a fix. Reading needs `system:read`, retrying needs `system:manage`.
+
+Alert on the `outbox.parked` and `eventbus.dead_lettered` counters: an increase means an event is waiting for someone.
+
+## 6. Adding another broker
 
 Kafka, Azure Service Bus, NATS or SNS/SQS fit the same seam: implement `IEventBus` next to the RabbitMQ implementation in your runtime's common event bus package and reuse its subscription dispatcher, which already handles retries, dead letters, metrics and trace propagation. Map topics and subscriptions the same way:
 

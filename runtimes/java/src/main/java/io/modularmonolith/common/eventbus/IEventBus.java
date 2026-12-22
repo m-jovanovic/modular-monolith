@@ -21,6 +21,15 @@ public interface IEventBus extends AutoCloseable {
     /** Messages waiting for one subscription that its handler has not picked up yet. */
     int pendingCount(String subscriptionName);
 
+    /** Messages in the subscription's broker dead-letter queue. */
+    int deadLetterCount(String subscriptionName);
+
+    /**
+     * Moves the messages in the subscription's broker dead-letter queue back to its queue and returns how many
+     * it moved. Throws {@link IllegalStateException} when the broker is unreachable or fails midway.
+     */
+    int redrive(String subscriptionName);
+
     @Override
     void close();
 }

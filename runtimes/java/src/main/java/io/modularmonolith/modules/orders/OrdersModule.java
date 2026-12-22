@@ -92,28 +92,28 @@ public final class OrdersModule {
         return cancelOrderHandler.handle(cmd);
     }
 
-    public Result<Void> confirmStock(UUID orderId) {
-        return confirmStockHandler.handle(new ConfirmOrderStockCommand(orderId));
+    public Result<Void> confirmStock(ConfirmOrderStockCommand cmd) {
+        return confirmStockHandler.handle(cmd);
     }
 
-    public Result<Void> rejectStock(UUID orderId, String reason) {
-        return rejectStockHandler.handle(new RejectOrderStockCommand(orderId, reason));
+    public Result<Void> rejectStock(RejectOrderStockCommand cmd) {
+        return rejectStockHandler.handle(cmd);
     }
 
-    public Result<Void> markShipped(UUID orderId, String carrier, String trackingCode) {
-        return markShippedHandler.handle(new MarkOrderShippedCommand(orderId, carrier, trackingCode));
+    public Result<Void> markShipped(MarkOrderShippedCommand cmd) {
+        return markShippedHandler.handle(cmd);
     }
 
-    public Result<Void> markFulfilmentStarted(UUID orderId) {
-        return markFulfilmentStartedHandler.handle(new MarkOrderFulfilmentStartedCommand(orderId));
+    public Result<Void> markFulfilmentStarted(MarkOrderFulfilmentStartedCommand cmd) {
+        return markFulfilmentStartedHandler.handle(cmd);
     }
 
-    public Result<Void> confirmCancellation(UUID orderId) {
-        return confirmCancellationHandler.handle(new ConfirmOrderCancellationCommand(orderId));
+    public Result<Void> confirmCancellation(ConfirmOrderCancellationCommand cmd) {
+        return confirmCancellationHandler.handle(cmd);
     }
 
-    public Result<Void> markDelivered(UUID orderId) {
-        return markDeliveredHandler.handle(new MarkOrderDeliveredCommand(orderId));
+    public Result<Void> markDelivered(MarkOrderDeliveredCommand cmd) {
+        return markDeliveredHandler.handle(cmd);
     }
 
     public Result<OrderResponse> getOrderById(UUID orderId) {

@@ -24,6 +24,7 @@ use modular_monolith_common::database::verify_zero_public_schema_tables;
 use modular_monolith_common::database::OutboxWakeupSignal;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::DomainEventEnvelope;
+use modular_monolith_common::domain::ErrorType;
 use modular_monolith_common::event_bus::create_event_bus;
 use modular_monolith_common::event_bus::publish_integration_event;
 use modular_monolith_common::event_bus::EventBusConfig;
@@ -32,6 +33,10 @@ use modular_monolith_common::event_bus::EventBusTransport;
 use modular_monolith_common::event_bus::RabbitMqOptions;
 use modular_monolith_common::event_bus::RawIntegrationEvent;
 use modular_monolith_common::inbox::Inbox;
+use modular_monolith_common::metrics::metrics;
+use modular_monolith_common::metrics::OUTBOX_PARKED;
+use modular_monolith_common::outbox::list_failed;
+use modular_monolith_common::outbox::retry_failed;
 use modular_monolith_common::outbox::OutboxOptions;
 use modular_monolith_common::outbox::OutboxProcessor;
 use modular_monolith_common::outbox::OutboxRoutes;
@@ -52,6 +57,7 @@ use modular_monolith_modules::inventory::features::reserve_order_stock::ReserveO
 use modular_monolith_modules::inventory::features::reserve_order_stock::ReserveOrderStockHandler;
 use modular_monolith_modules::inventory::features::reserve_order_stock::ReserveOrderStockLine;
 use modular_monolith_modules::orders::features::confirm_order_stock::ConfirmOrderStockHandler;
+use modular_monolith_modules::orders::features::get_order_by_id::GetOrderByIdHandler;
 use modular_monolith_modules::orders::features::mark_order_delivered::MarkOrderDeliveredHandler;
 use modular_monolith_modules::orders::features::mark_order_shipped::MarkOrderShippedHandler;
 use modular_monolith_modules::orders::features::place_order::PlaceOrderCommand;
@@ -66,6 +72,7 @@ use modular_monolith_modules::shipments::features::create_shipment_for_order::{
 use modular_monolith_modules::shipments::features::dispatch_shipment::{
     DispatchShipmentCommand, DispatchShipmentHandler,
 };
+use modular_monolith_modules::shipments::features::get_shipment_by_id::GetShipmentByIdHandler;
 use modular_monolith_modules::shipments::features::start_shipment_picking::StartShipmentPickingHandler;
 use modular_monolith_modules::users::contracts::UserRegisteredIntegrationEvent;
 use modular_monolith_modules::users::features::get_user::GetUserHandler;
@@ -324,7 +331,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .values()
         .map(|item| item.as_object().unwrap().len())
         .sum();
-    assert_eq!(documented, 42);
+    assert_eq!(documented, 45);
 
     let arch_resp = client
         .get(format!("{base}/api/system/architecture"))
@@ -875,6 +882,25 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         StatusCode::CONFLICT
     );
 
+    for currency in [" U ", " USD "] {
+        let response = client
+            .post(format!("{base}/api/catalog/products"))
+            .bearer_auth(&catalog_token)
+            .json(&json!({
+                "categoryId": custom_cat_id,
+                "sku": "BAD-CURRENCY",
+                "name": "NVMe",
+                "unitPrice": 100,
+                "currency": currency,
+                "weightGrams": 500
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(response.text().await.unwrap().contains("Currency.Length"));
+    }
+
     // Create Draft product, update details, publish, update price, discontinue
     let draft_resp = client
         .post(format!("{base}/api/catalog/products"))
@@ -1345,6 +1371,18 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     );
 
     // Saga A: Happy path with duplicate product_id consolidation -> Confirmed -> Shipment -> Delivered
+    UpdateProductDetailsHandler::handle(
+        &app.catalog.db,
+        &app.catalog.clock,
+        UpdateProductDetailsCommand {
+            product_id: blade_product_id,
+            name: "Renamed Blade".into(),
+            description: "Updated after the warehouse received stock".into(),
+            weight_grams: 500,
+        },
+    )
+    .await
+    .expect("rename active product");
     let order_a_resp = client
         .post(format!("{base}/api/orders"))
         .bearer_auth(&buyer_token)
@@ -1374,6 +1412,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         poll_order_status(&client, &base, &buyer_token, order_a_id, "Confirmed").await;
     assert_eq!(confirmed_order["items"].as_array().unwrap().len(), 1);
     assert_eq!(confirmed_order["items"][0]["quantity"], 3);
+    assert_eq!(confirmed_order["items"][0]["productName"], "Renamed Blade");
 
     // Orders list, filters, overview, error paths
     assert_eq!(
@@ -1453,7 +1492,17 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .iter()
         .find(|s| s["orderId"].as_str() == Some(&order_a_id.to_string()))
         .expect("shipment created for order A");
+    assert_eq!(shipment_a["items"][0]["productName"], "Renamed Blade");
     let shipment_a_id = Uuid::parse_str(shipment_a["id"].as_str().unwrap()).unwrap();
+    let other_buyer = Uuid::now_v7();
+    let denied = GetOrderByIdHandler::handle(&app.pool, order_a_id, Some(other_buyer))
+        .await
+        .expect_err("another buyer's order must be hidden");
+    assert_eq!(denied.error_type, ErrorType::NotFound);
+    let denied = GetShipmentByIdHandler::handle(&app.pool, shipment_a_id, Some(other_buyer))
+        .await
+        .expect_err("another buyer's shipment must be hidden");
+    assert_eq!(denied.error_type, ErrorType::NotFound);
 
     // Shipment read + RBAC + error paths
     assert_eq!(
@@ -2032,14 +2081,21 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     };
     let oidc_jwt = sign_oidc(&oidc_claims);
 
-    let me_jit = client
-        .get(format!("{base}/api/users/me"))
-        .bearer_auth(&oidc_jwt)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(me_jit.status(), StatusCode::OK);
-    let me_jit_json: Value = me_jit.json().await.unwrap();
+    let first_sign_in = || async {
+        client
+            .get(format!("{base}/api/users/me"))
+            .bearer_auth(&oidc_jwt)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let (me_jit_json, concurrent) = tokio::join!(first_sign_in(), first_sign_in());
+    assert_eq!(me_jit_json, concurrent);
     assert_eq!(me_jit_json["email"], ext_email);
 
     // Clear cache and call again -> hits existing identity lookup in provision_external_user
@@ -2214,6 +2270,16 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     })
     .await
     .expect("users insert tx");
+    // A role added by a deployment may not be in the built-in Role enum.
+    sqlx::query("INSERT INTO users.roles (name) VALUES ('CustomReader') ON CONFLICT DO NOTHING")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, 'CustomReader')")
+        .bind(tx_user_id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
 
     run_in_module_tx(&app.pool, "users", &wakeup, async {
         run_in_module_tx(&app.pool, "users", &wakeup, async {
@@ -2232,9 +2298,11 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     })
     .await
     .expect("users update tx");
-    assert!(GetUserHandler::handle(&app.users.pool, tx_user_id)
+    let updated = GetUserHandler::handle(&app.users.pool, tx_user_id)
         .await
-        .is_ok());
+        .unwrap();
+    assert_eq!(updated.first_name, "TxUpdated");
+    assert_eq!(updated.roles, ["CustomReader", "Customer"]);
 
     // Rollback branch of run_in_module_tx
     let rollback_res: Result<(), AppError> = run_in_module_tx(&app.pool, "users", &wakeup, async {
@@ -2456,10 +2524,12 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .is_err());
 
     let tx_order_id = run_in_module_tx(&app.pool, "orders", &wakeup, async {
+        let fixed =
+            modular_monolith_common::kernel::Clock::from_fn(|| chrono::DateTime::UNIX_EPOCH);
         let oid = PlaceOrderHandler::handle(
             &app.orders.db,
             app.orders.catalog_public_api.as_ref(),
-            &app.orders.clock,
+            &fixed,
             PlaceOrderCommand {
                 customer_id: direct_cust_id,
                 fallback_email: None,
@@ -2476,7 +2546,15 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
             },
         )
         .await?;
-        ConfirmOrderStockHandler::handle(&app.orders.db, &app.orders.clock, oid).await?;
+        ConfirmOrderStockHandler::handle(&app.orders.db, &fixed, oid).await?;
+        let stored = app
+            .orders
+            .db
+            .get_order_by_id_for_update(oid)
+            .await?
+            .unwrap();
+        assert_eq!(stored.status.as_str(), "Confirmed");
+        assert_eq!(stored.updated_at_utc, fixed.utc_now());
         Ok(oid)
     })
     .await
@@ -2541,6 +2619,16 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     CancelShipmentByOrderHandler::handle(&shp.db, &shp.clock, Uuid::now_v7(), "ORD-MISSING")
         .await
         .expect("cancel missing shipment noop");
+    let rollback: Result<(), AppError> = shp
+        .db
+        .in_tx(async {
+            StartShipmentPickingHandler::handle(&shp.db, &shp.clock, direct_shp_id).await?;
+            Err(AppError::problem("Test.Rollback", "force rollback"))
+        })
+        .await;
+    assert_eq!(rollback.unwrap_err().code, "Test.Rollback");
+    let unchanged = shp.db.get_shipment(direct_shp_id).await.unwrap().unwrap();
+    assert_eq!(unchanged.status.as_str(), "Pending");
     run_in_module_tx(&app.pool, "shipments", &wakeup, async {
         StartShipmentPickingHandler::handle(&shp.db, &shp.clock, direct_shp_id).await?;
         DispatchShipmentHandler::handle(
@@ -2655,7 +2743,17 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .unwrap();
 
     let handled = Arc::new(AtomicUsize::new(0));
+    let succeeded = Arc::new(AtomicUsize::new(0));
     let mut routes = OutboxRoutes::default();
+    let succeeded_in_route = Arc::clone(&succeeded);
+    routes.on(
+        "SyntheticLongErrorEvent",
+        "SucceedingHandler",
+        move |_id, _at, _ev: Value| {
+            succeeded_in_route.fetch_add(1, Ordering::SeqCst);
+            async { Ok(()) }
+        },
+    );
     let handled_in_route = Arc::clone(&handled);
     routes.on(
         "SyntheticLongErrorEvent",
@@ -2668,12 +2766,13 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
             }
         },
     );
-    let processor = OutboxProcessor::new(
+    let wakeup = OutboxWakeupSignal::new();
+    let processor = Arc::new(OutboxProcessor::new(
         app.pool.clone(),
         "users",
         "UsersDbContext",
         routes,
-        OutboxWakeupSignal::new(),
+        wakeup.clone(),
         OutboxOptions {
             max_attempts: 2,
             retry_delay_seconds: 0,
@@ -2681,7 +2780,9 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
             workers: 1,
         },
         Some(sink.clone()),
-    );
+    ));
+    metrics().set_recording(true);
+    let parked_before = parked_users_messages();
     for _ in 0..10 {
         if processor.process_batch().await.expect("outbox batch") == 0 {
             break;
@@ -2715,6 +2816,55 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     assert!(unversioned_error
         .unwrap_or_default()
         .contains("Unsupported"));
+    assert_eq!(parked_users_messages() - parked_before, 2);
+
+    // Both parked messages are listed, newest first, without a next attempt.
+    let outboxes = [Arc::clone(&processor)];
+    let failed = list_failed(&outboxes).await.unwrap();
+    assert_eq!(
+        failed.iter().map(|m| m.id).collect::<Vec<_>>(),
+        [unversioned_id, env_id]
+    );
+    assert!(failed.iter().all(|m| m.module == "Users"
+        && m.attempts == 2
+        && m.is_parked
+        && m.next_attempt_on_utc.is_none()));
+    assert_eq!(failed[1].event_type, "SyntheticLongErrorEvent.v1");
+    assert!(failed[1].error.starts_with("Outbox.HugeErr"));
+
+    // A retry wakes the outbox and leaves one attempt less than a new message has, which skips the
+    // handler that already ran. The message lists as due until that attempt is used up too.
+    assert!(retry_failed(&outboxes, "users", env_id).await.unwrap());
+    tokio::time::timeout(Duration::from_secs(1), wakeup.wait())
+        .await
+        .expect("the retry woke the outbox");
+    let failed = list_failed(&outboxes).await.unwrap();
+    assert_eq!((failed[0].id, failed[0].is_parked), (unversioned_id, true));
+    assert_eq!(
+        (failed[1].id, failed[1].is_parked, failed[1].attempts),
+        (env_id, false, 1)
+    );
+    processor.process_pending().await.unwrap();
+    assert_eq!(handled.load(Ordering::SeqCst), 3);
+    assert_eq!(succeeded.load(Ordering::SeqCst), 1);
+    assert_eq!(parked_users_messages() - parked_before, 3);
+
+    // Unknown module, unknown message, processed message.
+    let processed_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO users.outbox_messages (id, type, content, occurred_on_utc, processed_on_utc, attempt_count) \
+         VALUES ($1, 'Done.v1', '{}'::jsonb, now(), now(), 1) RETURNING id",
+    )
+    .bind(Uuid::now_v7())
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    for (module, id) in [
+        ("Unknown", env_id),
+        ("Users", Uuid::now_v7()),
+        ("Users", processed_id),
+    ] {
+        assert!(!retry_failed(&outboxes, module, id).await.unwrap());
+    }
 
     // 5. Ready endpoint returns 503 Service Unavailable when pool is closed
     let (base, server_handle) = spawn_http_server(app.router.clone()).await;
@@ -2728,7 +2878,197 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     assert_eq!(unhealthy_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     let unhealthy_json: Value = unhealthy_resp.json().await.unwrap();
     assert_eq!(unhealthy_json["status"], "Unhealthy");
+    let checks = unhealthy_json["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 5);
+    for check in checks {
+        assert_eq!(check["status"], "Unhealthy");
+        assert_eq!(check["error"], "Schema check failed.");
+    }
     server_handle.abort();
+}
+
+/// The `outbox.parked` count of the Users module so far.
+fn parked_users_messages() -> i64 {
+    metrics()
+        .collect(1)
+        .iter()
+        .filter(|metric| metric["name"] == OUTBOX_PARKED)
+        .flat_map(|metric| metric["sum"]["dataPoints"].as_array().unwrap())
+        .filter(|point| point["attributes"][0]["value"]["stringValue"] == "UsersDbContext")
+        .map(|point| point["asInt"].as_str().unwrap().parse::<i64>().unwrap())
+        .sum()
+}
+
+/// Sends a request to a system endpoint and returns the status with the JSON body, if any.
+async fn call_system(
+    method: reqwest::Method,
+    url: String,
+    token: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut request = Client::new().request(method, url);
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request.send().await.expect("system request");
+    let status = response.status();
+    let body = response.json().await.unwrap_or(Value::Null);
+    (status, body)
+}
+
+#[tokio::test]
+async fn operators_can_list_and_recover_failed_events_over_http() {
+    use reqwest::Method;
+
+    let Some(db_url) = test_db_url() else {
+        return;
+    };
+    let _guard = DB_TEST_LOCK.lock().await;
+    let mut cfg = default_test_config(db_url);
+    // A dead letter whose handler can never succeed, on the transport without a broker queue.
+    cfg.event_bus.transport = EventBusTransport::InMemory;
+    let app = build_app(cfg.clone()).await.expect("build app");
+    let (base, server_handle) = spawn_http_server(app.router.clone()).await;
+    let system = format!("{base}/api/system");
+    let client = Client::new();
+    let (admin, _) = login(&client, &base, "admin@example.com", "Demo!Admin123").await;
+    let (buyer, _) = login(&client, &base, "buyer@example.com", "Demo!Buyer123").await;
+
+    let id = Uuid::now_v7();
+    for (method, path) in [
+        (Method::GET, "outbox/failed".to_string()),
+        (Method::POST, format!("outbox/orders/{id}/retry")),
+        (
+            Method::POST,
+            "event-bus/subscriptions/inventory.order-placed/redrive".to_string(),
+        ),
+    ] {
+        let url = format!("{system}/{path}");
+        let (anonymous, _) = call_system(method.clone(), url.clone(), None).await;
+        assert_eq!(anonymous, StatusCode::UNAUTHORIZED, "{path}");
+        let (forbidden, _) = call_system(method, url, Some(&buyer)).await;
+        assert_eq!(forbidden, StatusCode::FORBIDDEN, "{path}");
+    }
+
+    // A replay that fails again is a conflict and keeps the dead letter under its id.
+    let poisoned = app
+        .event_bus
+        .publish_raw(RawIntegrationEvent {
+            id: Uuid::now_v7(),
+            event_type_name: "OrderPlacedIntegrationEvent".into(),
+            topic_name: "order-placed".into(),
+            occurred_on_utc: Utc::now(),
+            payload: json!({ "corrupted": true }),
+            trace_parent: None,
+        })
+        .await;
+    assert!(poisoned.is_err());
+    let letters = app.bus_diagnostics.dead_letters();
+    assert_eq!(letters.len(), 1);
+    let replay = format!("{system}/event-bus/dead-letters/{}/replay", letters[0].id);
+    let (status, problem) = call_system(Method::POST, replay, Some(&admin)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(problem["title"], "EventBus.ReplayFailed");
+    assert_eq!(
+        problem["detail"],
+        format!("The handler failed again: {}", letters[0].error_message)
+    );
+    assert_eq!(app.bus_diagnostics.dead_letters()[0].id, letters[0].id);
+
+    let subscriptions = format!("{system}/event-bus/subscriptions");
+    let known = format!("{subscriptions}/inventory.order-placed/redrive");
+    let (status, moved) = call_system(Method::POST, known, Some(&admin)).await;
+    assert_eq!((status, moved), (StatusCode::OK, json!({ "moved": 0 })));
+    let unknown = format!("{subscriptions}/nobody.listens/redrive");
+    let (status, problem) = call_system(Method::POST, unknown, Some(&admin)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(problem["title"], "General.NotFound");
+
+    // A parked outbox message is listed until someone retries it.
+    let parked_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO orders.outbox_messages (id, type, content, occurred_on_utc, attempt_count, error) \
+         VALUES ($1, 'Unknown.v1', '{}'::jsonb, now(), 100, 'broken')",
+    )
+    .bind(parked_id)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    let parked = async || {
+        let (status, messages) =
+            call_system(Method::GET, format!("{system}/outbox/failed"), Some(&admin)).await;
+        assert_eq!(status, StatusCode::OK);
+        let messages = messages.as_array().unwrap().clone();
+        messages
+            .into_iter()
+            .find(|m| m["id"] == parked_id.to_string())
+            .expect("the failed message is listed")
+    };
+    let listed = parked().await;
+    assert!(listed["occurredOnUtc"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(listed["module"], "Orders");
+    assert_eq!(listed["type"], "Unknown.v1");
+    assert_eq!(listed["attempts"], 100);
+    assert_eq!(listed["isParked"], true);
+    assert_eq!(listed["nextAttemptOnUtc"], Value::Null);
+    assert_eq!(listed["error"], "broken");
+    for (path, expected) in [
+        (format!("catalog/{parked_id}"), StatusCode::NOT_FOUND),
+        (format!("nobody/{parked_id}"), StatusCode::NOT_FOUND),
+        ("orders/not-a-uuid".to_string(), StatusCode::NOT_FOUND),
+        (format!("orders/{parked_id}"), StatusCode::NO_CONTENT),
+    ] {
+        let url = format!("{system}/outbox/{path}/retry");
+        let (status, _) = call_system(Method::POST, url, Some(&admin)).await;
+        assert_eq!(status, expected, "{path}");
+    }
+    // Its type is still unknown, so the woken outbox parks it again with the real reason.
+    let deadline = Instant::now() + OUTBOX_WAIT;
+    let parked_again = loop {
+        let message = parked().await;
+        if message["isParked"] == true {
+            break message;
+        }
+        assert!(Instant::now() < deadline, "the message was not retried");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(parked_again["attempts"], 10);
+    assert!(parked_again["error"]
+        .as_str()
+        .unwrap()
+        .contains("Unsupported"));
+    sqlx::query("DELETE FROM orders.outbox_messages WHERE id = $1")
+        .bind(parked_id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    server_handle.abort();
+    app.shutdown().await;
+
+    // While the broker is unreachable a redrive is unavailable, and the snapshot still answers.
+    cfg.event_bus.transport = EventBusTransport::RabbitMq;
+    cfg.event_bus.rabbitmq.connection_string = "amqp://guest:guest@127.0.0.1:1/".into();
+    cfg.seed_demo_data = false;
+    let offline = build_app(cfg).await.expect("build offline app");
+    let (base, server_handle) = spawn_http_server(offline.router.clone()).await;
+    let system = format!("{base}/api/system");
+    let url = format!("{system}/event-bus/subscriptions/inventory.order-placed/redrive");
+    let (status, problem) = call_system(Method::POST, url, Some(&admin)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(problem["title"], "General.ServiceUnavailable");
+    assert_eq!(
+        problem["type"],
+        "https://tools.ietf.org/html/rfc7231#section-6.6.4"
+    );
+    let (_, snapshot) = call_system(Method::GET, format!("{system}/architecture"), None).await;
+    let subscriptions = snapshot["eventBus"]["subscriptions"].as_array().unwrap();
+    assert!(!subscriptions.is_empty());
+    assert!(subscriptions
+        .iter()
+        .all(|s| s["deadLetterQueueMessages"] == 0));
+    server_handle.abort();
+    offline.shutdown().await;
+    app.pool.close().await;
+    offline.pool.close().await;
 }
 
 /// How long an outbox test waits for something that must happen before it fails.

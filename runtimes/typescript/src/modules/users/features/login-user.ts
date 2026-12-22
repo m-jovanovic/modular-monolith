@@ -37,11 +37,11 @@ const DUMMY_ARGON2ID_HASH =
 export class LoginUserCommandHandler {
   public constructor(
     private readonly deps: {
-  db: UsersDb;
-  passwordHasher: Argon2idPasswordHasher;
-  jwtProvider: HmacJwtProvider;
-  getUserPermissionsHandler: GetUserPermissionsQueryHandler;
-},
+      db: UsersDb;
+      passwordHasher: Argon2idPasswordHasher;
+      jwtProvider: HmacJwtProvider;
+      getUserPermissionsHandler: GetUserPermissionsQueryHandler;
+    },
   ) {}
 
   public async handle(command: LoginUserCommand): Promise<Result<AuthTokenResponse>> {

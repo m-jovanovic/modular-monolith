@@ -17,7 +17,6 @@ import { GetShipmentByIdQueryHandler, registerGetShipmentByIdEndpoint } from "./
 import { GetShipmentsQueryHandler, registerGetShipmentsEndpoint } from "./features/get-shipments.js";
 import { MarkShipmentPackedCommandHandler, registerMarkShipmentPackedEndpoint } from "./features/mark-shipment-packed.js";
 import { createShipmentFulfilmentStartedDomainEventHandler, StartShipmentPickingCommandHandler, registerStartShipmentPickingEndpoint } from "./features/start-shipment-picking.js";
-import type { OrderCancellationAcceptedDomainEvent, ShipmentDeliveredDomainEvent, ShipmentDispatchedDomainEvent, ShipmentFulfilmentStartedDomainEvent } from "./domain/index.js";
 import { migrateShipmentsModule } from "./database/migrations.js";
 import { SHIPMENTS_SCHEMA } from "./database/schema.js";
 
@@ -83,20 +82,21 @@ export function registerShipmentsModule(deps: {
   const domainHandlers: readonly DomainEventHandler[] = [
     createShipmentDispatchedDomainEventHandler({
       eventBus: deps.eventBus,
-    }) as DomainEventHandler<ShipmentDispatchedDomainEvent> as DomainEventHandler,
+    }),
     createShipmentDeliveredDomainEventHandler({
       eventBus: deps.eventBus,
-    }) as DomainEventHandler<ShipmentDeliveredDomainEvent> as DomainEventHandler,
+    }),
     createShipmentFulfilmentStartedDomainEventHandler({
       eventBus: deps.eventBus,
-    }) as DomainEventHandler<ShipmentFulfilmentStartedDomainEvent> as DomainEventHandler,
+    }),
     createOrderCancellationAcceptedDomainEventHandler({
       eventBus: deps.eventBus,
-    }) as DomainEventHandler<OrderCancellationAcceptedDomainEvent> as DomainEventHandler,
+    }),
   ];
 
   const outboxProcessor = new ModuleOutboxProcessor({
     pool: deps.pool,
+    moduleName: "Shipments",
     schemaName: SHIPMENTS_SCHEMA,
     contextName: "ShipmentsDbContext",
     signal: wakeupSignal,
@@ -180,9 +180,7 @@ export function registerShipmentsInboxSubscriptions(deps: {
     schemaName: deps.schemaName,
     eventTypeName: "OrderStockReservedIntegrationEvent",
     name: "shipments.order-stock-reserved",
-    handler: createShipmentsOrderStockReservedIntegrationEventHandler(
-        deps.createShipmentForOrderHandler,
-      ),
+    handler: createShipmentsOrderStockReservedIntegrationEventHandler(deps.createShipmentForOrderHandler),
   });
 
   subscribeIdempotent<OrderCancelledIntegrationEvent>(deps.subscriptions, {
@@ -190,9 +188,7 @@ export function registerShipmentsInboxSubscriptions(deps: {
     schemaName: deps.schemaName,
     eventTypeName: "OrderCancelledIntegrationEvent",
     name: "shipments.order-cancelled",
-    handler: createShipmentsOrderCancelledIntegrationEventHandler(
-        deps.cancelShipmentByOrderHandler,
-      ),
+    handler: createShipmentsOrderCancelledIntegrationEventHandler(deps.cancelShipmentByOrderHandler),
   });
 }
 

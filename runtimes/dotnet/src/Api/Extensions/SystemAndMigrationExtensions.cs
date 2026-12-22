@@ -3,15 +3,17 @@ using Dapper;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using Npgsql;
-using ModularMonolith.Common;
 using Microsoft.Extensions.Options;
+using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
+using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
+using ModularMonolith.Common.Outbox;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Catalog;
 using ModularMonolith.Modules.Inventory;
 using ModularMonolith.Modules.Users;
+using Npgsql;
 
 namespace ModularMonolith.Api.Extensions;
 
@@ -193,8 +195,36 @@ internal static class SystemEndpoints
             EventBusDiagnostics eventBus,
             CancellationToken cancellationToken) =>
         {
-            bool replayed = await eventBus.ReplayDeadLetterAsync(id, cancellationToken);
-            return replayed ? Results.NoContent() : Results.NotFound();
+            Result result = await eventBus.ReplayDeadLetterAsync(id, cancellationToken);
+            return result.Match(Results.NoContent, ApiResults.Problem);
+        })
+        .RequirePermission(SystemPermissions.Manage)
+        .WithTags("System");
+
+        app.MapPost("api/system/event-bus/subscriptions/{name}/redrive", async (
+            string name,
+            EventBusDiagnostics eventBus,
+            CancellationToken cancellationToken) =>
+        {
+            Result<int> result = await eventBus.RedriveAsync(name, cancellationToken);
+            return result.Match(moved => Results.Ok(new { Moved = moved }), ApiResults.Problem);
+        })
+        .RequirePermission(SystemPermissions.Manage)
+        .WithTags("System");
+
+        app.MapGet("api/system/outbox/failed", async (OutboxRecovery outbox, CancellationToken cancellationToken) =>
+            Results.Ok(await outbox.ListFailedAsync(cancellationToken)))
+        .RequirePermission(SystemPermissions.Read)
+        .WithTags("System");
+
+        app.MapPost("api/system/outbox/{module}/{id:guid}/retry", async (
+            string module,
+            Guid id,
+            OutboxRecovery outbox,
+            CancellationToken cancellationToken) =>
+        {
+            Result result = await outbox.RetryAsync(module, id, cancellationToken);
+            return result.Match(Results.NoContent, ApiResults.Problem);
         })
         .RequirePermission(SystemPermissions.Manage)
         .WithTags("System");
@@ -218,7 +248,7 @@ internal static class SystemEndpoints
                 name = e.Key,
                 status = e.Value.Status.ToString(),
                 durationMs = Math.Round(e.Value.Duration.TotalMilliseconds, 2),
-                error = e.Value.Exception?.Message
+                error = e.Value.Status == HealthStatus.Healthy ? null : "Health check failed."
             })
         };
 

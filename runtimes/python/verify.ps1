@@ -41,7 +41,7 @@ function Find-Ruff {
 function Wait-PostgresReady {
     param([string]$ContainerName)
     for ($i = 0; $i -lt 60; $i++) {
-        & docker exec $ContainerName pg_isready -U modular_monolith -d modular_monolith_test *> $null
+        & docker exec $ContainerName pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith_test *> $null
         if ($LASTEXITCODE -eq 0) {
             return
         }
@@ -187,9 +187,9 @@ PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
         & $PythonBin -B -m coverage run -m unittest discover -s tests -v
         if ($LASTEXITCODE -ne 0) { throw "Tests failed." }
 
-        Write-Host "==> [4/4] Enforcing >= 90% line/statement coverage gate..."
-        & $PythonBin -m coverage report --fail-under=90
-        if ($LASTEXITCODE -ne 0) { throw "Coverage gate (< 90%) failed." }
+        Write-Host "==> [4/4] Enforcing the coverage gate (fail_under in pyproject.toml)..."
+        & $PythonBin -m coverage report
+        if ($LASTEXITCODE -ne 0) { throw "Coverage gate failed." }
     } else {
         if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
             throw "Local Python lacks runtime/test dependencies and Docker is not available."
@@ -249,8 +249,8 @@ echo "==> [2/4] Running ruff linter (zero-warning gate)..."
 echo "==> [3/4] Running Architecture, Unit & PostgreSQL Integration Tests with coverage..."
 PYTHONPATH=/workspace "$VENV/bin/coverage" run --data-file=/tmp/.coverage -m unittest discover -s tests -v
 
-echo "==> [4/4] Enforcing >= 90% line/statement coverage gate..."
-"$VENV/bin/coverage" report --data-file=/tmp/.coverage --fail-under=90
+echo "==> [4/4] Enforcing the coverage gate (fail_under in pyproject.toml)..."
+"$VENV/bin/coverage" report --data-file=/tmp/.coverage
 '@
         $ContainerScript = $ContainerScript -replace "`r`n", "`n"
 
@@ -273,7 +273,7 @@ echo "==> [4/4] Enforcing >= 90% line/statement coverage gate..."
         if ($LASTEXITCODE -ne 0) { throw "Containerized Python verification failed." }
     }
 
-    Write-Host "Python runtime verification PASSED (>= 90% coverage)."
+    Write-Host "Python runtime verification PASSED."
 }
 finally {
     if ($OwnedDbUrl) {

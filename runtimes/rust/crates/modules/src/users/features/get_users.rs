@@ -2,7 +2,6 @@ use crate::users::domain::permissions;
 use crate::users::features::get_user::UserResponse;
 use crate::users::UsersModule;
 use axum::extract::Extension;
-use axum::extract::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -13,6 +12,7 @@ use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::{normalize_paging, PagedList};
 use modular_monolith_common::web::api_problem;
 use modular_monolith_common::web::require_permission;
+use modular_monolith_common::web::ApiQuery;
 use modular_monolith_common::web::AuthOutcome;
 use serde::Deserialize;
 use sqlx::PgPool;
@@ -43,7 +43,7 @@ pub(crate) struct UsersQueryParams {
 pub(crate) async fn get_users(
     State(module): State<Arc<UsersModule>>,
     auth: Option<Extension<AuthOutcome>>,
-    Query(params): Query<UsersQueryParams>,
+    ApiQuery(params): ApiQuery<UsersQueryParams>,
 ) -> Response {
     if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), permissions::MODIFY_USER) {
         return resp;
