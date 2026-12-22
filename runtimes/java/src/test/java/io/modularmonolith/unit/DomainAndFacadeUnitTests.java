@@ -67,6 +67,8 @@ import io.modularmonolith.modules.users.domain.users.UserRegisteredDomainEvent;
 import io.modularmonolith.modules.users.features.GetUser.GetCurrentUserEndpoint;
 import io.modularmonolith.modules.users.features.LoginUser.LoginUserCommand;
 import io.modularmonolith.modules.users.features.LoginUser.LoginUserEndpoint;
+import io.modularmonolith.modules.users.features.ProvisionExternalUser.ProvisionExternalUserCommand;
+import io.modularmonolith.modules.users.features.ProvisionExternalUser.ProvisionExternalUserCommandHandler;
 import io.modularmonolith.modules.users.features.RegisterUser.RegisterUserEndpoint;
 import io.modularmonolith.modules.users.features.UpdateUserProfile.UpdateUserProfileEndpoint;
 import io.modularmonolith.modules.users.features.UpdateUserProfile.UserProfileUpdatedDomainEventHandler;
@@ -243,6 +245,20 @@ class DomainAndFacadeUnitTests {
         assertNull(shp.dispatchedAtUtc());
         assertNull(shp.deliveredAtUtc());
         assertEquals(1, shp.items().size());
+    }
+
+    @Test
+    void concurrentFirstSignInCanCommitBetweenIdentityAndEmailChecks() {
+        UsersDb db = mock(UsersDb.class);
+        when(db.inTransaction(any())).thenAnswer(inv -> inv.<Supplier<?>>getArgument(0).get());
+        User winner = User.createFromExternalIdentity("first", "a@b.io", "A", "B", Role.CUSTOMER, NOW).value();
+        when(db.getByIdentityId("first")).thenReturn(Optional.empty()).thenReturn(Optional.of(winner));
+        when(db.existsByEmail("a@b.io")).thenReturn(true);
+        var handler = new ProvisionExternalUserCommandHandler(Clock.fixed(NOW), db);
+
+        assertEquals(winner.id(), handler.handle(new ProvisionExternalUserCommand("first", "A@b.io", "A", "B")).value());
+        assertEquals(UserErrors.EMAIL_ALREADY_IN_USE,
+                handler.handle(new ProvisionExternalUserCommand("other", "a@b.io", "A", "B")).error());
     }
 
     @Test

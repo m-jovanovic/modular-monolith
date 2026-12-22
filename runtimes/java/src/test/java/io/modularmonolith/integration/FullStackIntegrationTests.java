@@ -345,7 +345,7 @@ class FullStackIntegrationTests {
                 exchange("/api/users/" + aliceId + "/role", HttpMethod.PUT,
                         authEntity(adminToken, Map.of("roleName", "CatalogManager")), Void.class).getStatusCode());
 
-        // External OIDC JIT provisioning (new user, repeat by identityId, link by existing email)
+        // External OIDC JIT provisioning (new user, repeat by identityId, reject email collision)
         String extSub = "oidc|user-" + UUID.randomUUID().toString().substring(0, 8);
         String extEmail = "oidc." + UUID.randomUUID().toString().substring(0, 8) + "@corp.io";
         Result<PermissionsResponse> ext1 = usersFacade.getOrProvisionExternalUser(
