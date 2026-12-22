@@ -214,7 +214,6 @@ export interface ArchitectureSnapshot {
     totalDeadLettered: number;
     activeInFlight: number;
     subscriptions: TopicSubscriptionTelemetry[];
-    deadLetters: DeadLetterItem[];
   };
 }
 
@@ -305,6 +304,8 @@ export const api = {
   getDemoPersonas: () => request<DemoPersona[]>('/api/system/demo-personas'),
   getArchitecture: () => request<ArchitectureSnapshot>('/api/system/architecture'),
   getReadiness: () => request<ReadinessReport>('/ready'),
+  getDeadLetters: (token: string) =>
+    request<DeadLetterItem[]>('/api/system/event-bus/dead-letters', {}, token),
   replayDeadLetter: (id: string, token: string) =>
     request<void>(`/api/system/event-bus/dead-letters/${id}/replay`, { method: 'POST' }, token),
 

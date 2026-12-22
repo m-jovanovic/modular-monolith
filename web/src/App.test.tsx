@@ -192,12 +192,15 @@ describe('event delivery and recovery', () => {
                 retriedCount: 1,
                 deadLetteredCount: 1
               }
-            ],
-            deadLetters: dead
-              ? [{ id: 'evt-1', subscriptionName: 'shipments', errorMessage: 'Handler failed' }]
-              : []
+            ]
           }
         });
+      if (url === '/api/system/event-bus/dead-letters')
+        return jsonResponse(
+          dead
+            ? [{ id: 'evt-1', subscriptionName: 'shipments', errorMessage: 'Handler failed' }]
+            : []
+        );
       if (url.endsWith('/replay')) {
         dead = false;
         return jsonResponse(null, 204);
