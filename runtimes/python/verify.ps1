@@ -41,7 +41,7 @@ function Find-Ruff {
 function Wait-PostgresReady {
     param([string]$ContainerName)
     for ($i = 0; $i -lt 60; $i++) {
-        & docker exec $ContainerName pg_isready -U modular_monolith -d modular_monolith_test *> $null
+        & docker exec $ContainerName pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith_test *> $null
         if ($LASTEXITCODE -eq 0) {
             return
         }

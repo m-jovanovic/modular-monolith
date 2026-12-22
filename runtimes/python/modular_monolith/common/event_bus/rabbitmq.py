@@ -180,5 +180,7 @@ class RabbitMqEventBus:
             logger.error("Subscription %s received an unreadable message; dead-lettered: %s", sub.name, exc)
             return False
         header = (message.headers or {}).get("traceparent")
-        trace_parent = header.decode() if isinstance(header, bytes) else header if isinstance(header, str) else None
+        if isinstance(header, bytes):
+            header = header.decode("ascii", errors="replace")
+        trace_parent = header if isinstance(header, str) else None
         return await self._dispatcher.deliver(sub, event, trace_parent, self.transport_name)

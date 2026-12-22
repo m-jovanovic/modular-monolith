@@ -11,7 +11,7 @@ from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.database import PostgresQueryExecutor, Query, where_clause
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import PagedList, normalize_paging
-from modular_monolith.common.web import problem_response, require_permission
+from modular_monolith.common.web import QueryText, problem_response, require_permission
 from modular_monolith.modules.shipments.features.get_shipment_by_id import (
     ShipmentItemResponse,
     ShipmentResponse,
@@ -113,7 +113,7 @@ def register_get_shipments_endpoint(
 ) -> None:
     @router.get("/api/shipments")
     async def get_shipments(
-        status: str | None = None,
+        status: QueryText | None = None,
         page: int | None = None,
         pageSize: int | None = None,
         auth: AuthContext = Depends(require_permission(SHIPMENTS_READ)),

@@ -62,7 +62,7 @@ func NewGetOrderByIDHandler(pool *pgxpool.Pool) *GetOrderByIDHandler {
 
 func (h *GetOrderByIDHandler) Handle(ctx context.Context, query GetOrderByIDQuery) (domain.Result[OrderResponse], error) {
 	id := query.OrderID
-	const headSQL = `
+	headSQL := `
 		SELECT o.id, o.order_number, o.customer_id, o.customer_name, o.customer_email,
 		       o.shipping_street, o.shipping_city, o.shipping_country, o.shipping_postal_code,
 		       o.currency, o.total_amount, o.status, o.carrier, o.tracking_code,
@@ -70,11 +70,18 @@ func (h *GetOrderByIDHandler) Handle(ctx context.Context, query GetOrderByIDQuer
 		FROM orders.orders o
 		WHERE o.id = $1`
 
-	const itemsSQL = `
+	itemsSQL := `
 		SELECT oi.id, oi.product_id, oi.sku, oi.product_name, oi.quantity, oi.unit_price, oi.line_total
 		FROM orders.order_items oi
-		WHERE oi.order_id = $1
-		ORDER BY oi.sku ASC`
+		WHERE oi.order_id = $1`
+
+	args := []any{id}
+	if query.CustomerID != nil {
+		headSQL += " AND o.customer_id = $2"
+		itemsSQL += " AND EXISTS (SELECT 1 FROM orders.orders o WHERE o.id = oi.order_id AND o.customer_id = $2)"
+		args = append(args, *query.CustomerID)
+	}
+	itemsSQL += " ORDER BY oi.sku ASC"
 
 	var oid, cid uuid.UUID
 	var r OrderResponse
@@ -83,7 +90,7 @@ func (h *GetOrderByIDHandler) Handle(ctx context.Context, query GetOrderByIDQuer
 
 	// The order and its lines go in one batch: one pooled connection and one round trip.
 	batch := &pgx.Batch{}
-	batch.Queue(headSQL, id).QueryRow(func(row pgx.Row) error {
+	batch.Queue(headSQL, args...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(
 			&oid, &r.OrderNumber, &cid, &r.CustomerName, &r.CustomerEmail,
 			&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
@@ -91,7 +98,7 @@ func (h *GetOrderByIDHandler) Handle(ctx context.Context, query GetOrderByIDQuer
 			&r.RejectionReason, &r.CancellationReason, &createdAt, &updatedAt,
 		)
 	})
-	batch.Queue(itemsSQL, id).Query(func(rows pgx.Rows) error {
+	batch.Queue(itemsSQL, args...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var iid, pid uuid.UUID
 			var it OrderItemResponse
@@ -119,9 +126,6 @@ func (h *GetOrderByIDHandler) Handle(ctx context.Context, query GetOrderByIDQuer
 	r.CreatedAtUTC = domain.FormatUTC(createdAt)
 	r.UpdatedAtUTC = domain.FormatUTC(updatedAt)
 	r.Items = items
-	if query.CustomerID != nil && r.CustomerID != query.CustomerID.String() {
-		return domain.Failure[OrderResponse](orddomain.ErrOrderNotFound(id)), nil
-	}
 	return domain.Success(r), nil
 }
 

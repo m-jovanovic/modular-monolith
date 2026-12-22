@@ -4,6 +4,7 @@ import ast
 import re
 import tempfile
 import unittest
+from collections.abc import Iterable
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -26,11 +27,13 @@ FORBIDDEN_IN_FEATURES: frozenset[str] = frozenset({"psycopg", "psycopg_pool"})
 FORBIDDEN_IN_DATABASE: frozenset[str] = frozenset({"fastapi", "starlette", "pydantic", "uvicorn"})
 
 _SQL_STATEMENT_RE = re.compile(
-    r"\b(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+(?:UNIQUE\s+)?(?:SCHEMA|TABLE|INDEX))\b",
+    r"\b(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+(?:UNIQUE\s+)?(?:SCHEMA|TABLE|INDEX)"
+    r"|(?:ALTER|DROP)\s+(?:SCHEMA|TABLE)|TRUNCATE)\b",
     re.IGNORECASE,
 )
-_IDENT = r"(?:\"[^\"]+\"|[a-zA-Z_]\w*)"
-_SQL_NOISE_RE = re.compile(r"'(?:''|[^'])*'|--[^\n]*|/\*.*?\*/", re.DOTALL)
+_QUOTED_IDENT = r'"(?:[^"]|"")*"'
+_IDENT = rf"(?:{_QUOTED_IDENT}|[^\W\d][\w$]*)"
+_SQL_NOISE_RE = re.compile(rf"({_QUOTED_IDENT})|'(?:''|[^'])*'|--[^\n]*|/\*.*?\*/", re.DOTALL)
 _DISTINCT_FROM_RE = re.compile(r"\bIS\s+(?:NOT\s+)?DISTINCT\s+FROM\b", re.IGNORECASE)
 _GROUP_RE = re.compile(r"(\b(?:FROM|JOIN|EXTRACT|SUBSTRING|TRIM|OVERLAY)\s*)?\(([^()]*)\)", re.IGNORECASE)
 _SUBQUERY_RE = re.compile(r"\s*(?:SELECT|WITH|VALUES)\b", re.IGNORECASE)
@@ -45,53 +48,63 @@ _CLAUSE_END_RE = re.compile(
 )
 _CLAUSE_START_RE = re.compile(r"\b(?:FROM|JOIN|MERGE\s+INTO)\b", re.IGNORECASE)
 _SOURCE_RE = re.compile(
-    rf"(?:,|\b(?:FROM|JOIN|USING)\b)\s*(?:(?:ONLY|LATERAL)\s+)?({_IDENT})(?:\s*\.\s*({_IDENT}))?(\s*\[\])?",
+    rf"(?:,|\b(?:FROM|JOIN|USING)\b)\s*(?:(?:ONLY|LATERAL)\s+)?({_IDENT})(?:\s*\.\s*({_IDENT}))?(\s*\.)?(\s*\[\])?",
     re.IGNORECASE,
 )
 _TARGET_RE = re.compile(
     r"(\b(?:FOR|KEY|DO|ON)\s+)?\b(?:INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?"
     r"|(?:CREATE|ALTER|DROP|LOCK)\s+TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?"
-    rf"|INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?{_IDENT}\s+ON)"
-    rf"\s+(?:ONLY\s+)?({_IDENT})(?:\s*\.\s*({_IDENT}))?",
+    rf"|INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?{_IDENT}\s+ON)\b"
+    rf"\s*(?:ONLY\b\s*)?({_IDENT})(?:\s*\.\s*({_IDENT}))?(\s*\.)?",
     re.IGNORECASE,
+)
+_SCHEMA_RE = re.compile(
+    rf"\b(?:CREATE|ALTER|DROP)\s+SCHEMA(?:\s+IF\s+(?:NOT\s+)?EXISTS)?\b\s*({_IDENT})", re.IGNORECASE
 )
 _NOT_A_TABLE: frozenset[str] = frozenset({"set", "on", "or", "of", "only", "lateral"})
 
 
-def _without_strings_and_comments(sql: str) -> str:
-    return _SQL_NOISE_RE.sub(lambda noise: "''" if noise[0].startswith("'") else " ", sql)
+def _sql_source(raw: str) -> str:
+    """The SQL without string values and comments. Quoted identifiers stay, also with a comment marker inside."""
+    return _SQL_NOISE_RE.sub(lambda noise: noise[1] or ("''" if noise[0].startswith("'") else " "), raw)
 
 
-def _referenced_tables(sql: str) -> list[str]:
-    """Every table the SQL names, as `schema.table`, or `table` when it is unqualified.
+def _identifier(name: str) -> str:
+    # PostgreSQL folds unquoted identifiers only. "users.accounts" is one unqualified identifier.
+    return name[1:-1].replace('""', '"') if name.startswith('"') else name.lower()
+
+
+def _referenced_tables(sql: str) -> list[tuple[str | None, str]]:
+    """Every table the SQL names, with its schema, or None when it is unqualified or has more than two parts.
 
     Commas only separate tables inside a FROM list, so each parenthesised group is read on its own, innermost first,
     and then replaced by `[]`: what is left is flat clauses. CTE names and unqualified function calls are not tables.
     """
-    refs: list[str] = []
+    refs: list[tuple[str | None, str]] = []
     ctes: set[str] = set()
 
-    def add(first: str, table: str | None) -> None:
-        name = first.strip('"')
-        if table:
-            refs.append(name + "." + table.strip('"'))
-        elif name.lower() not in _NOT_A_TABLE:
-            refs.append(name)
+    def add(first: str, table: str | None, more: str | None) -> None:
+        if more:
+            refs.append((None, f"{first}.{table}.*"))
+        elif table:
+            refs.append((_identifier(first), _identifier(table)))
+        elif first.lower() not in _NOT_A_TABLE:
+            refs.append((None, _identifier(first)))
 
     def read_clauses(text: str) -> None:
-        ctes.update(m[1].strip('"').lower() for m in _CTE_RE.finditer(text))
+        ctes.update(_identifier(m[1]) for m in _CTE_RE.finditer(text))
         for clause in _CLAUSE_END_RE.split(text):
             start = _CLAUSE_START_RE.search(clause)
             if start is None:
                 continue
             for m in _SOURCE_RE.finditer(clause, start.start()):
-                if m[2] or not m[3]:
-                    add(m[1], m[2])
+                if m[2] or not m[4]:
+                    add(m[1], m[2], m[3])
         for m in _TARGET_RE.finditer(text):
             if not m[1]:
-                add(m[2], m[3])
+                add(m[2], m[3], m[4])
 
-    text = _DISTINCT_FROM_RE.sub("=", _without_strings_and_comments(sql)).replace("[", "(").replace("]", ")")
+    text = _DISTINCT_FROM_RE.sub("=", _sql_source(sql)).replace("[", "(").replace("]", ")")
     while group := _GROUP_RE.search(text):
         before, body = group[1] or "", group[2]
         lead = before.strip().upper()
@@ -104,7 +117,26 @@ def _referenced_tables(sql: str) -> list[str]:
     # A parenthesis without its pair comes from SQL split over several strings.
     read_clauses(text.replace("(", " [] ;").replace(")", ";"))
 
-    return [ref for ref in refs if ref.lower() not in ctes]
+    return [(schema, table) for schema, table in refs if schema is not None or table not in ctes]
+
+
+def _sql_violations(sql: str, owner: str, schemas: Iterable[str]) -> list[str]:
+    """Every reference outside the schema the module owns; `schemas` are those of all modules."""
+    violations = [
+        f"unqualified or foreign table '{table if schema is None else f'{schema}.{table}'}'"
+        for schema, table in _referenced_tables(sql)
+        if schema != owner
+    ]
+    source = _sql_source(sql)
+    violations += [
+        f"creates or changes foreign schema '{schema}'"
+        for schema in map(_identifier, _SCHEMA_RE.findall(source))
+        if schema != owner
+    ]
+    for foreign in ("public", *schemas):
+        if foreign != owner and re.search(rf'\b{foreign}\s*\.|"{foreign}"\s*\.', source, re.IGNORECASE):
+            violations.append(f"references foreign schema '{foreign}.'")
+    return violations
 
 
 def _discover_modules(modules_dir: Path) -> dict[str, str]:
@@ -425,8 +457,8 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
                     if (
                         isinstance(node, ast.Constant)
                         and isinstance(node.value, str)
-                        and _SQL_STATEMENT_RE.search(node.value)
-                        and re.search(r"\b(?:FROM|INTO|SET|TABLE)\b", node.value)
+                        and _SQL_STATEMENT_RE.search(_sql_source(node.value))
+                        and re.search(r"\b(?:FROM|INTO|SET|TABLE|SCHEMA|TRUNCATE)\b", node.value, re.I)
                     ):
                         violations.append(f"{_module_name_for_path(py_file)}:{node.lineno}")
 
@@ -465,8 +497,6 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
 
 def _scan_sql(modules_dir: Path, mod: str, modules: dict[str, str]) -> tuple[int, list[str]]:
     """The number of SQL strings in the module, and every table reference outside the schema it owns."""
-    owned_schema = modules[mod]
-    foreign_schemas = [schema for schema in modules.values() if schema != owned_schema]
     # A piece of a statement, as in "SELECT id " + "FROM orders.orders", counts when it names a module's table.
     fragment_re = re.compile(
         rf"\b(?:FROM|JOIN|USING|INTO|UPDATE)\s+\"?(?:{'|'.join(modules.values())})\"?\s*\.", re.IGNORECASE
@@ -478,32 +508,13 @@ def _scan_sql(modules_dir: Path, mod: str, modules: dict[str, str]) -> tuple[int
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
                 continue
-            raw = node.value
-            if not _SQL_STATEMENT_RE.search(raw) and not fragment_re.search(raw):
+            sql = _sql_source(node.value)
+            if not _SQL_STATEMENT_RE.search(sql) and not fragment_re.search(sql):
                 continue
 
             sql_count += 1
             where = f"{mod}/{py_file.name}:{node.lineno}"
-            cleaned = _without_strings_and_comments(raw).replace('"', "")
-
-            if re.search(r"\bpublic\.", cleaned, re.IGNORECASE):
-                violations.append(f"{where} references 'public.'")
-
-            for foreign_schema in foreign_schemas:
-                if re.search(rf"\b{foreign_schema}\.", cleaned, re.IGNORECASE):
-                    violations.append(f"{where} references foreign schema '{foreign_schema}.'")
-
-            schema_match = re.search(
-                r"\bCREATE\s+SCHEMA\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)",
-                cleaned,
-                re.IGNORECASE,
-            )
-            if schema_match and schema_match.group(1).lower() != owned_schema:
-                violations.append(f"{where} creates foreign schema '{schema_match.group(1)}'")
-
-            for table_ref in _referenced_tables(raw):
-                if not table_ref.lower().startswith(f"{owned_schema}."):
-                    violations.append(f"{where} unqualified or foreign table '{table_ref}'")
+            violations.extend(f"{where} {error}" for error in _sql_violations(sql, modules[mod], modules.values()))
     return sql_count, violations
 
 
@@ -520,7 +531,7 @@ class SqlSchemaPerModuleTests(unittest.TestCase):
                             for part in node.values
                             if isinstance(part, ast.Constant) and isinstance(part.value, str)
                         )
-                        if _SQL_STATEMENT_RE.search(literal_text):
+                        if _SQL_STATEMENT_RE.search(_sql_source(literal_text)):
                             violations.append(f"{py_file.name}:{node.lineno}: f-string SQL forbidden")
 
         self.assertEqual([], violations, f"Dynamic f-string SQL found: {violations}")
@@ -533,6 +544,48 @@ class SqlSchemaPerModuleTests(unittest.TestCase):
             total += sql_count
         # A new module may have no SQL yet, but a scan that finds next to none is broken.
         self.assertGreaterEqual(total, 8, f"Expected SQL statements in the modules, found only {total}")
+
+    def test_generated_module_schemas_only_access_owned_tables(self) -> None:
+        for mod, owner in MODULES.items():
+            schema = MODULES_DIR / mod / "database" / "schema.sql"
+            if schema.is_file():
+                with self.subTest(module=mod):
+                    self.assertEqual([], _sql_violations(schema.read_text(encoding="utf-8"), owner, MODULES.values()))
+
+    def test_sql_guard_rejects_unqualified_or_foreign_tables_even_in_a_single_module_project(self) -> None:
+        for sql in (
+            'SELECT * FROM "accounts"',
+            'SELECT * FROM "accounts--archive"',
+            "SELECT * FROM users.external.accounts",
+            'SELECT * FROM "users.accounts"',
+            'SELECT * FROM "USERS"."accounts"',
+            'SELECT * FROM users.roles JOIN "external" . "accounts" ON true',
+            'UPDATE "accounts" SET status = 1',
+            'update only "external"."accounts" set status = 1',
+            "UPDATE /* target */ external.accounts SET status = 1",
+            'DELETE FROM "public"."accounts"',
+            'INSERT INTO "external".accounts VALUES (1)',
+            'INSERT/* comment */INTO "external".accounts VALUES (1)',
+            'CREATE TABLE users.accounts (id int REFERENCES "external".roles)',
+            'CREATE INDEX "idx" ON "external".accounts (id)',
+            'CREATE SCHEMA users; CREATE SCHEMA IF NOT EXISTS "external"',
+            'ALTER TABLE "accounts" DROP COLUMN active',
+            "TRUNCATE external.accounts",
+        ):
+            with self.subTest(sql=sql):
+                self.assertRegex(_sql_source(sql), _SQL_STATEMENT_RE)
+                self.assertTrue(_sql_violations(sql, "users", ["users"]))
+
+    def test_sql_guard_allows_owned_tables_row_locks_and_upserts(self) -> None:
+        for sql in (
+            'SELECT * FROM "users" . "accounts" FOR UPDATE SKIP LOCKED',
+            'SELECT * FROM USERS."accounts" FOR NO KEY UPDATE OF accounts NOWAIT',
+            "INSERT INTO users.accounts VALUES (1) ON CONFLICT (id) DO\n UPDATE SET value = 2",
+            "UPDATE users.accounts SET value = 'FROM public.accounts' -- JOIN external.accounts",
+            'CREATE SCHEMA "users"; CREATE TABLE IF NOT EXISTS "users"."accounts" (id int)',
+        ):
+            with self.subTest(sql=sql):
+                self.assertEqual([], _sql_violations(sql, "users", ["users"]))
 
     def test_inventory_stock_reservation_uses_ordered_for_update_lock_and_xmin(self) -> None:
         if "inventory" not in MODULES:
@@ -650,10 +703,10 @@ class UnregisteredModuleTests(unittest.TestCase):
             "SELECT 1 FROM billing.a, -- it's here\n purchase_orders.lines",
         ):
             with self.subTest(sql):
-                foreign = [ref for ref in _referenced_tables(sql) if not ref.startswith("billing.")]
-                self.assertEqual(["purchase_orders.lines"], foreign)
-        self.assertEqual(["billing.a", "lines"], _referenced_tables("SELECT 1 FROM billing.a x, lines y"))
-        self.assertEqual(["lines"], _referenced_tables("INSERT INTO lines (id, n) VALUES ($1, $2)"))
+                foreign = [ref for ref in _referenced_tables(sql) if ref[0] != "billing"]
+                self.assertEqual([("purchase_orders", "lines")], foreign)
+        self.assertEqual([("billing", "a"), (None, "lines")], _referenced_tables("SELECT 1 FROM billing.a x, lines y"))
+        self.assertEqual([(None, "lines")], _referenced_tables("INSERT INTO lines (id, n) VALUES ($1, $2)"))
 
         for sql in (
             "SELECT x.id, lower(x.m), y.n FROM billing.a x ORDER BY x.id, y.n",
@@ -666,7 +719,7 @@ class UnregisteredModuleTests(unittest.TestCase):
             "SELECT 'FROM b, c', x.n FROM billing.a x FOR UPDATE OF x SKIP LOCKED",
         ):
             with self.subTest(sql):
-                self.assertEqual([], [ref for ref in _referenced_tables(sql) if not ref.startswith("billing.")])
+                self.assertEqual([], [ref for ref in _referenced_tables(sql) if ref[0] != "billing"])
 
     def test_quoted_and_split_statements_are_reported(self) -> None:
         for sql in (

@@ -52,7 +52,7 @@ class UpdateUserProfileCommandHandler:
         if res.is_failure:
             return res
 
-        self._db.update_user(user)
+        self._db.update_profile(user)
         await self._db.save_changes()
         return Result.success()
 

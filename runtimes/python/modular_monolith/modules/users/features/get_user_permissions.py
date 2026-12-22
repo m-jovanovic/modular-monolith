@@ -1,16 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from uuid import UUID
 
 from modular_monolith.common.auth import PermissionsResponse
 from modular_monolith.common.database import PostgresQueryExecutor
 from modular_monolith.common.domain import Error, Result
-
-
-@dataclass(frozen=True)
-class GetUserPermissionsQuery:
-    identity_id: str
 
 
 class GetUserPermissionsQueryHandler:

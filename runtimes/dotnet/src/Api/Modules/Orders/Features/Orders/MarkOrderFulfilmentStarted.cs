@@ -1,7 +1,7 @@
+using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Modules.Orders.Database;
-using ModularMonolith.Modules.Orders.Domain.Orders;
 using ModularMonolith.Modules.Shipments.Contracts;
 
 namespace ModularMonolith.Modules.Orders.Features.Orders;
@@ -20,8 +20,17 @@ internal sealed class ShipmentFulfilmentStartedIntegrationEventHandler(
     MarkOrderFulfilmentStartedCommandHandler handler)
     : IntegrationEventHandler<ShipmentFulfilmentStartedIntegrationEvent>
 {
-    public override Task Handle(
+    public override async Task Handle(
         ShipmentFulfilmentStartedIntegrationEvent integrationEvent,
-        CancellationToken cancellationToken = default) =>
-        handler.Handle(new MarkOrderFulfilmentStartedCommand(integrationEvent.OrderId), cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        Result result = await handler.Handle(
+            new MarkOrderFulfilmentStartedCommand(integrationEvent.OrderId),
+            cancellationToken);
+
+        if (result.IsFailure)
+        {
+            throw new AppException(nameof(MarkOrderFulfilmentStartedCommand), result.Error);
+        }
+    }
 }

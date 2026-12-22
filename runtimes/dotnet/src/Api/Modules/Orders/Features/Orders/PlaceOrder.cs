@@ -4,8 +4,6 @@ using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Npgsql;
-using ModularMonolith.Common.Auth;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -16,6 +14,7 @@ using ModularMonolith.Modules.Orders.Contracts;
 using ModularMonolith.Modules.Orders.Database;
 using ModularMonolith.Modules.Orders.Domain.Customers;
 using ModularMonolith.Modules.Orders.Domain.Orders;
+using Npgsql;
 
 namespace ModularMonolith.Modules.Orders.Features.Orders;
 
@@ -194,7 +193,7 @@ internal sealed class PlaceOrderCommandValidator : AbstractValidator<PlaceOrderC
         {
             line.RuleFor(x => x.ProductId).NotEmpty();
             line.RuleFor(x => x.Quantity).GreaterThan(0).LessThanOrEqualTo(10_000);
-        });
+        }).When(c => c.Items is { Count: <= MaxLines });
     }
 }
 
@@ -209,19 +208,18 @@ internal static class PlaceOrderEndpoint
             PlaceOrderCommandHandler handler,
             CancellationToken cancellationToken) =>
         {
-            string? sub = claims.FindFirstValue(CustomClaims.InternalUserId)
-                ?? claims.FindFirstValue("sub")
-                ?? claims.FindFirstValue(ClaimTypes.NameIdentifier);
-            if (!Guid.TryParse(sub, out Guid customerId))
+            if (!claims.TryGetInternalUserId(out Guid customerId))
             {
                 return Results.Unauthorized();
             }
 
-            string? email = claims.FindFirstValue("email") ?? claims.FindFirstValue(ClaimTypes.Email);
+            string? email = claims.GetInternalUserEmail();
 
             // A missing list or a null line reaches the validator as an empty value, like any other missing field.
             IReadOnlyCollection<OrderLineItemInput?>? items = request.Items;
+            // One extra line is enough to trigger Items.MaxLength without copying the rest.
             PlaceOrderLineRequest[] lines = items?
+                .Take(PlaceOrderCommandValidator.MaxLines + 1)
                 .Select(i => new PlaceOrderLineRequest(i?.ProductId ?? Guid.Empty, i?.Quantity ?? 0))
                 .ToArray() ?? [];
 

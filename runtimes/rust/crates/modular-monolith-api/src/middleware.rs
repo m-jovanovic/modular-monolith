@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::extract::{MatchedPath, Request, State};
 use axum::http::{header, HeaderName, HeaderValue};
@@ -244,37 +243,26 @@ async fn get_cached_or_load_permissions(
     external_info: Option<ExternalIdentityInfo>,
 ) -> Result<Option<PermissionsResponse>, AppError> {
     let cache_key = permissions_cache_key(identity_id);
-    if let Some(cached_val) = state.cache.get_json(&cache_key) {
-        if let Ok(parsed) = serde_json::from_value::<PermissionsResponse>(cached_val) {
-            return Ok(Some(parsed));
-        }
-    }
-
-    let loaded = match external_info {
-        Some(ext) => {
-            state
-                .permission_service
-                .get_or_provision_external_user(ext)
-                .await
-        }
-        None => {
-            state
-                .permission_service
-                .get_user_permissions(identity_id)
-                .await
+    let load = async {
+        match external_info {
+            Some(ext) => {
+                state
+                    .permission_service
+                    .get_or_provision_external_user(ext)
+                    .await
+            }
+            None => {
+                state
+                    .permission_service
+                    .get_user_permissions(identity_id)
+                    .await
+            }
         }
     };
-    let loaded = match loaded {
-        Ok(loaded) => loaded,
+    match state.cache.get_or_load(&cache_key, load).await {
+        Ok(loaded) => Ok(Some(loaded)),
         // An unknown, inactive or refused identity is an invalid token; a fault is not.
-        Err(error) if error.error_type == ErrorType::Failure => return Err(error),
-        Err(_) => return Ok(None),
-    };
-
-    if let Ok(json_val) = serde_json::to_value(&loaded) {
-        state
-            .cache
-            .set_json(&cache_key, json_val, Duration::from_secs(60));
+        Err(error) if error.error_type == ErrorType::Failure => Err(error),
+        Err(_) => Ok(None),
     }
-    Ok(Some(loaded))
 }

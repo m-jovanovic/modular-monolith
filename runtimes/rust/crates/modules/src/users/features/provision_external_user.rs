@@ -1,7 +1,6 @@
 use crate::users::database::UsersDb;
 use crate::users::domain::Role;
 use crate::users::domain::User;
-use crate::users::domain::UserErrors;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::domain::ErrorType;
 use modular_monolith_common::kernel::Clock;
@@ -40,10 +39,8 @@ impl ProvisionExternalUserHandler {
         }
 
         let normalized_email = cmd.email.trim().to_ascii_lowercase();
-        if db.get_by_email(&normalized_email).await?.is_some() {
-            return Err(UserErrors::email_already_in_use());
-        }
-
+        // Resolve conflicts after the unique insert. Another first sign-in may have
+        // committed since our identity lookup, and only a matching identity can win.
         let mut created = User::create_from_external_identity(
             &cmd.identity_id,
             &normalized_email,

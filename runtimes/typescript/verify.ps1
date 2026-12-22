@@ -60,7 +60,7 @@ try {
 
             $ready = $false
             for ($i = 0; $i -lt 60; $i++) {
-                docker exec $ContainerId pg_isready -U modular_monolith -d modular_monolith_test | Out-Null
+                docker exec $ContainerId pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith_test | Out-Null
                 if ($LASTEXITCODE -eq 0) {
                     $ready = $true
                     break

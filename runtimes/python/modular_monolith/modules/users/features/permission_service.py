@@ -28,22 +28,17 @@ class UsersPermissionService:
         if isinstance(cached, PermissionsResponse):
             return Result.success(cached)
 
+        generation = self._cache.generation
         res = await self._permissions_query.handle(identity_id)
         if res.is_success:
-            await self._cache.set(cache_key, res.value, self.CACHE_TTL_SECONDS)
+            await self._cache.set(cache_key, res.value, self.CACHE_TTL_SECONDS, generation=generation)
         return res
 
     async def get_or_provision_external_user(
         self, external_identity: ExternalIdentityInfo
     ) -> Result[PermissionsResponse]:
-        cache_key = f"auth:permissions:{external_identity.identity_id}"
-        cached = await self._cache.get(cache_key)
-        if isinstance(cached, PermissionsResponse):
-            return Result.success(cached)
-
-        existing = await self._permissions_query.handle(external_identity.identity_id)
+        existing = await self.get_user_permissions(external_identity.identity_id)
         if existing.is_success:
-            await self._cache.set(cache_key, existing.value, self.CACHE_TTL_SECONDS)
             return existing
 
         provisioned = await self._provision(
@@ -57,7 +52,4 @@ class UsersPermissionService:
         if provisioned.is_failure:
             return Result.failure(provisioned.error)
 
-        resolved = await self._permissions_query.handle(external_identity.identity_id)
-        if resolved.is_success:
-            await self._cache.set(cache_key, resolved.value, self.CACHE_TTL_SECONDS)
-        return resolved
+        return await self.get_user_permissions(external_identity.identity_id)

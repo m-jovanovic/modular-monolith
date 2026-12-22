@@ -52,14 +52,9 @@ class UsersDb(ModuleDatabase):
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
     """
 
-    _USER_UPDATE_USER = """
+    _USER_UPDATE_PROFILE = """
         UPDATE users.users
-        SET email = %s,
-            first_name = %s,
-            last_name = %s,
-            password_hash = %s,
-            identity_id = %s,
-            is_active = %s
+        SET first_name = %s, last_name = %s
         WHERE id = %s
     """
 
@@ -145,27 +140,13 @@ class UsersDb(ModuleDatabase):
 
         scope.stage(_op)
 
-    def update_user(self, user: User) -> None:
+    def update_profile(self, user: User) -> None:
         scope = self.require_scope()
         scope.track(user)
 
         async def _op(conn: Any) -> None:
             async with conn.cursor() as cur:
-                await cur.execute(
-                    self._USER_UPDATE_USER,
-                    (
-                        user.email,
-                        user.first_name,
-                        user.last_name,
-                        user.password_hash,
-                        user.identity_id,
-                        user.is_active,
-                        user.id,
-                    ),
-                )
-                await cur.execute(self._USER_DELETE_ROLES, (user.id,))
-                for role in user.roles:
-                    await cur.execute(self._USER_INSERT_USER_ROLE, (user.id, role.name))
+                await cur.execute(self._USER_UPDATE_PROFILE, (user.first_name, user.last_name, user.id))
 
         scope.stage(_op)
 

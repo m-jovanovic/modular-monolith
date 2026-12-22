@@ -8,14 +8,14 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, TypeVar
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, BeforeValidator, model_validator
+from pydantic import BaseModel, BeforeValidator, StringConstraints, model_validator
 from pydantic import ValidationError as PydanticValidationError
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -185,6 +185,9 @@ def _require_json_number(value: object) -> object:
 JsonDecimal = Annotated[Decimal, BeforeValidator(_require_json_number)]
 """A decimal that must arrive as a JSON number (never a string)."""
 
+QueryText = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
+"""PostgreSQL text parameters cannot contain a NUL character."""
+
 EMPTY_UUID = UUID(int=0)
 
 _RequestModelT = TypeVar("_RequestModelT", bound=BaseModel)
@@ -199,7 +202,7 @@ def exact_json_body(model: type[_RequestModelT]) -> Callable[[Request], Awaitabl
         try:
             data = json.loads(await request.body(), parse_float=Decimal)
             return model.model_validate(data)
-        except (ValueError, PydanticValidationError) as exc:
+        except (ValueError, PydanticValidationError, InvalidOperation, RecursionError) as exc:
             raise RequestValidationError([{"loc": ("body",), "msg": str(exc), "type": "value_error"}]) from exc
 
     return read
@@ -212,9 +215,13 @@ class RequestModel(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _null_strings_are_empty(cls, data: Any) -> Any:
+    def _validate_strings(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
+        # Passwords are hashed as bytes. The other fields may reach PostgreSQL as text.
+        for key, value in data.items():
+            if key in cls.model_fields and key != "password" and isinstance(value, str) and "\0" in value:
+                raise ValueError("Text cannot contain NUL characters.")
         plain_strings = {name for name, field in cls.model_fields.items() if field.annotation is str}
         return {key: "" if value is None and key in plain_strings else value for key, value in data.items()}
 
@@ -292,6 +299,7 @@ class FixedWindowRateLimiter:
         self._permits = max(1, permit_limit)
         self._window = float(max(1, window_seconds))
         self._windows: dict[str, tuple[float, int]] = {}
+        self._next_sweep_at = 0.0
 
     def _try_acquire(self, key: str, now: float) -> float | None:
         """Returns None when allowed, else the seconds until the window resets."""
@@ -300,8 +308,9 @@ class FixedWindowRateLimiter:
             start, count = now, 0
         if count >= self._permits:
             return start + self._window - now
-        if len(self._windows) > 10_000:
+        if now >= self._next_sweep_at:
             self._windows = {k: w for k, w in self._windows.items() if now - w[0] < self._window}
+            self._next_sweep_at = now + self._window
         self._windows[key] = (start, count + 1)
         return None
 

@@ -35,9 +35,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PlaceOrderLineRequest {
+    #[serde(default)]
     pub product_id: Uuid,
+    #[serde(default)]
     pub quantity: i32,
 }
 
@@ -56,6 +59,8 @@ pub struct PlaceOrderCommand {
 
 /// The most line items one order may carry.
 pub const MAX_ORDER_LINES: usize = 100;
+// The temporary customer uses orders.customers.first_name until the Users event arrives.
+const FALLBACK_NAME_LIMIT: usize = 100;
 
 pub struct PlaceOrderHandler;
 
@@ -92,27 +97,31 @@ impl PlaceOrderHandler {
             "Items.NotEmpty",
             "'Items' must contain at least one line item.",
         );
-        v.check(
-            cmd.items.len() <= MAX_ORDER_LINES,
-            "Items.MaxLength",
-            "'Items' must not contain more than 100 line items.",
-        );
-        for (idx, line) in cmd.items.iter().enumerate() {
+        // Reject oversized orders without collecting an unbounded set of per-line errors.
+        if cmd.items.len() > MAX_ORDER_LINES {
             v.check(
-                !line.product_id.is_nil(),
-                &format!("Items[{idx}].ProductId.NotEmpty"),
-                "Line item ProductId must not be empty.",
+                false,
+                "Items.MaxLength",
+                "'Items' must not contain more than 100 line items.",
             );
-            v.check(
-                line.quantity > 0,
-                &format!("Items[{idx}].Quantity.GreaterThan"),
-                "Line item Quantity must be greater than 0.",
-            );
-            v.check(
-                line.quantity <= 10_000,
-                &format!("Items[{idx}].Quantity.LessThanOrEqual"),
-                "Line item Quantity must be less than or equal to 10000.",
-            );
+        } else {
+            for (idx, line) in cmd.items.iter().enumerate() {
+                v.check(
+                    !line.product_id.is_nil(),
+                    &format!("Items[{idx}].ProductId.NotEmpty"),
+                    "Line item ProductId must not be empty.",
+                );
+                v.check(
+                    line.quantity > 0,
+                    &format!("Items[{idx}].Quantity.GreaterThan"),
+                    "Line item Quantity must be greater than 0.",
+                );
+                v.check(
+                    line.quantity <= 10_000,
+                    &format!("Items[{idx}].Quantity.LessThanOrEqual"),
+                    "Line item Quantity must be less than or equal to 10000.",
+                );
+            }
         }
         v.finish()?;
 
@@ -146,8 +155,10 @@ impl PlaceOrderHandler {
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| fallback_email.split('@').next().unwrap_or("Customer"));
 
+                // Keep the full recipient on the order event, including multibyte characters.
+                let first_name: String = fallback_name.chars().take(FALLBACK_NAME_LIMIT).collect();
                 let created =
-                    Customer::create(cmd.customer_id, fallback_email, fallback_name, "", utc_now);
+                    Customer::create(cmd.customer_id, fallback_email, &first_name, "", utc_now);
                 new_customer_to_insert = Some(created.clone());
                 created
             }
@@ -276,15 +287,6 @@ impl OrderPlacedDomainEventHandler {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct OrderLineInput {
-    #[serde(default)]
-    product_id: Uuid,
-    #[serde(default)]
-    quantity: i32,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct PlaceOrderRequest {
     recipient_name: Option<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -296,7 +298,7 @@ pub(crate) struct PlaceOrderRequest {
     #[serde(default, deserialize_with = "null_as_empty")]
     shipping_postal_code: String,
     #[serde(default)]
-    items: Vec<OrderLineInput>,
+    items: Vec<PlaceOrderLineRequest>,
 }
 
 pub(crate) async fn place_order(
@@ -310,15 +312,6 @@ pub(crate) async fn place_order(
         Err(resp) => return resp,
     };
 
-    let lines = req
-        .items
-        .into_iter()
-        .map(|i| PlaceOrderLineRequest {
-            product_id: i.product_id,
-            quantity: i.quantity,
-        })
-        .collect();
-
     match PlaceOrderHandler::handle(
         &module.db,
         module.catalog_public_api.as_ref(),
@@ -331,7 +324,7 @@ pub(crate) async fn place_order(
             shipping_city: req.shipping_city,
             shipping_country: req.shipping_country,
             shipping_postal_code: req.shipping_postal_code,
-            items: lines,
+            items: req.items,
             idempotency_key: headers
                 .get("Idempotency-Key")
                 .and_then(|v| v.to_str().ok())
@@ -378,7 +371,7 @@ mod tests {
                 .expect("lazy pool"),
             wakeup: OutboxWakeupSignal::new(),
         };
-        let cmd = PlaceOrderCommand {
+        let mut cmd = PlaceOrderCommand {
             customer_id: Uuid::now_v7(),
             fallback_email: None,
             recipient_name: None,
@@ -395,13 +388,24 @@ mod tests {
             idempotency_key: None,
         };
 
-        let error = PlaceOrderHandler::handle(&db, &UnusedCatalog, &Clock::system(), cmd)
+        let error = PlaceOrderHandler::handle(&db, &UnusedCatalog, &Clock::system(), cmd.clone())
             .await
             .expect_err("too many lines");
         assert_eq!(error.error_type, ErrorType::Validation);
+        assert_eq!(error.validation_errors.len(), 1);
         assert!(error
             .validation_errors
             .iter()
             .any(|issue| issue.code == "Items.MaxLength"));
+
+        for line in &mut cmd.items {
+            line.product_id = Uuid::nil();
+            line.quantity = 0;
+        }
+        let error = PlaceOrderHandler::handle(&db, &UnusedCatalog, &Clock::system(), cmd)
+            .await
+            .expect_err("too many invalid lines");
+        assert_eq!(error.validation_errors.len(), 1);
+        assert_eq!(error.validation_errors[0].code, "Items.MaxLength");
     }
 }

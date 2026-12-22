@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(THIS_DIR, "..");
@@ -98,134 +100,59 @@ function resolveInternalImport(root: string, importerAbsPath: string, specifier:
   return normalizeRelPath(root, candidateBase);
 }
 
-function scanTypeScriptSource(content: string): {
+function scanTypeScriptSource(api: API, fileName: string, content: string): {
   readonly rawImports: readonly string[];
   readonly stringLiterals: readonly string[];
 } {
+  using parsed = api.createSourceFile(fileName, content);
+  const rawImports: string[] = [];
   const stringLiterals: string[] = [];
-  let stripped = "";
-  let i = 0;
 
-  // Strings leave only their index in the code, so an import is found by its keyword and never inside a string.
-  const keep = (value: string): string => `"${stringLiterals.push(value) - 1}"`;
-  const unescape = (ch: string): string => ({ n: "\n", r: "\r", t: "\t" })[ch] ?? ch;
+  // Keep the text around interpolations together.
+  const templateText = (node: ts.TemplateExpression): string =>
+    [node.head.text, ...node.templateSpans.map((span) => span.literal.text)].join("__EXPR__");
 
-  const readQuoted = (quote: string): { value: string; end: number } => {
-    let out = "";
-    let idx = i + 1;
-    while (idx < content.length) {
-      const ch = content[idx]!;
-      if (ch === "\\" && idx + 1 < content.length) {
-        out += unescape(content[idx + 1]!);
-        idx += 2;
-        continue;
-      }
-      if (ch === quote) {
-        return { value: out, end: idx + 1 };
-      }
-      out += ch;
-      idx++;
+  function addImport(node: ts.Node | undefined): void {
+    if (node && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))) {
+      rawImports.push(node.text);
+    } else if (node && ts.isTemplateExpression(node)) {
+      rawImports.push(templateText(node));
     }
-    return { value: out, end: content.length };
-  };
-
-  const readTemplate = (startIdx: number): { value: string; end: number } => {
-    let out = "";
-    let idx = startIdx + 1;
-    while (idx < content.length) {
-      const ch = content[idx]!;
-      if (ch === "\\" && idx + 1 < content.length) {
-        out += unescape(content[idx + 1]!);
-        idx += 2;
-        continue;
-      }
-      if (ch === "$" && content[idx + 1] === "{") {
-        out += "__EXPR__";
-        idx += 2;
-        let depth = 1;
-        while (idx < content.length && depth > 0) {
-          const inner = content[idx]!;
-          if (inner === "{") depth++;
-          else if (inner === "}") depth--;
-          else if (inner === "'" || inner === '"') {
-            i = idx;
-            const nested = readQuoted(inner);
-            stringLiterals.push(nested.value);
-            idx = nested.end;
-            continue;
-          } else if (inner === "`") {
-            const nested = readTemplate(idx);
-            stringLiterals.push(nested.value);
-            idx = nested.end;
-            continue;
-          }
-          idx++;
-        }
-        continue;
-      }
-      if (ch === "`") {
-        return { value: out, end: idx + 1 };
-      }
-      out += ch;
-      idx++;
-    }
-    return { value: out, end: content.length };
-  };
-
-  while (i < content.length) {
-    const ch = content[i]!;
-    const next = content[i + 1];
-
-    if (ch === "/" && next === "/") {
-      const nl = content.indexOf("\n", i + 2);
-      stripped += " ";
-      i = nl === -1 ? content.length : nl + 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      const end = content.indexOf("*/", i + 2);
-      stripped += " ";
-      i = end === -1 ? content.length : end + 2;
-      continue;
-    }
-    // A regular expression, whose quotes open no string: `/` where a value starts.
-    if (ch === "/" && /(?:^|[(,=:[!&|?{};>]|\breturn)\s*$/.test(stripped.slice(-40))) {
-      const pattern = /\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\//y;
-      pattern.lastIndex = i;
-      if (pattern.test(content)) {
-        stripped += "/ /";
-        i = pattern.lastIndex;
-        continue;
-      }
-    }
-    if (ch === "'" || ch === '"') {
-      const parsed = readQuoted(ch);
-      stripped += keep(parsed.value);
-      i = parsed.end;
-      continue;
-    }
-    if (ch === "`") {
-      const parsed = readTemplate(i);
-      stripped += keep(parsed.value);
-      i = parsed.end;
-      continue;
-    }
-
-    stripped += ch;
-    i++;
   }
 
-  const importRegex = /\b(?:from\s*|import\s*|(?:import|require)\s*\(\s*)"(\d+)"/g;
-  const rawImports = [...stripped.matchAll(importRegex)].map((match) => stringLiterals[Number(match[1])]!);
+  function visit(node: ts.Node): void {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      addImport(node.moduleSpecifier);
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      addImport(node.argument.literal);
+    } else if (ts.isExternalModuleReference(node)) {
+      addImport(node.expression);
+    } else if (ts.isCallExpression(node)) {
+      const target = node.expression;
+      if (target.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(target) && target.text === "require")) {
+        addImport(node.arguments[0]);
+      }
+    }
 
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      stringLiterals.push(node.text);
+    } else if (ts.isTemplateExpression(node)) {
+      // The visit below still reaches the literals inside the expressions.
+      stringLiterals.push(templateText(node));
+    }
+    node.forEachChild(visit);
+  }
+
+  visit(parsed.sourceFile);
   return { rawImports, stringLiterals };
 }
 
 function parseAllSrcFiles(root: string): readonly ParsedSource[] {
+  using api = new API();
   const tsFiles = collectTsFiles(path.join(root, "src"));
   return tsFiles.map((absPath) => {
     const content = fs.readFileSync(absPath, "utf8");
-    const { rawImports, stringLiterals } = scanTypeScriptSource(content);
+    const { rawImports, stringLiterals } = scanTypeScriptSource(api, absPath, content);
 
     const resolvedInternalImports = rawImports
       .map((spec) => resolveInternalImport(root, absPath, spec))
@@ -419,6 +346,24 @@ function scanSql(
 }
 
 describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
+  it("reads real dependencies and interpolated SQL without treating comments and strings as imports", () => {
+    using api = new API();
+    const source = [
+      'import "./side-effect.js";',
+      'export { value } from "./public.js";',
+      'type T = import("./model.js").T;',
+      'const load = () => import(`./lazy.js`);',
+      'const legacy = require("./legacy.js");',
+      '// import "./ignored.js";',
+      'const comment = "import fake from \'ignored\'";',
+      'const query = `SELECT ${field} FROM users.users ${enabled ? "WHERE is_active" : ""}`;',
+    ].join("\n");
+    const result = scanTypeScriptSource(api, "example.ts", source);
+    assert.deepEqual(result.rawImports, ["./side-effect.js", "./public.js", "./model.js", "./lazy.js", "./legacy.js"]);
+    assert.ok(result.stringLiterals.includes("SELECT __EXPR__ FROM users.users __EXPR__"));
+    assert.ok(result.stringLiterals.includes("WHERE is_active"));
+  });
+
   const FRAMEWORK_PACKAGES = ["hono", "@hono/node-server", "pg", "postgres"];
   const SQL_DRIVERS = ["pg", "postgres"];
   const importsPackage = (raw: string, pkgs: readonly string[]): boolean =>
