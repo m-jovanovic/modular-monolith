@@ -47,6 +47,21 @@ public sealed class OidcOptions
     public string FullNameClaimType { get; set; } = "name";
 }
 
+/// <summary>
+/// The first administrator, created or promoted only while no active user has the Admin role. An empty value is unset.
+/// </summary>
+public sealed class FirstAdminOptions
+{
+    public const string SectionName = "FirstAdmin";
+
+    public string Email { get; set; } = string.Empty;
+
+    /// <summary>Never trimmed: login compares it as typed.</summary>
+    public string Password { get; set; } = string.Empty;
+
+    public string OidcSubject { get; set; } = string.Empty;
+}
+
 public sealed class JwtOptions
 {
     public const string SectionName = "Jwt";
@@ -117,7 +132,8 @@ public static class ClaimsPrincipalExtensions
             ?? throw new InvalidOperationException("User external identity claim is unavailable.");
     }
 
-    private static string? FindSubject(ClaimsPrincipal? principal, string configuredClaimType) =>
+    /// <summary>The raw verified subject, before it becomes part of an identity key.</summary>
+    internal static string? FindSubject(this ClaimsPrincipal? principal, string configuredClaimType) =>
         principal?.FindFirstValue(configuredClaimType)
         ?? principal?.FindFirstValue(CustomClaims.Sub)
         ?? principal?.FindFirstValue("oid")

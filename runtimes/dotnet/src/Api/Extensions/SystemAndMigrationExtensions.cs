@@ -75,6 +75,23 @@ internal static class MigrationAndSeedExtensions
         services.EnableDemoOpeningStock();
         await services.SeedDemoCatalogAsync(logger);
     }
+
+    /// <summary>Applies <c>FirstAdmin:Email</c> and <c>FirstAdmin:Password</c>. In OIDC mode the operator's sign-in does it.</summary>
+    public static async Task EnsureFirstAdminAsync(this WebApplication app)
+    {
+        FirstAdminOptions firstAdmin = app.Services.GetRequiredService<IOptions<FirstAdminOptions>>().Value;
+        if (string.IsNullOrWhiteSpace(firstAdmin.Email) ||
+            app.Services.GetRequiredService<IOptions<AuthenticationSettings>>().Value.IsOidcMode)
+        {
+            return;
+        }
+
+        using IServiceScope scope = app.Services.CreateScope();
+        await scope.ServiceProvider.EnsureFirstAdminAsync(
+            firstAdmin.Email,
+            firstAdmin.Password,
+            scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("ModularMonolith.FirstAdmin"));
+    }
 }
 
 internal sealed record DemoPersonaDescriptor(

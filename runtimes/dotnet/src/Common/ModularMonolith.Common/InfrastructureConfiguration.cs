@@ -189,6 +189,7 @@ public static class InfrastructureConfiguration
     {
         services.Configure<AuthenticationSettings>(configuration.GetSection(AuthenticationSettings.SectionName));
         services.Configure<JwtOptions>(configuration.GetSection(JwtOptions.SectionName));
+        services.Configure<FirstAdminOptions>(configuration.GetSection(FirstAdminOptions.SectionName));
 
         AuthenticationSettings authSettings = configuration
             .GetSection(AuthenticationSettings.SectionName)
@@ -202,6 +203,16 @@ public static class InfrastructureConfiguration
         if (authSettings.IsOidcMode && string.IsNullOrWhiteSpace(authSettings.Oidc.Audience))
         {
             throw new InvalidOperationException("Authentication:Oidc:Audience is required in OIDC mode.");
+        }
+
+        FirstAdminOptions firstAdmin = configuration
+            .GetSection(FirstAdminOptions.SectionName)
+            .Get<FirstAdminOptions>() ?? new FirstAdminOptions();
+
+        if (!authSettings.IsOidcMode &&
+            string.IsNullOrWhiteSpace(firstAdmin.Email) != string.IsNullOrEmpty(firstAdmin.Password))
+        {
+            throw new InvalidOperationException("FirstAdmin:Email and FirstAdmin:Password must be configured together.");
         }
 
         services
