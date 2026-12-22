@@ -21,6 +21,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.PreparedStatementCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /** The inventory module's database: its transaction boundary, aggregate persistence and outbox writes. */
@@ -180,13 +181,32 @@ public final class InventoryDb {
 
     // ---- StockReservation ----
 
+    private static final String LOCK_ORDER =
+            "SELECT pg_advisory_xact_lock(hashtextextended(CAST(? AS text), 0))";
+
     public void lockOrder(UUID orderId) {
-        jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended(CAST(? AS text), 0))",
-                rs -> { }, orderId);
+        jdbc.query(LOCK_ORDER, rs -> { }, orderId);
     }
-    public boolean isCancelled(UUID orderId) {
-        return Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT EXISTS(SELECT 1 FROM inventory.cancelled_orders WHERE order_id = ?)", Boolean.class, orderId));
+    /**
+     * Takes the lock of {@link #lockOrder} and returns whether the order still needs its reservation: it was not
+     * cancelled first and has none yet. Both statements travel in one round trip. They stay two statements because
+     * a statement sees only what was committed when it started, which for the locking one is before the lock was
+     * granted.
+     */
+    public boolean lockUnreservedOrder(UUID orderId) {
+        return Boolean.TRUE.equals(jdbc.execute(
+                LOCK_ORDER + "; SELECT NOT EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id = ?)"
+                        + " AND NOT EXISTS (SELECT 1 FROM inventory.stock_reservations WHERE order_id = ?)",
+                (PreparedStatementCallback<Boolean>) ps -> {
+                    ps.setObject(1, orderId);
+                    ps.setObject(2, orderId);
+                    ps.setObject(3, orderId);
+                    ps.execute();
+                    ps.getMoreResults();
+                    try (ResultSet rs = ps.getResultSet()) {
+                        return rs.next() && rs.getBoolean(1);
+                    }
+                }));
     }
     public void recordCancellation(UUID orderId) {
         jdbc.update("INSERT INTO inventory.cancelled_orders (order_id) VALUES (?) ON CONFLICT DO NOTHING", orderId);

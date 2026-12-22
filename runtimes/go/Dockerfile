@@ -13,6 +13,10 @@ RUN apk --no-cache add ca-certificates tzdata \
     && adduser -D -u 10001 modular_monolith
 WORKDIR /app
 COPY --from=build /out/modular-monolith-api /app/modular-monolith-api
+# Go collects garbage whenever the heap doubles, and this heap is so small that it doubles many times a second.
+# Letting it grow fivefold spends about 100 MB more under full load and gives that CPU time back to requests.
+# Set GOMEMLIMIT as well when the container has a tight memory limit.
+ENV GOGC=400
 USER modular_monolith
 EXPOSE 8080
 ENTRYPOINT ["/app/modular-monolith-api"]

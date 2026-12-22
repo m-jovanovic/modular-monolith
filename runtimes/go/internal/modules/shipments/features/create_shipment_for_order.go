@@ -33,8 +33,8 @@ func NewCreateShipmentForOrderHandler(db *database.DB, clock common.Clock) *Crea
 }
 
 func (h *CreateShipmentForOrderHandler) Handle(ctx context.Context, cmd CreateShipmentForOrderCommand) error {
-	existing, err := h.db.GetShipmentByOrder(ctx, cmd.OrderID)
-	if err != nil || existing != nil {
+	unshipped, err := h.db.LockUnshippedOrder(ctx, cmd.OrderID)
+	if err != nil || !unshipped {
 		return err
 	}
 	sh := shpdomain.CreateShipment(
@@ -62,14 +62,7 @@ func NewOrderStockReservedIntegrationEventHandler(handler *CreateShipmentForOrde
 	return &OrderStockReservedIntegrationEventHandler{handler: handler}
 }
 
-func (h *OrderStockReservedIntegrationEventHandler) Handle(ctx context.Context, tx pgx.Tx, evt invcontracts.OrderStockReservedIntegrationEvent) error {
-	if err := database.LockOrder(ctx, tx, evt.OrderID); err != nil {
-		return err
-	}
-	cancelled, err := database.WasOrderCancelled(ctx, tx, evt.OrderID)
-	if err != nil || cancelled {
-		return err
-	}
+func (h *OrderStockReservedIntegrationEventHandler) Handle(ctx context.Context, _ pgx.Tx, evt invcontracts.OrderStockReservedIntegrationEvent) error {
 	items := make([]shpdomain.ShipmentItemInput, 0, len(evt.ReservedItems))
 	for _, i := range evt.ReservedItems {
 		items = append(items, shpdomain.ShipmentItemInput{

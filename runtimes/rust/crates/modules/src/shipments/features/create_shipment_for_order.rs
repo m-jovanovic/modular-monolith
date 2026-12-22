@@ -27,8 +27,21 @@ impl CreateShipmentForOrderHandler {
         clock: &Clock,
         cmd: CreateShipmentForOrderCommand,
     ) -> AppResult<Uuid> {
-        if let Some(existing) = db.get_shipment_by_order(cmd.order_id).await? {
-            return Ok(existing.id);
+        db.in_tx(Self::create(db, clock, cmd)).await
+    }
+
+    async fn create(
+        db: &ShipmentsDb,
+        clock: &Clock,
+        cmd: CreateShipmentForOrderCommand,
+    ) -> AppResult<Uuid> {
+        let (cancelled, shipment_id) = db.lock_order_and_get_state(cmd.order_id).await?;
+        // A late reservation never creates a shipment for an order that was already cancelled.
+        if cancelled {
+            return Ok(Uuid::nil());
+        }
+        if let Some(shipment_id) = shipment_id {
+            return Ok(shipment_id);
         }
         let shipment = Shipment::create(
             cmd.order_id,

@@ -29,12 +29,11 @@ class CreateShipmentForOrderCommandHandler:
         self._db = db
 
     async def handle(self, command: CreateShipmentForOrderCommand) -> Result[UUID]:
-        await self._db.lock_order(command.order_id)
-        if await self._db.is_order_cancelled(command.order_id):
+        cancelled, shipment_id = await self._db.lock_order_and_get_state(command.order_id)
+        if cancelled:
             return Result.success(UUID(int=0))
-        existing = await self._db.get_shipment_by_order_id(command.order_id)
-        if existing is not None:
-            return Result.success(existing.id)
+        if shipment_id is not None:
+            return Result.success(shipment_id)
 
         shipment = Shipment.create(
             order_id=command.order_id,

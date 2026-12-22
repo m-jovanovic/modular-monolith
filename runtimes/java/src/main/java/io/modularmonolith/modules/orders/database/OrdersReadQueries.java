@@ -107,37 +107,30 @@ public final class OrdersReadQueries {
         if (customerId != null) {
             filters.and("customer_id = ?", customerId);
         }
-        return jdbc.queryForObject(
-                "SELECT COUNT(*)::int AS total_orders, "
-                        + "COUNT(*) FILTER (WHERE status = 'PendingStock')::int AS pending_count, "
-                        + "COUNT(*) FILTER (WHERE status = 'Confirmed')::int AS confirmed_count, "
-                        + "COUNT(*) FILTER (WHERE status = 'Shipped')::int AS shipped_count, "
-                        + "COUNT(*) FILTER (WHERE status = 'Delivered')::int AS delivered_count, "
-                        + "COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int "
-                        + "AS rejected_cancelled "
-                        + "FROM orders.orders" + filters.where(),
-                (rs, n) -> new OrdersOverviewRow(
-                        rs.getInt("total_orders"),
-                        rs.getInt("pending_count"),
-                        rs.getInt("confirmed_count"),
-                        rs.getInt("shipped_count"),
-                        rs.getInt("delivered_count"),
-                        rs.getInt("rejected_cancelled"),
-                        revenueByCurrency(customerId)), filters.args());
-    }
-
-    /** Confirmed revenue per currency, ordered by currency: amounts in different currencies are never added. */
-    private List<CurrencyAmountRow> revenueByCurrency(UUID customerId) {
-        SqlFilters filters = new SqlFilters();
-        if (customerId != null) {
-            filters.and("customer_id = ?", customerId);
-        }
-        filters.and("status IN ('Confirmed', 'Shipped', 'Delivered')");
-        return jdbc.query(
-                "SELECT currency, SUM(total_amount) AS amount FROM orders.orders" + filters.where()
-                        + " GROUP BY currency ORDER BY currency",
-                (rs, n) -> new CurrencyAmountRow(rs.getString("currency"), rs.getBigDecimal("amount")),
+        int[] counts = new int[6];
+        List<CurrencyAmountRow> revenue = new ArrayList<>();
+        // One row per currency, so the counts and the revenue come out of one pass over the orders.
+        jdbc.query(
+                "SELECT currency, "
+                        + "COUNT(*)::int, "
+                        + "COUNT(*) FILTER (WHERE status = 'PendingStock')::int, "
+                        + "COUNT(*) FILTER (WHERE status = 'Confirmed')::int, "
+                        + "COUNT(*) FILTER (WHERE status = 'Shipped')::int, "
+                        + "COUNT(*) FILTER (WHERE status = 'Delivered')::int, "
+                        + "COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int, "
+                        + "SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')) "
+                        + "FROM orders.orders" + filters.where() + " GROUP BY currency ORDER BY currency",
+                (ResultSet rs) -> {
+                    for (int k = 0; k < counts.length; k++) {
+                        counts[k] += rs.getInt(k + 2);
+                    }
+                    BigDecimal amount = rs.getBigDecimal(8);
+                    if (amount != null) {
+                        revenue.add(new CurrencyAmountRow(rs.getString(1), amount));
+                    }
+                },
                 filters.args());
+        return new OrdersOverviewRow(counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], revenue);
     }
 
     /** The lines {@link #ITEMS_LATERAL} aggregated onto the current row. */

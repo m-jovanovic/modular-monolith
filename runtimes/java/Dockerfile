@@ -21,6 +21,8 @@ EXPOSE 8080
 
 # The JVM's default heap limit is a quarter of the container's memory, which leaves most of it unused while the
 # collector runs far more often than it has to. This process is the only one in the container.
+# The parallel collector and compact object headers favour throughput: the live heap is small, so its pauses are
+# short, and requests do not pay for the concurrent marking and write barriers of the default collector.
 # An OutOfMemoryError ends the process so the orchestrator restarts it, instead of leaving threads half-dead.
 # Native access is enabled for libsodium, which is called through the Foreign Function and Memory API.
-ENTRYPOINT ["java", "--enable-native-access=ALL-UNNAMED", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/modular-monolith-api-java.jar"]
+ENTRYPOINT ["java", "--enable-native-access=ALL-UNNAMED", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75", "-XX:+UseParallelGC", "-XX:+UseCompactObjectHeaders", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/modular-monolith-api-java.jar"]

@@ -132,13 +132,19 @@ export async function insertOutboxMessages(
   }
 
   const traceParent = getCurrentTraceParent();
-  for (const ev of events) {
-    await tx.client.query(
-      `INSERT INTO ${schemaName}.outbox_messages (id, type, content, trace_parent, occurred_on_utc)
-       VALUES ($1, $2, $3::jsonb, $4, $5)`,
-      [ev.id, outboxWireName(ev.eventType), JSON.stringify(ev), traceParent, ev.occurredOnUtc],
-    );
-  }
+  // All events in one statement: one round trip whatever the number of them.
+  await tx.client.query(
+    `INSERT INTO ${schemaName}.outbox_messages (id, type, content, trace_parent, occurred_on_utc)
+     SELECT m.id, m.type, m.content::jsonb, $4::text, m.occurred_on_utc
+     FROM unnest($1::uuid[], $2::text[], $3::text[], $5::timestamptz[]) AS m(id, type, content, occurred_on_utc)`,
+    [
+      events.map((ev) => ev.id),
+      events.map((ev) => outboxWireName(ev.eventType)),
+      events.map((ev) => JSON.stringify(ev)),
+      traceParent,
+      events.map((ev) => ev.occurredOnUtc),
+    ],
+  );
 
   tx.onAfterCommit(() => {
     wakeupSignal.pulse();
@@ -160,6 +166,18 @@ export interface OutboxOptions {
   readonly retryDelaySeconds: number;
   /** Processed outbox rows and inbox records older than this are deleted; zero or less keeps them. */
   readonly retentionDays?: number;
+  /**
+   * Messages of its batch one worker has in flight (default 1). It follows `EventBus__ConsumerConcurrency`, the
+   * number of them one subscription handles at the same time.
+   */
+  readonly dispatchConcurrency?: number;
+}
+
+/** What one dispatched message writes back: the handlers that ran, and the error when one failed. */
+interface DispatchOutcome {
+  readonly row: OutboxRow;
+  readonly handlersThatRan: readonly string[];
+  readonly error: string | null;
 }
 
 /**
@@ -342,33 +360,9 @@ export class ModuleOutboxProcessor {
         this.signal.wakeOne();
       }
 
-      for (const row of res.rows) {
-        let errorMessage: string | null = null;
-        try {
-          await this.dispatch(client, row);
-        } catch (err) {
-          errorMessage = (err instanceof Error ? err.message : String(err)).slice(0, 1900);
-        }
-
-        if (errorMessage === null) {
-          metrics.add(MetricNames.outboxDispatched, 1, { context: this.contextName });
-          await client.query(
-            `UPDATE ${this.schemaName}.outbox_messages
-             SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL
-             WHERE id = $1`,
-            [row.id],
-          );
-        } else {
-          metrics.add(MetricNames.outboxFailed, 1, { context: this.contextName });
-          this.logFailure(row, errorMessage);
-          await client.query(
-            `UPDATE ${this.schemaName}.outbox_messages
-             SET attempt_count = attempt_count + 1, error = $2, next_attempt_on_utc = now() + make_interval(secs => $3)
-             WHERE id = $1`,
-            [row.id, errorMessage, this.options.retryDelaySeconds],
-          );
-        }
-      }
+      const handledBefore = await this.handledBefore(client, res.rows);
+      const outcomes = await this.dispatchAll(res.rows, handledBefore);
+      await this.completeBatch(client, outcomes);
 
       await client.query("COMMIT");
       return res.rows.length;
@@ -381,45 +375,123 @@ export class ModuleOutboxProcessor {
     }
   }
 
-  private async dispatch(client: PgPoolClient, row: OutboxRow): Promise<void> {
-    await runWithSpan(
-      `outbox.dispatch ${this.contextName}`,
-      "PRODUCER",
-      {
-        "messaging.outbox.context": this.contextName,
-        "messaging.message.id": row.id,
-        "messaging.domain_event.type": row.type,
-      },
-      async () => {
-        const domainEvent = this.serializer.deserialize(row.type, row.content);
-        const handlers = this.handlersByEventType.get(domainEvent.eventType) ?? [];
-        // A retried message skips the handlers that already ran; a first attempt has none recorded.
-        const alreadyHandled = new Set<string>();
-        if (row.attempt_count > 0) {
-          const done = await client.query<{ name: string }>(
-            `SELECT name FROM ${this.schemaName}.outbox_message_consumers WHERE outbox_message_id = $1`,
-            [row.id],
-          );
-          for (const r of done.rows) {
-            alreadyHandled.add(r.name);
-          }
-        }
-
-        for (const handler of handlers) {
-          if (alreadyHandled.has(handler.handlerName)) {
-            continue;
-          }
-          await handler.handle(domainEvent);
-          await client.query(
-            `INSERT INTO ${this.schemaName}.outbox_message_consumers (outbox_message_id, name)
-             VALUES ($1, $2)
-             ON CONFLICT (outbox_message_id, name) DO NOTHING`,
-            [row.id, handler.handlerName],
-          );
-        }
-      },
-      row.trace_parent,
+  /**
+   * The handlers an earlier attempt already ran, per message. Only a retried message can have any: each handler is
+   * recorded once it succeeds.
+   */
+  private async handledBefore(client: PgPoolClient, rows: readonly OutboxRow[]): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+    const handled = new Map<string, Set<string>>();
+    const retried = rows.filter((row) => row.attempt_count > 0).map((row) => row.id);
+    if (retried.length === 0) {
+      return handled;
+    }
+    const res = await client.query<{ outbox_message_id: string; name: string }>(
+      `SELECT outbox_message_id, name FROM ${this.schemaName}.outbox_message_consumers
+       WHERE outbox_message_id = ANY($1::uuid[])`,
+      [retried],
     );
+    for (const row of res.rows) {
+      const names = handled.get(row.outbox_message_id) ?? new Set<string>();
+      names.add(row.name);
+      handled.set(row.outbox_message_id, names);
+    }
+    return handled;
+  }
+
+  /**
+   * Starts the messages in claim order with at most `dispatchConcurrency` of them in flight, so 1 finishes each
+   * message before it starts the next.
+   */
+  private async dispatchAll(
+    rows: readonly OutboxRow[],
+    handledBefore: ReadonlyMap<string, ReadonlySet<string>>,
+  ): Promise<readonly DispatchOutcome[]> {
+    const outcomes = new Array<DispatchOutcome>(rows.length);
+    let next = 0;
+    const lane = async (): Promise<void> => {
+      while (next < rows.length) {
+        const index = next;
+        next += 1;
+        const row = rows[index]!;
+        outcomes[index] = await this.dispatch(row, handledBefore.get(row.id));
+      }
+    };
+    const lanes = Math.min(rows.length, Math.max(1, this.options.dispatchConcurrency ?? 1));
+    await Promise.all(Array.from({ length: lanes }, lane));
+    return outcomes;
+  }
+
+  /**
+   * The batch commits or rolls back as one transaction, so what its messages have to write back (the handlers that
+   * ran, the messages that are done) is written once at the end instead of after every message.
+   */
+  private async completeBatch(client: PgPoolClient, outcomes: readonly DispatchOutcome[]): Promise<void> {
+    const handledIds: string[] = [];
+    const handlerNames: string[] = [];
+    const processedIds: string[] = [];
+    for (const { row, handlersThatRan, error } of outcomes) {
+      for (const name of handlersThatRan) {
+        handledIds.push(row.id);
+        handlerNames.push(name);
+      }
+      if (error === null) {
+        processedIds.push(row.id);
+        continue;
+      }
+      metrics.add(MetricNames.outboxFailed, 1, { context: this.contextName });
+      this.logFailure(row, error);
+      await client.query(
+        `UPDATE ${this.schemaName}.outbox_messages
+         SET attempt_count = attempt_count + 1, error = $2, next_attempt_on_utc = now() + make_interval(secs => $3)
+         WHERE id = $1`,
+        [row.id, error, this.options.retryDelaySeconds],
+      );
+    }
+    if (processedIds.length > 0) {
+      metrics.add(MetricNames.outboxDispatched, processedIds.length, { context: this.contextName });
+    }
+    if (processedIds.length > 0 || handledIds.length > 0) {
+      await client.query(
+        `WITH handled AS (
+           INSERT INTO ${this.schemaName}.outbox_message_consumers (outbox_message_id, name)
+           SELECT * FROM unnest($1::uuid[], $2::text[])
+           ON CONFLICT (outbox_message_id, name) DO NOTHING
+         )
+         UPDATE ${this.schemaName}.outbox_messages
+         SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL
+         WHERE id = ANY($3::uuid[])`,
+        [handledIds, handlerNames, processedIds],
+      );
+    }
+  }
+
+  private async dispatch(row: OutboxRow, handledBefore: ReadonlySet<string> | undefined): Promise<DispatchOutcome> {
+    const handlersThatRan: string[] = [];
+    try {
+      await runWithSpan(
+        `outbox.dispatch ${this.contextName}`,
+        "PRODUCER",
+        {
+          "messaging.outbox.context": this.contextName,
+          "messaging.message.id": row.id,
+          "messaging.domain_event.type": row.type,
+        },
+        async () => {
+          const domainEvent = this.serializer.deserialize(row.type, row.content);
+          for (const handler of this.handlersByEventType.get(domainEvent.eventType) ?? []) {
+            if (handledBefore?.has(handler.handlerName)) {
+              continue;
+            }
+            await handler.handle(domainEvent);
+            handlersThatRan.push(handler.handlerName);
+          }
+        },
+        row.trace_parent,
+      );
+      return { row, handlersThatRan, error: null };
+    } catch (err) {
+      return { row, handlersThatRan, error: (err instanceof Error ? err.message : String(err)).slice(0, 1900) };
+    }
   }
 
   private logFailure(row: OutboxRow, errorMessage: string): void {

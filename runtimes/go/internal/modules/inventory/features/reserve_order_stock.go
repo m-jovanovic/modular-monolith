@@ -46,12 +46,9 @@ func NewReserveOrderStockHandler(db *database.DB, clock common.Clock) *ReserveOr
 
 func (h *ReserveOrderStockHandler) Handle(ctx context.Context, cmd ReserveOrderStockCommand) error {
 	return h.db.ExecuteInTx(ctx, func(txCtx context.Context) error {
-		existing, err := h.db.GetReservation(txCtx, cmd.OrderID)
-		if err != nil {
+		unreserved, err := h.db.LockUnreservedOrder(txCtx, cmd.OrderID)
+		if err != nil || !unreserved {
 			return err
-		}
-		if existing != nil {
-			return nil
 		}
 
 		now := h.clock.NowUTC()
@@ -186,14 +183,7 @@ func NewOrderPlacedIntegrationEventHandler(handler *ReserveOrderStockHandler) *O
 	return &OrderPlacedIntegrationEventHandler{handler: handler}
 }
 
-func (h *OrderPlacedIntegrationEventHandler) Handle(ctx context.Context, tx pgx.Tx, evt ordcontracts.OrderPlacedIntegrationEvent) error {
-	if err := database.LockOrder(ctx, tx, evt.OrderID); err != nil {
-		return err
-	}
-	cancelled, err := database.WasOrderCancelled(ctx, tx, evt.OrderID)
-	if err != nil || cancelled {
-		return err
-	}
+func (h *OrderPlacedIntegrationEventHandler) Handle(ctx context.Context, _ pgx.Tx, evt ordcontracts.OrderPlacedIntegrationEvent) error {
 	lines := make([]ReserveOrderStockLine, 0, len(evt.Items))
 	for _, i := range evt.Items {
 		lines = append(lines, ReserveOrderStockLine{

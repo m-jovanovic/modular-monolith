@@ -7,6 +7,9 @@ import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
+import pg from "pg";
+import { pooledRandomBytes } from "../src/common/random.js";
+import { toIsoUtc } from "../src/common/timestamps.js";
 import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
 import { createPagedList, INT32_MAX, INT32_MIN, isValidEmail, isValidUuid, AppError, MAX_EMAIL_LENGTH, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
 import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
@@ -1340,6 +1343,33 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
 });
 
 describe("Review hardening: UUIDv7, trusted proxies, paging, opening stock, cancel/dispatch race", () => {
+  it("pooled random bytes never repeat across refills and never change after they were handed out", () => {
+    const seen = new Set<string>();
+    const kept = pooledRandomBytes(16);
+    const before = kept.toString("hex");
+    for (let i = 0; i < 2_000; i++) {
+      const bytes = pooledRandomBytes(16);
+      assert.equal(bytes.length, 16);
+      seen.add(bytes.toString("hex"));
+    }
+    assert.equal(seen.size, 2_000);
+    assert.equal(kept.toString("hex"), before);
+    assert.equal(pooledRandomBytes(10_000).length, 10_000);
+  });
+
+  it("timestamps read from PostgreSQL keep their instant and microseconds in every format", () => {
+    const parse = pg.types.getTypeParser(pg.types.builtins.TIMESTAMPTZ) as (text: string) => Date;
+    for (const [text, iso] of [
+      ["2026-12-13 20:14:32.123456+00", "2026-12-13T20:14:32.123456Z"],
+      ["2026-12-13 20:14:32.1+00", "2026-12-13T20:14:32.100000Z"],
+      ["2026-12-13 20:14:32+00", "2026-12-13T20:14:32.000000Z"],
+      ["2026-12-13 21:14:32.123456+01", "2026-12-13T20:14:32.123456Z"],
+      ["2026-12-14 01:44:32.000007+05:30", "2026-12-13T20:14:32.000007Z"],
+    ] as const) {
+      assert.equal(toIsoUtc(parse(text)), iso, text);
+    }
+  });
+
   it("newUuid is a time-ordered UUIDv7", () => {
     const first = newUuid(1_700_000_000_000);
     const second = newUuid(1_700_000_000_001);
@@ -2132,6 +2162,12 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
     const small = await app.request("/echo", { method: "POST", body: "0123456789abcdef" });
     assert.equal(small.status, 200);
     assert.equal(await small.text(), "0123456789abcdef");
+
+    const fits = await app.request("/echo", { method: "POST", body: "x".repeat(16), headers: { "Content-Length": "16" } });
+    assert.equal(fits.status, 200);
+
+    const malformed = await app.request("/echo", { method: "POST", body: "x", headers: { "Content-Length": "abc" } });
+    assert.notEqual(malformed.status, 500);
 
     const declared = await app.request("/echo", { method: "POST", body: "x".repeat(17), headers: { "Content-Length": "17" } });
     assert.equal(declared.status, 413);

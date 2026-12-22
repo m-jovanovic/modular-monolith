@@ -35,46 +35,48 @@ internal sealed class GetOrdersOverviewQueryHandler(NpgsqlDataSource dataSource)
 
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        await using SqlMapper.GridReader grid = await connection.QueryMultipleAsync(Sql(customerFilter), query);
-        StatusCounts counts = await grid.ReadSingleAsync<StatusCounts>();
-        CurrencyAmountResponse[] revenue = [.. await grid.ReadAsync<CurrencyAmountResponse>()];
+        CurrencyRow[] currencies =
+            [.. await connection.QueryAsync<CurrencyRow>(Sql(SqlFilters.Where(customerFilter)), query)];
 
         return new OrdersOverviewResponse(
-            counts.TotalOrders,
-            counts.PendingStockCount,
-            counts.ConfirmedCount,
-            counts.ShippedCount,
-            counts.DeliveredCount,
-            counts.RejectedOrCancelledCount,
-            revenue);
+            currencies.Sum(c => c.TotalOrders),
+            currencies.Sum(c => c.PendingStockCount),
+            currencies.Sum(c => c.ConfirmedCount),
+            currencies.Sum(c => c.ShippedCount),
+            currencies.Sum(c => c.DeliveredCount),
+            currencies.Sum(c => c.RejectedOrCancelledCount),
+            [.. currencies
+                .Where(c => c.ConfirmedRevenue is not null)
+                .Select(c => new CurrencyAmountResponse(c.Currency, c.ConfirmedRevenue!.Value))]);
     }
 
-    private static string Sql(string? customerFilter) =>
+    /// <summary>One row per currency, so the counts and the revenue come out of one pass over the orders.</summary>
+    private static string Sql(string where) =>
         $"""
         SELECT
+            currency AS Currency,
             COUNT(*)::int AS TotalOrders,
             COUNT(*) FILTER (WHERE status = 'PendingStock')::int AS PendingStockCount,
             COUNT(*) FILTER (WHERE status = 'Confirmed')::int AS ConfirmedCount,
             COUNT(*) FILTER (WHERE status = 'Shipped')::int AS ShippedCount,
             COUNT(*) FILTER (WHERE status = 'Delivered')::int AS DeliveredCount,
-            COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int AS RejectedOrCancelledCount
+            COUNT(*) FILTER (WHERE status IN ('StockRejected', 'CancellationPending', 'Cancelled'))::int AS RejectedOrCancelledCount,
+            SUM(total_amount) FILTER (WHERE status IN ('Confirmed', 'Shipped', 'Delivered')) AS ConfirmedRevenue
         FROM orders.orders
-        {SqlFilters.Where(customerFilter)};
-
-        SELECT currency AS Currency, SUM(total_amount) AS Amount
-        FROM orders.orders
-        {SqlFilters.Where(customerFilter, "status IN ('Confirmed', 'Shipped', 'Delivered')")}
+        {where}
         GROUP BY currency
-        ORDER BY currency;
+        ORDER BY currency
         """;
 
-    private sealed record StatusCounts(
+    private sealed record CurrencyRow(
+        string Currency,
         int TotalOrders,
         int PendingStockCount,
         int ConfirmedCount,
         int ShippedCount,
         int DeliveredCount,
-        int RejectedOrCancelledCount);
+        int RejectedOrCancelledCount,
+        decimal? ConfirmedRevenue);
 }
 
 internal static class GetOrdersOverviewEndpoint

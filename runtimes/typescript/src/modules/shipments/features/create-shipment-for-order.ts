@@ -30,12 +30,12 @@ export class CreateShipmentForOrderCommandHandler {
   public async handle(command: CreateShipmentForOrderCommand): Promise<Result<string>> {
     return this.deps.db.runInTransaction(async (tx) => {
       await tx.lockOrder(command.orderId);
-      if (await tx.isOrderCancelled(command.orderId)) {
+      const { cancelled, shipmentId } = await tx.getOrderState(command.orderId);
+      if (cancelled) {
         return Result.ok(EMPTY_UUID);
       }
-      const existing = await tx.getShipmentByOrderId(command.orderId);
-      if (existing) {
-        return Result.ok(existing.id);
+      if (shipmentId !== null) {
+        return Result.ok(shipmentId);
       }
 
       const shipment = Shipment.create({

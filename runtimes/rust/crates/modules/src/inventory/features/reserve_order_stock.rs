@@ -46,11 +46,16 @@ impl ReserveOrderStockHandler {
         clock: &Clock,
         cmd: ReserveOrderStockCommand,
     ) -> AppResult<()> {
-        if db
-            .get_reservation_by_order_id(cmd.order_id)
-            .await?
-            .is_some()
-        {
+        db.in_tx(Self::reserve(db, clock, cmd)).await
+    }
+
+    async fn reserve(
+        db: &InventoryDb,
+        clock: &Clock,
+        cmd: ReserveOrderStockCommand,
+    ) -> AppResult<()> {
+        // A cancellation that committed first wins over a late placement.
+        if !db.lock_unreserved_order(cmd.order_id).await? {
             return Ok(());
         }
 

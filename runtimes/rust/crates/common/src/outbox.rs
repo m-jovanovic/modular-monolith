@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use futures_util::stream::{self, StreamExt};
 use serde::de::DeserializeOwned;
 use sqlx::{AssertSqlSafe, PgPool, Postgres, Row, Transaction};
 use tokio::task::JoinHandle;
@@ -37,6 +38,9 @@ pub struct OutboxOptions {
     pub retention_days: i32,
     /// Competing workers per module in this process, after the host applied [`effective_workers`].
     pub workers: usize,
+    /// Messages of its batch one worker has in flight. It follows `EventBus__ConsumerConcurrency`, the
+    /// number of them one subscription handles at the same time.
+    pub dispatch_concurrency: usize,
 }
 
 impl Default for OutboxOptions {
@@ -46,6 +50,7 @@ impl Default for OutboxOptions {
             retry_delay_seconds: 30,
             retention_days: 7,
             workers: 4,
+            dispatch_concurrency: 1,
         }
     }
 }
@@ -118,11 +123,21 @@ impl OutboxRoutes {
     }
 }
 
-/// The handlers that ran in a batch, as parallel arrays: one `outbox_message_consumers` row each.
-#[derive(Default)]
-struct HandledBy {
-    message_ids: Vec<Uuid>,
-    handler_names: Vec<&'static str>,
+/// A claimed `outbox_messages` row.
+struct ClaimedMessage {
+    id: Uuid,
+    event_type: String,
+    content: serde_json::Value,
+    trace_parent: Option<String>,
+    occurred_on_utc: DateTime<Utc>,
+    attempt_count: i32,
+}
+
+/// What one dispatched message writes back: the handlers that ran, and the error when one failed.
+struct DispatchOutcome<'a> {
+    message: &'a ClaimedMessage,
+    handlers_that_ran: Vec<&'static str>,
+    result: Result<(), String>,
 }
 
 pub struct OutboxProcessor {
@@ -175,6 +190,7 @@ impl OutboxProcessor {
                 retry_delay_seconds: options.retry_delay_seconds.max(0),
                 retention_days: options.retention_days,
                 workers: options.workers.max(1),
+                dispatch_concurrency: options.dispatch_concurrency.max(1),
             },
             span_sink,
             busy: AtomicUsize::new(0),
@@ -278,93 +294,148 @@ impl OutboxProcessor {
         .fetch_all(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+        let messages: Vec<ClaimedMessage> = rows
+            .iter()
+            .map(|row| ClaimedMessage {
+                id: row.get("id"),
+                event_type: row.get("type"),
+                content: row.get("content"),
+                trace_parent: row.get("trace_parent"),
+                occurred_on_utc: row.get("occurred_on_utc"),
+                attempt_count: row.get("attempt_count"),
+            })
+            .collect();
         // A full batch means more rows are probably due, so one more worker starts claiming while
         // this one dispatches.
         if rows.len() == BATCH_SIZE as usize && self.options.workers > 1 {
             self.wakeup.pulse();
         }
 
-        // What succeeded is written once for the whole batch after the loop, instead of two statements
-        // per message. It commits with the batch either way.
-        let mut processed: Vec<Uuid> = Vec::with_capacity(rows.len());
-        let mut handled = HandledBy::default();
-        for row in &rows {
-            let id: Uuid = row.get("id");
-            let event_type: String = row.get("type");
-            let attempt_count: i32 = row.get("attempt_count");
-            let outcome = self
-                .dispatch(&mut tx, row, id, &event_type, &mut handled)
-                .await;
-            match outcome {
-                Ok(()) => {
-                    crate::metrics::metrics().add(
-                        crate::metrics::OUTBOX_DISPATCHED,
-                        1,
-                        &[("context", self.context_name)],
-                    );
-                    processed.push(id);
-                }
-                Err(error) => {
-                    crate::metrics::metrics().add(
-                        crate::metrics::OUTBOX_FAILED,
-                        1,
-                        &[("context", self.context_name)],
-                    );
-                    let error: String = error.chars().take(1900).collect();
-                    self.log_failure(id, &event_type, attempt_count + 1, &error);
-                    sqlx::query(AssertSqlSafe(format!(
-                        "UPDATE {} SET attempt_count = attempt_count + 1, error = $2, \
-                         next_attempt_on_utc = now() + make_interval(secs => $3) WHERE id = $1",
-                        self.messages_table
-                    )))
-                    .bind(id)
-                    .bind(&error)
-                    .bind(self.options.retry_delay_seconds as f64)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                }
-            }
+        let handled_before = self.handled_before(&mut tx, &messages).await?;
+        // The messages start in claim order with at most `dispatch_concurrency` of them in flight, so 1
+        // finishes each message before it starts the next.
+        let dispatches: Vec<_> = messages
+            .iter()
+            .map(|message| self.dispatch(message, handled_before.get(&message.id)))
+            .collect();
+        let outcomes: Vec<DispatchOutcome> = stream::iter(dispatches)
+            .buffer_unordered(self.options.dispatch_concurrency)
+            .collect()
+            .await;
+        self.complete_batch(&mut tx, outcomes).await?;
+        tx.commit().await.map_err(|e| e.to_string())?;
+        Ok(messages.len())
+    }
+
+    /// The handlers an earlier attempt already ran, per message. Only a retried message can have any:
+    /// each handler is recorded once it succeeds.
+    async fn handled_before(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        messages: &[ClaimedMessage],
+    ) -> Result<HashMap<Uuid, Vec<String>>, String> {
+        let retried: Vec<Uuid> = messages
+            .iter()
+            .filter(|message| message.attempt_count > 0)
+            .map(|message| message.id)
+            .collect();
+        let mut handled: HashMap<Uuid, Vec<String>> = HashMap::new();
+        if retried.is_empty() {
+            return Ok(handled);
         }
-        if !handled.message_ids.is_empty() {
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT outbox_message_id, name FROM {} WHERE outbox_message_id = ANY($1)",
+            self.consumers_table
+        )))
+        .bind(&retried)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        for (id, name) in rows {
+            handled.entry(id).or_default().push(name);
+        }
+        Ok(handled)
+    }
+
+    /// The batch commits or rolls back as one transaction, so what its messages have to write back (the
+    /// handlers that ran, the messages that are done) is written once at the end instead of after every
+    /// message.
+    async fn complete_batch(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        outcomes: Vec<DispatchOutcome<'_>>,
+    ) -> Result<(), String> {
+        let mut processed: Vec<Uuid> = Vec::with_capacity(outcomes.len());
+        // Parallel arrays: one `outbox_message_consumers` row each.
+        let mut handled_ids: Vec<Uuid> = Vec::with_capacity(outcomes.len());
+        let mut handler_names: Vec<&'static str> = Vec::with_capacity(outcomes.len());
+        for outcome in outcomes {
+            let message = outcome.message;
+            for name in outcome.handlers_that_ran {
+                handled_ids.push(message.id);
+                handler_names.push(name);
+            }
+            let Err(error) = outcome.result else {
+                processed.push(message.id);
+                continue;
+            };
+            crate::metrics::metrics().add(
+                crate::metrics::OUTBOX_FAILED,
+                1,
+                &[("context", self.context_name)],
+            );
+            let error: String = error.chars().take(1900).collect();
+            self.log_failure(
+                message.id,
+                &message.event_type,
+                message.attempt_count + 1,
+                &error,
+            );
             sqlx::query(AssertSqlSafe(format!(
-                "INSERT INTO {} (outbox_message_id, name) SELECT * FROM unnest($1::uuid[], $2::text[]) \
-                 ON CONFLICT (outbox_message_id, name) DO NOTHING",
-                self.consumers_table
+                "UPDATE {} SET attempt_count = attempt_count + 1, error = $2, \
+                 next_attempt_on_utc = now() + make_interval(secs => $3) WHERE id = $1",
+                self.messages_table
             )))
-            .bind(&handled.message_ids)
-            .bind(&handled.handler_names)
-            .execute(&mut *tx)
+            .bind(message.id)
+            .bind(&error)
+            .bind(self.options.retry_delay_seconds as f64)
+            .execute(&mut **tx)
             .await
             .map_err(|e| e.to_string())?;
         }
         if !processed.is_empty() {
+            crate::metrics::metrics().add(
+                crate::metrics::OUTBOX_DISPATCHED,
+                processed.len() as i64,
+                &[("context", self.context_name)],
+            );
+        }
+        if !processed.is_empty() || !handled_ids.is_empty() {
             sqlx::query(AssertSqlSafe(format!(
-                "UPDATE {} SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL WHERE id = ANY($1)",
-                self.messages_table
+                "WITH handled AS ( \
+                   INSERT INTO {} (outbox_message_id, name) SELECT * FROM unnest($1::uuid[], $2::text[]) \
+                   ON CONFLICT (outbox_message_id, name) DO NOTHING) \
+                 UPDATE {} SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL \
+                 WHERE id = ANY($3)",
+                self.consumers_table, self.messages_table
             )))
+            .bind(&handled_ids)
+            .bind(&handler_names)
             .bind(&processed)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(|e| e.to_string())?;
         }
-        tx.commit().await.map_err(|e| e.to_string())?;
-        Ok(rows.len())
+        Ok(())
     }
 
-    async fn dispatch(
+    async fn dispatch<'a>(
         &self,
-        tx: &mut Transaction<'_, Postgres>,
-        row: &sqlx::postgres::PgRow,
-        id: Uuid,
-        event_type: &str,
-        handled: &mut HandledBy,
-    ) -> Result<(), String> {
-        let content: serde_json::Value = row.get("content");
-        let trace_parent: Option<String> = row.get("trace_parent");
-        let occurred_on_utc: DateTime<Utc> = row.get("occurred_on_utc");
-
-        let parent = trace_parent
+        message: &'a ClaimedMessage,
+        handled_before: Option<&Vec<String>>,
+    ) -> DispatchOutcome<'a> {
+        let parent = message
+            .trace_parent
             .as_deref()
             .and_then(W3cTraceContext::parse_traceparent)
             .unwrap_or_else(W3cTraceContext::generate_root);
@@ -372,38 +443,22 @@ impl OutboxProcessor {
         let traceparent = ctx.to_traceparent();
         let start_ns = unix_time_nanos();
 
-        let result = async {
-            let handlers = self
-                .routes
-                .routes
-                .get(event_type)
-                .ok_or_else(|| format!("Unsupported outbox event type '{event_type}'."))?;
-            // A retried message skips the handlers that already ran; a first attempt has none to skip.
-            let attempt_count: i32 = row.get("attempt_count");
-            let done: Vec<String> = if attempt_count == 0 {
-                Vec::new()
-            } else {
-                sqlx::query_scalar(AssertSqlSafe(format!(
-                    "SELECT name FROM {} WHERE outbox_message_id = $1",
-                    self.consumers_table
-                )))
-                .bind(id)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(|e| e.to_string())?
-            };
+        let mut handlers_that_ran = Vec::new();
+        let result: Result<(), String> = async {
+            let handlers = self.routes.routes.get(&message.event_type).ok_or_else(|| {
+                format!("Unsupported outbox event type '{}'.", message.event_type)
+            })?;
             for (handler_name, handler) in handlers {
-                if done.iter().any(|d| d == handler_name) {
+                if handled_before.is_some_and(|names| names.iter().any(|n| n == handler_name)) {
                     continue;
                 }
                 with_trace_parent(
                     Some(traceparent.clone()),
-                    handler(id, occurred_on_utc, content.clone()),
+                    handler(message.id, message.occurred_on_utc, message.content.clone()),
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-                handled.message_ids.push(id);
-                handled.handler_names.push(handler_name);
+                handlers_that_ran.push(*handler_name);
             }
             Ok(())
         }
@@ -421,12 +476,19 @@ impl OutboxProcessor {
                 status_error: result.as_ref().err().cloned(),
                 attributes: vec![
                     ("messaging.outbox.context".into(), self.context_name.into()),
-                    ("messaging.message.id".into(), id.to_string()),
-                    ("messaging.domain_event.type".into(), event_type.to_string()),
+                    ("messaging.message.id".into(), message.id.to_string()),
+                    (
+                        "messaging.domain_event.type".into(),
+                        message.event_type.clone(),
+                    ),
                 ],
             });
         }
-        result
+        DispatchOutcome {
+            message,
+            handlers_that_ran,
+            result,
+        }
     }
 
     fn log_failure(&self, id: Uuid, event_type: &str, attempt: i32, error: &str) {

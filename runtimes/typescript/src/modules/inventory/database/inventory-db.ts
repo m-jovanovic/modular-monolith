@@ -41,9 +41,18 @@ export class InventoryTransaction {
     await this.tx.client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))", [orderId]);
   }
 
-  public async isOrderCancelled(orderId: string): Promise<boolean> {
-    const result = await this.tx.client.query("SELECT 1 FROM inventory.cancelled_orders WHERE order_id = $1", [orderId]);
-    return result.rows.length > 0;
+  /**
+   * Whether there is nothing left to reserve for the order: it was cancelled first, or it already has its
+   * reservation. Call it after lockOrder, as a statement of its own: a statement sees only what was committed when
+   * it started, which for the locking statement is before the lock was granted.
+   */
+  public async isOrderCancelledOrReserved(orderId: string): Promise<boolean> {
+    const result = await this.tx.client.query<{ settled: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id = $1::uuid)
+           OR EXISTS (SELECT 1 FROM inventory.stock_reservations WHERE order_id = $1::uuid) AS settled`,
+      [orderId],
+    );
+    return result.rows[0]!.settled;
   }
 
   public async recordCancellation(orderId: string): Promise<void> {

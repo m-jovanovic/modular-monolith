@@ -146,6 +146,20 @@ export class ShipmentsTransaction {
   }
 
   /**
+   * What Shipments already decided for the order, read in one round trip under lockOrder: whether it was cancelled,
+   * and the shipment it already has.
+   */
+  public async getOrderState(orderId: string): Promise<{ readonly cancelled: boolean; readonly shipmentId: string | null }> {
+    const result = await this.tx.client.query<{ cancelled: boolean; shipment_id: string | null }>(
+      `SELECT EXISTS (SELECT 1 FROM shipments.cancelled_orders WHERE order_id = $1::uuid) AS cancelled,
+              (SELECT id FROM shipments.shipments WHERE order_id = $1::uuid) AS shipment_id`,
+      [orderId],
+    );
+    const row = result.rows[0]!;
+    return { cancelled: row.cancelled, shipmentId: row.shipment_id };
+  }
+
+  /**
    * Stores the accepted cancellation's tombstone (so a late stock reservation never creates a shipment) and its
    * OrderCancellationAccepted event in the outbox.
    */

@@ -114,7 +114,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ix_shipments_order_id ON shipments.shipments (
 
 CREATE UNIQUE INDEX IF NOT EXISTS ix_shipments_shipment_number ON shipments.shipments (shipment_number);
 
-CREATE INDEX IF NOT EXISTS ix_shipments_status ON shipments.shipments (status);
+CREATE INDEX IF NOT EXISTS ix_shipments_status_customer_id_created_at_utc ON shipments.shipments (status, customer_id, created_at_utc);
 
 INSERT INTO shipments."__EFMigrationsHistory" (migration_id, product_version)
 VALUES ('20261208151235_InitialCreate', '11.0.1')

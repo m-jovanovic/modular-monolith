@@ -215,20 +215,33 @@ export const MAX_REQUEST_BODY_BYTES = 1024 * 1024;
 
 /** Answers 413 `Request.TooLarge` for a body over `maxBytes`, whether or not it declares a Content-Length. */
 export function requestBodyLimit(maxBytes: number = MAX_REQUEST_BODY_BYTES): MiddlewareHandler<AppHttpEnv> {
-  return bodyLimit({
-    maxSize: maxBytes,
-    onError: (c) =>
-      c.json(
-        {
-          type: "https://tools.ietf.org/html/rfc9110#section-15.5.14",
-          title: "Request.TooLarge",
-          status: 413,
-          detail: `The request body must be ${maxBytes} bytes or fewer.`,
-        },
-        413,
-        { "Content-Type": "application/problem+json; charset=utf-8" },
-      ),
-  });
+  const tooLarge = (c: Context) =>
+    c.json(
+      {
+        type: "https://tools.ietf.org/html/rfc9110#section-15.5.14",
+        title: "Request.TooLarge",
+        status: 413,
+        detail: `The request body must be ${maxBytes} bytes or fewer.`,
+      },
+      413,
+      { "Content-Type": "application/problem+json; charset=utf-8" },
+    );
+  const limitUndeclaredBody = bodyLimit({ maxSize: maxBytes, onError: tooLarge });
+  return async (c, next) => {
+    // Hono's limit looks at `raw.body`, which makes @hono/node-server build a full Request even for a GET. The
+    // declared length answers for almost every request; only a body without one has to be counted as it is read.
+    const declared = c.req.header("content-length");
+    if (c.req.header("transfer-encoding") !== undefined || (declared !== undefined && !/^\d+$/.test(declared))) {
+      return limitUndeclaredBody(c, next);
+    }
+    if (declared !== undefined && Number(declared) > maxBytes) {
+      return tooLarge(c);
+    }
+    if (declared === undefined && c.req.method !== "GET" && c.req.method !== "HEAD") {
+      return limitUndeclaredBody(c, next);
+    }
+    return next();
+  };
 }
 
 /** The 404 `General.NotFound` / 405 `General.MethodNotAllowed` body for an unknown route, method or path id. */

@@ -19,9 +19,17 @@ internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbCon
     public Task LockOrderAsync(Guid orderId, CancellationToken cancellationToken) =>
         session.ExecuteAsync("SELECT pg_advisory_xact_lock(hashtextextended(@orderId::text, 0))", new { orderId }, cancellationToken);
 
-    public async Task<bool> WasOrderCancelledAsync(Guid orderId, CancellationToken cancellationToken) =>
+    /// <summary>
+    /// Whether there is nothing left to reserve for the order: it was cancelled first, or it already has its
+    /// reservation. Call it after <see cref="LockOrderAsync"/>, as a statement of its own: a statement sees only what
+    /// was committed when it started, which for the locking statement is before the lock was granted.
+    /// </summary>
+    public async Task<bool> WasOrderCancelledOrReservedAsync(Guid orderId, CancellationToken cancellationToken) =>
         await session.ExecuteScalarAsync<bool>(
-            "SELECT EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id = @orderId)",
+            """
+            SELECT EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id = @orderId)
+                OR EXISTS (SELECT 1 FROM inventory.stock_reservations WHERE order_id = @orderId)
+            """,
             new { orderId },
             cancellationToken);
 
@@ -197,12 +205,6 @@ internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbCon
 
         return reservation;
     }
-
-    public async Task<bool> ReservationExistsAsync(Guid orderId, CancellationToken cancellationToken) =>
-        await session.ExecuteScalarAsync<bool>(
-            "SELECT EXISTS (SELECT 1 FROM inventory.stock_reservations WHERE order_id = @orderId)",
-            new { orderId },
-            cancellationToken);
 
     public async Task InsertReservationAsync(StockReservation reservation, CancellationToken cancellationToken)
     {

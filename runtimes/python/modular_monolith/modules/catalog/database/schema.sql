@@ -97,7 +97,7 @@ CREATE INDEX IF NOT EXISTS ix_outbox_messages_processed_on_utc ON catalog.outbox
 
 CREATE INDEX IF NOT EXISTS ix_products_category_id ON catalog.products (category_id);
 
-CREATE INDEX IF NOT EXISTS ix_products_created_at_utc ON catalog.products (created_at_utc);
+CREATE INDEX IF NOT EXISTS ix_products_created_at_utc_id ON catalog.products (created_at_utc, id);
 
 CREATE INDEX IF NOT EXISTS ix_products_name_trgm ON catalog.products USING gin (name gin_trgm_ops);
 

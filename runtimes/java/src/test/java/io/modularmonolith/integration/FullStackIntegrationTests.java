@@ -81,6 +81,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -1063,6 +1064,60 @@ class FullStackIntegrationTests {
 
     @Test
     @Order(14)
+    void oneOutboxWorkerDispatchesSeveralMessagesAtOnceAndRetriesOnlyTheFailedOne() throws Exception {
+        awaitAllMessagingIdle();
+        workers.forEach(OutboxProcessor::close);
+        int messages = 60;
+        int concurrency = 3;
+        List<UUID> ids = new ArrayList<>();
+        Map<UUID, AtomicInteger> calls = new ConcurrentHashMap<>();
+        AtomicInteger inFlight = new AtomicInteger();
+        AtomicInteger peak = new AtomicInteger();
+        AtomicReference<UUID> failed = new AtomicReference<>();
+        CountDownLatch full = new CountDownLatch(concurrency);
+        CountDownLatch allHandled = new CountDownLatch(messages);
+        IDomainEventHandler<UserRegisteredDomainEvent> handler = new IDomainEventHandler<>() {
+            public Class<UserRegisteredDomainEvent> eventType() { return UserRegisteredDomainEvent.class; }
+            public void handle(UserRegisteredDomainEvent item) {
+                calls.computeIfAbsent(item.id(), id -> new AtomicInteger()).incrementAndGet();
+                peak.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
+                // No message leaves its handler before the only worker has as many in flight as it may.
+                full.countDown();
+                awaitLatch(full);
+                inFlight.decrementAndGet();
+                if (failed.compareAndSet(null, item.id())) {
+                    throw new IllegalStateException("fails once");
+                }
+                allHandled.countDown();
+            }
+        };
+        OutboxWakeupSignal signal = new OutboxWakeupSignal();
+        OutboxProcessor processor = new OutboxProcessor(UsersSchemaMigration.SCHEMA, "users-concurrent-test",
+                jdbcTemplate, transactionTemplate, signal, outboxSerializer, outboxTracker,
+                new OutboxOptions(10, 0, 7, 1, concurrency), List.of(handler));
+        try {
+            processor.start();
+            ids.addAll(insertUsersOutboxRowsInOneCommit(messages));
+            signal.pulse();
+
+            assertTrue(allHandled.await(30, TimeUnit.SECONDS), "every message is dispatched");
+            awaitUsersOutboxRowsProcessed(ids);
+            assertEquals(concurrency, peak.get());
+            assertEquals(Set.copyOf(ids), calls.keySet());
+            calls.forEach((id, count) -> assertEquals(id.equals(failed.get()) ? 2 : 1, count.get()));
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM users.outbox_messages WHERE attempt_count > 0"
+                            + " AND id = ANY(CAST(string_to_array(?, ',') AS uuid[]))",
+                    Integer.class, commaSeparated(ids)));
+        } finally {
+            processor.close();
+            deleteUsersOutboxRows(ids);
+            workers.forEach(OutboxProcessor::start);
+        }
+    }
+
+    @Test
+    @Order(15)
     void oneOutboxWorkerAndOneConsumerHandleMessagesInOutboxOrder() throws Exception {
         awaitAllMessagingIdle();
         workers.forEach(OutboxProcessor::close);
@@ -1383,7 +1438,7 @@ class FullStackIntegrationTests {
     }
 
     @Test
-    @Order(15)
+    @Order(16)
     void dispatchedHandledAfterDeliveredStillPersistsCarrierAndTrackingCode() {
         String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
         String buyer = login("buyer@example.com", "Demo!Buyer123").get("accessToken").asString();
@@ -1427,7 +1482,7 @@ class FullStackIntegrationTests {
     }
 
     @Test
-    @Order(18)
+    @Order(19)
     void catalogCommandsLockTheProductSoADiscontinueCannotBeOverwrittenByAConcurrentEdit() throws Exception {
         String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
         UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
@@ -1465,7 +1520,7 @@ class FullStackIntegrationTests {
     }
 
     @Test
-    @Order(19)
+    @Order(20)
     void aUniqueIndexRaceIsAConflictNotAServerError() throws Exception {
         String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
         UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
@@ -1524,7 +1579,7 @@ class FullStackIntegrationTests {
     }
 
     @Test
-    @Order(20)
+    @Order(21)
     void aProfileUpdateWaitingOnTheUserLockKeepsARoleChangeCommittedMeanwhile() throws Exception {
         String email = "role-race-" + UUID.randomUUID().toString().substring(0, 8) + "@example.com";
         ResponseEntity<JsonNode> registered = postForEntity("/api/users/register", Map.of(
@@ -1563,7 +1618,7 @@ class FullStackIntegrationTests {
     }
 
     @Test
-    @Order(16)
+    @Order(17)
     void productDiscontinuedHandledBeforePublishedLeavesTheSameStockItemAsTheInOrderSequence() {
         String stockColumns = "SELECT quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued "
                 + "FROM inventory.stock_items WHERE product_id = ?";
@@ -1634,7 +1689,7 @@ class FullStackIntegrationTests {
     }
 
     @Test
-    @Order(17)
+    @Order(18)
     void customerProjectionKeepsTheNewestProfileWhateverOrderUsersEventsAreHandledIn() {
         var registered = new UserRegisteredIntegrationEventHandler(ordersFacade::upsertCustomer);
         var profileUpdated = new UserProfileUpdatedIntegrationEventHandler(ordersFacade::updateCustomerProfile);

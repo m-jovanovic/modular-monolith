@@ -2635,7 +2635,11 @@ describe(
       }
     }
 
-    function probeProcessor(signal: OutboxWakeupSignal, handle: (ev: ProbeDomainEvent) => Promise<void>): ModuleOutboxProcessor {
+    function probeProcessor(
+      signal: OutboxWakeupSignal,
+      handle: (ev: ProbeDomainEvent) => Promise<void>,
+      dispatchConcurrency = 1,
+    ): ModuleOutboxProcessor {
       const serializer = new OutboxSerializerRegistry();
       serializer.register("Test.OutboxProbeDomainEvent", (raw) => ({
         id: String(raw["id"]),
@@ -2657,7 +2661,7 @@ describe(
             handle: (ev) => handle(ev as ProbeDomainEvent),
           },
         ],
-        options: { maxAttempts: 3, retryDelaySeconds: 0, retentionDays: 0 },
+        options: { maxAttempts: 3, retryDelaySeconds: 0, retentionDays: 0, dispatchConcurrency },
       });
     }
 
@@ -2758,6 +2762,68 @@ describe(
         assert.deepEqual(rows.rows[0], { processed: messages, retried: 0, consumers: messages });
       } finally {
         twoInFlight.open();
+        await processor.stop();
+      }
+    });
+
+    it("one outbox worker dispatches several messages at once, and one failure does not hold up the others", async () => {
+      const concurrency = 3;
+      const messages = 60;
+      const failing = 7;
+      const calls = new Map<number, number>();
+      const full = gate();
+      const allHandled = gate();
+      let inFlight = 0;
+      let maxInFlight = 0;
+
+      const signal = new ProbeSignal(1);
+      const processor = probeProcessor(
+        signal,
+        async (ev) => {
+          const call = (calls.get(ev.seq) ?? 0) + 1;
+          calls.set(ev.seq, call);
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          if (inFlight === concurrency) {
+            full.open();
+          }
+          try {
+            // No dispatch finishes before the only worker has as many in flight as it may.
+            await within(full.promise, "the worker to fill its dispatch slots");
+          } finally {
+            inFlight -= 1;
+          }
+          if (ev.seq === failing && call === 1) {
+            throw new Error("fails once");
+          }
+          if (calls.size === messages && calls.get(failing) === 2) {
+            allHandled.open();
+          }
+        },
+        concurrency,
+      );
+
+      processor.start(1);
+      try {
+        await within(signal.allIdle.promise, "the worker to go idle on the empty outbox");
+        const ids = await insertProbeMessages(messages);
+        signal.pulse();
+        await within(allHandled.promise, `${messages} messages to be dispatched`);
+        await processor.stop();
+
+        assert.equal(maxInFlight, concurrency);
+        for (let seq = 0; seq < messages; seq++) {
+          assert.equal(calls.get(seq), seq === failing ? 2 : 1, `calls for message ${seq}`);
+        }
+        const rows = await pool.query<{ processed: number; retried: number }>(
+          `SELECT COUNT(*) FILTER (WHERE processed_on_utc IS NOT NULL AND error IS NULL)::int AS processed,
+                  COUNT(*) FILTER (WHERE attempt_count > 0)::int AS retried
+           FROM ${SCHEMA}.outbox_messages WHERE id = ANY($1::uuid[])`,
+          [ids],
+        );
+        assert.deepEqual(rows.rows[0], { processed: messages, retried: 1 });
+      } finally {
+        full.open();
         await processor.stop();
       }
     });

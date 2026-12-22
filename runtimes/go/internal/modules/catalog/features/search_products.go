@@ -101,15 +101,20 @@ func searchProducts(
 		SELECT COUNT(*)::int
 		FROM catalog.products p
 		` + filter.Where()
+	// The page is chosen before the category names are joined, so only its own rows are joined.
 	itemsSQL := `
 		SELECT p.id, p.category_id, c.name, p.sku, p.name, p.description, p.unit_price,
 		       p.currency, p.weight_grams, 
 		       p.status, p.created_at_utc, p.updated_at_utc
-		FROM catalog.products p
+		FROM (
+			SELECT *
+			FROM catalog.products p
+			` + filter.Where() + `
+			ORDER BY p.created_at_utc DESC, p.id DESC
+			LIMIT ` + filter.Placeholder(1) + ` OFFSET ` + filter.Placeholder(2) + `
+		) p
 		JOIN catalog.categories c ON c.id = p.category_id
-		` + filter.Where() + `
-		ORDER BY p.created_at_utc DESC, p.id DESC
-		LIMIT ` + filter.Placeholder(1) + ` OFFSET ` + filter.Placeholder(2)
+		ORDER BY p.created_at_utc DESC, p.id DESC`
 
 	var totalCount int
 	items := make([]ProductResponse, 0)

@@ -46,12 +46,14 @@ internal sealed class ShipmentsDb(DbSession session, ModuleOutbox<ShipmentsDbCon
         return await session.InTransactionAsync(
             async () =>
             {
+                // The status is compared through an expression so that only the primary key can find the row: a plan
+                // cached while the table is still small could otherwise read every shipment with that status instead.
                 int updated = await session.ExecuteAsync(
                     """
                     UPDATE shipments.shipments
                     SET status = @Status, carrier = @Carrier, tracking_code = @TrackingCode, updated_at_utc = @UpdatedAtUtc,
                         dispatched_at_utc = @DispatchedAtUtc, delivered_at_utc = @DeliveredAtUtc
-                    WHERE id = @Id AND status = @ReadStatus
+                    WHERE id = @Id AND (status || '') = @ReadStatus
                     """,
                     new
                     {
@@ -177,6 +179,19 @@ internal sealed class ShipmentsDb(DbSession session, ModuleOutbox<ShipmentsDbCon
     public async Task<bool> WasOrderCancelledAsync(Guid orderId, CancellationToken cancellationToken) =>
         await session.ExecuteScalarAsync<bool>(
             "SELECT EXISTS (SELECT 1 FROM shipments.cancelled_orders WHERE order_id = @orderId)",
+            new { orderId },
+            cancellationToken);
+
+    /// <summary>
+    /// What Shipments already decided for the order, read in one round trip under <see cref="LockOrderAsync"/>:
+    /// whether it was cancelled, and the shipment it already has.
+    /// </summary>
+    public Task<(bool WasCancelled, Guid? ShipmentId)> GetOrderStateAsync(Guid orderId, CancellationToken cancellationToken) =>
+        session.QuerySingleOrDefaultAsync<(bool WasCancelled, Guid? ShipmentId)>(
+            """
+            SELECT EXISTS (SELECT 1 FROM shipments.cancelled_orders WHERE order_id = @orderId),
+                   (SELECT id FROM shipments.shipments WHERE order_id = @orderId)
+            """,
             new { orderId },
             cancellationToken);
 

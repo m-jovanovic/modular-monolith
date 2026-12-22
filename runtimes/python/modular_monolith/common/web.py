@@ -31,14 +31,22 @@ logger = logging.getLogger("modular_monolith.web")
 def format_utc(dt: datetime | None) -> str | None:
     if dt is None:
         return None
-    utc_dt = dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
-    return utc_dt.isoformat().replace("+00:00", "Z")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    text = dt.isoformat()
+    # The database session is in UTC, so almost every timestamp already is and needs no conversion.
+    if not text.endswith("+00:00"):
+        text = dt.astimezone(UTC).isoformat()
+    return text[:-6] + "Z"
+
+
+_CENT = Decimal("0.01")
 
 
 def to_money(value: Decimal | float | int) -> Decimal:
     """An amount rounded to cents, kept exact: ``ExactJSONResponse`` writes it as a JSON number."""
     amount = value if isinstance(value, Decimal) else Decimal(str(value))
-    return amount.quantize(Decimal("0.01"))
+    return amount.quantize(_CENT)
 
 
 # A Decimal is first written as a string that carries this per-process token, then the quoted string is replaced by
@@ -53,14 +61,17 @@ def _encode_decimal(value: object) -> str:
     raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
+# One encoder for every response: json.dumps builds a new one per call when it is given any option.
+_ENCODE_JSON = json.JSONEncoder(
+    ensure_ascii=False, allow_nan=False, separators=(",", ":"), default=_encode_decimal
+).encode
+
+
 class ExactJSONResponse(JSONResponse):
     """A JSON response that writes Decimal amounts as exact JSON numbers, never through a binary float."""
 
     def render(self, content: Any) -> bytes:
-        text = json.dumps(
-            content, ensure_ascii=False, allow_nan=False, indent=None, separators=(",", ":"), default=_encode_decimal
-        )
-        return _DECIMAL_PLACEHOLDER.sub(r"\1", text).encode("utf-8")
+        return _DECIMAL_PLACEHOLDER.sub(r"\1", _ENCODE_JSON(content)).encode("utf-8")
 
 
 def problem_response(error: Error) -> JSONResponse:

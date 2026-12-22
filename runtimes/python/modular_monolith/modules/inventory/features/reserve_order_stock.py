@@ -70,11 +70,7 @@ class ReserveOrderStockCommandHandler:
         self._db = db
 
     async def handle(self, command: ReserveOrderStockCommand) -> Result[None]:
-        await self._db.lock_order(command.order_id)
-        if await self._db.is_order_cancelled(command.order_id):
-            return Result.success()
-        existing = await self._db.get_reservation_by_order_id(command.order_id)
-        if existing is not None:
+        if not await self._db.lock_unreserved_order(command.order_id):
             return Result.success()
 
         now = self._clock()

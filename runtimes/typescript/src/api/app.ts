@@ -76,7 +76,7 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
   const schemaRegistry = new ModuleSchemaRegistry();
   const outboxActivityTracker = new OutboxActivityTracker();
   const { bus: eventBus, subscriptions, diagnostics } = createEventBus(config.eventBus);
-  const outboxOptions = config.outbox;
+  const outboxOptions = { ...config.outbox, dispatchConcurrency: config.eventBus.consumerConcurrency };
   const authRateLimit = fixedWindowRateLimit({
     permitLimit: config.rateLimiting.authPermitLimit,
     windowSeconds: config.rateLimiting.authWindowSeconds,

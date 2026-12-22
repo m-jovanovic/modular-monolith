@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomBytes } from "node:crypto";
+import { pooledRandomBytes } from "./random.js";
 
 export interface TraceContext {
   readonly traceId: string;
@@ -75,8 +75,8 @@ export function parseTraceParent(headerValue: string | null | undefined): {
 
 export function createTraceContext(incomingTraceParent?: string | null): TraceContext {
   const parsed = parseTraceParent(incomingTraceParent);
-  const traceId = parsed ? parsed.traceId : randomBytes(16).toString("hex");
-  const spanId = randomBytes(8).toString("hex");
+  const traceId = parsed ? parsed.traceId : pooledRandomBytes(16).toString("hex");
+  const spanId = pooledRandomBytes(8).toString("hex");
   const parentSpanId = parsed ? parsed.parentSpanId : null;
   const traceFlags = parsed ? parsed.traceFlags : "01";
   return {
@@ -93,7 +93,7 @@ export function createChildTraceContext(parent?: TraceContext | null): TraceCont
   if (!base) {
     return createTraceContext(null);
   }
-  const spanId = randomBytes(8).toString("hex");
+  const spanId = pooledRandomBytes(8).toString("hex");
   return {
     traceId: base.traceId,
     spanId,

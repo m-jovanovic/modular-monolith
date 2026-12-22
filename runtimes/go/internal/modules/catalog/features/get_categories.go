@@ -58,10 +58,13 @@ func GetCategoriesEndpoint(h *GetCategoriesHandler) http.HandlerFunc {
 
 func queryCategories(ctx context.Context, pool *pgxpool.Pool) ([]CategoryResponse, error) {
 	const sql = `
-		SELECT c.id, c.slug, c.name, c.description, COUNT(p.id)::int, c.created_at_utc
+		SELECT c.id, c.slug, c.name, c.description, COALESCE(p.product_count, 0), c.created_at_utc
 		FROM catalog.categories c
-		LEFT JOIN catalog.products p ON p.category_id = c.id
-		GROUP BY c.id, c.slug, c.name, c.description, c.created_at_utc
+		LEFT JOIN (
+			SELECT category_id, COUNT(*)::int AS product_count
+			FROM catalog.products
+			GROUP BY category_id
+		) p ON p.category_id = c.id
 		ORDER BY c.name ASC`
 
 	rows, err := pool.Query(ctx, sql)

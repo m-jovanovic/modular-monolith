@@ -34,7 +34,7 @@ internal sealed class ProductConfiguration : IEntityTypeConfiguration<Product>
 
         builder.HasIndex(p => p.Sku).IsUnique();
         builder.HasIndex(p => new { p.Status, p.CategoryId });
-        builder.HasIndex(p => p.CreatedAtUtc);
+        builder.HasIndex(p => new { p.CreatedAtUtc, p.Id });
 
         // Product search is a substring match on name or SKU.
         builder.HasIndex(p => p.Name, "ix_products_name_trgm").HasDatabaseName("ix_products_name_trgm").HasMethod("gin").HasOperators("gin_trgm_ops");

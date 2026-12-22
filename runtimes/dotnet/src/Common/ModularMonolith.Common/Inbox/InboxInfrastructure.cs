@@ -76,8 +76,7 @@ internal sealed class IdempotentIntegrationEventHandler<TIntegrationEvent, TInne
     where TInnerHandler : class, IIntegrationEventHandler<TIntegrationEvent>
     where TDbContext : DbContext
 {
-    private readonly string _claimSql = ModuleSql.ClaimInboxConsumer(schema);
-    private readonly string _recordSql = ModuleSql.RecordInboxMessage(schema);
+    private readonly string _claimSql = ModuleSql.ClaimInboxMessage(schema);
 
     public override async Task Handle(TIntegrationEvent integrationEvent, CancellationToken cancellationToken = default)
     {
@@ -90,9 +89,16 @@ internal sealed class IdempotentIntegrationEventHandler<TIntegrationEvent, TInne
         await session.InTransactionAsync(
             async () =>
             {
-                int claimed = await session.ExecuteAsync(
+                int claimed = await session.ExecuteScalarAsync<int>(
                     _claimSql,
-                    new { InboxMessageId = integrationEvent.Id, Name = subscriptionName },
+                    new
+                    {
+                        integrationEvent.Id,
+                        Name = subscriptionName,
+                        Type = EventBusSubscriptions.TopicName(integrationEvent.GetType()),
+                        Content = JsonSerializer.Serialize(integrationEvent, integrationEvent.GetType(), OutboxSerializerRegistry.JsonOptions),
+                        integrationEvent.OccurredOnUtc
+                    },
                     cancellationToken);
 
                 if (claimed == 0)
@@ -100,17 +106,6 @@ internal sealed class IdempotentIntegrationEventHandler<TIntegrationEvent, TInne
                     activity?.SetTag("messaging.inbox.duplicate_skipped", true);
                     return;
                 }
-
-                await session.ExecuteAsync(
-                    _recordSql,
-                    new
-                    {
-                        integrationEvent.Id,
-                        Type = EventBusSubscriptions.TopicName(integrationEvent.GetType()),
-                        Content = JsonSerializer.Serialize(integrationEvent, integrationEvent.GetType(), OutboxSerializerRegistry.JsonOptions),
-                        integrationEvent.OccurredOnUtc
-                    },
-                    cancellationToken);
 
                 await innerHandler.Handle(integrationEvent, cancellationToken);
             },

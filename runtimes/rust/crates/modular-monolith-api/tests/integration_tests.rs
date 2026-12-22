@@ -134,6 +134,7 @@ fn default_test_config(database_url: String) -> AppConfig {
             retry_delay_seconds: 0,
             retention_days: 7,
             workers: 4,
+            dispatch_concurrency: 4,
         },
         auth_rate_limit_permits: 10_000,
         auth_rate_limit_window_seconds: 60,
@@ -2679,6 +2680,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
             retry_delay_seconds: 0,
             retention_days: 7,
             workers: 1,
+            dispatch_concurrency: 1,
         },
         Some(sink.clone()),
     );
@@ -2848,6 +2850,7 @@ async fn outbox_workers_of_one_module_dispatch_in_parallel_and_each_message_once
             retry_delay_seconds: 0,
             retention_days: 7,
             workers: WORKERS,
+            dispatch_concurrency: 1,
         },
         None,
     ));
@@ -2881,6 +2884,117 @@ async fn outbox_workers_of_one_module_dispatch_in_parallel_and_each_message_once
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), MESSAGES);
     assert!(ids.iter().all(|id| seen.get(id) == Some(&1)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_outbox_worker_dispatches_several_messages_at_once_and_retries_only_the_failed_one() {
+    const MESSAGES: usize = 60;
+    const CONCURRENCY: usize = 3;
+    let Some(db_url) = test_db_url() else {
+        return;
+    };
+    let _guard = DB_TEST_LOCK.lock().await;
+    let app = app_with_idle_users_outbox(default_test_config(db_url)).await;
+
+    let first: Arc<Mutex<HashMap<Uuid, usize>>> = Arc::default();
+    let second: Arc<Mutex<HashMap<Uuid, usize>>> = Arc::default();
+    let (calls, in_flight, peak) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    // The first messages wait here for each other, so the barrier only opens when the only worker has as
+    // many of them in flight as it may.
+    let full = Arc::new(Barrier::new(CONCURRENCY));
+    let mut routes = OutboxRoutes::default();
+    let route_first = Arc::clone(&first);
+    let route_peak = Arc::clone(&peak);
+    routes.on(
+        "SyntheticConcurrentEvent",
+        "FirstHandler",
+        move |id, _at, _ev: Value| {
+            let (first, calls, in_flight, peak, full) = (
+                Arc::clone(&route_first),
+                Arc::clone(&calls),
+                Arc::clone(&in_flight),
+                Arc::clone(&route_peak),
+                Arc::clone(&full),
+            );
+            async move {
+                *first.lock().unwrap().entry(id).or_default() += 1;
+                peak.fetch_max(
+                    in_flight.fetch_add(1, Ordering::SeqCst) + 1,
+                    Ordering::SeqCst,
+                );
+                if calls.fetch_add(1, Ordering::SeqCst) < CONCURRENCY {
+                    tokio::time::timeout(OUTBOX_WAIT, full.wait())
+                        .await
+                        .map_err(|_| {
+                            AppError::failure("Test.Outbox", "the dispatches did not overlap")
+                        })?;
+                }
+                tokio::task::yield_now().await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                Ok(())
+            }
+        },
+    );
+    let route_second = Arc::clone(&second);
+    routes.on(
+        "SyntheticConcurrentEvent",
+        "SecondHandler",
+        move |id, _at, _ev: Value| {
+            let second = Arc::clone(&route_second);
+            async move {
+                let mut second = second.lock().unwrap();
+                let fails = second.is_empty();
+                *second.entry(id).or_default() += 1;
+                if fails {
+                    return Err(AppError::failure("Test.Outbox", "fails once"));
+                }
+                Ok(())
+            }
+        },
+    );
+    let wakeup = OutboxWakeupSignal::new();
+    let processor = Arc::new(OutboxProcessor::new(
+        app.pool.clone(),
+        "users",
+        "UsersDbContext",
+        routes,
+        wakeup.clone(),
+        OutboxOptions {
+            max_attempts: 3,
+            retry_delay_seconds: 0,
+            retention_days: 7,
+            workers: 1,
+            dispatch_concurrency: CONCURRENCY,
+        },
+        None,
+    ));
+    let workers = processor.spawn();
+    let ids =
+        insert_users_outbox_rows(&app.pool, "SyntheticConcurrentEvent", MESSAGES as i64).await;
+    wakeup.pulse();
+    wait_until_processed(&app.pool, &ids).await;
+    workers[0].abort();
+
+    let (retried, receipts): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM users.outbox_messages WHERE id = ANY($1) AND attempt_count > 0), \
+                (SELECT COUNT(*) FROM users.outbox_message_consumers WHERE outbox_message_id = ANY($1))",
+    )
+    .bind(&ids)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    app.pool.close().await;
+    assert_eq!(peak.load(Ordering::SeqCst), CONCURRENCY);
+    assert_eq!(retried, 1);
+    assert_eq!(receipts, 2 * MESSAGES as i64);
+    // The retry skips the handler that already ran.
+    let (first, second) = (first.lock().unwrap(), second.lock().unwrap());
+    assert!(ids.iter().all(|id| first.get(id) == Some(&1)));
+    assert_eq!(second.values().sum::<usize>(), MESSAGES + 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2965,6 +3079,7 @@ async fn one_outbox_worker_and_one_consumer_handle_events_in_outbox_order() {
             retry_delay_seconds: 0,
             retention_days: 7,
             workers: 1,
+            dispatch_concurrency: 1,
         },
         None,
     ));

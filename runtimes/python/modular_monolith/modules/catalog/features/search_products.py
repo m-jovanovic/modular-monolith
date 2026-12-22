@@ -31,6 +31,7 @@ class SearchProductsQueryHandler:
         SELECT COUNT(*)::int AS cnt
         FROM catalog.products p
     """
+    # The page is chosen before the category names are joined, so only its own rows are joined.
     _ITEMS_SQL = """
         SELECT
             p.id,
@@ -45,12 +46,16 @@ class SearchProductsQueryHandler:
             p.status,
             p.created_at_utc,
             p.updated_at_utc
-        FROM catalog.products p
-        JOIN catalog.categories c ON c.id = p.category_id
+        FROM (
+            SELECT *
+            FROM catalog.products p
     """
     _PAGE_SQL = """
         ORDER BY p.created_at_utc DESC, p.id DESC
         LIMIT %s OFFSET %s
+        ) p
+        JOIN catalog.categories c ON c.id = p.category_id
+        ORDER BY p.created_at_utc DESC, p.id DESC
     """
 
     def __init__(self, db: PostgresQueryExecutor) -> None:

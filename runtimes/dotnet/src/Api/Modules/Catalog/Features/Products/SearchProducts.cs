@@ -58,6 +58,7 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
     /// <summary>
     /// The best plan for a text search depends on the term (the trigram indexes for a selective one, a scan
     /// for a broad one), so a search is planned for its term instead of reusing a cached plan.
+    /// The page is chosen before the category names are joined, so only its own rows are joined.
     /// </summary>
     private static string Sql(string where, bool planPerCall) =>
         $"""
@@ -80,11 +81,15 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
             p.status AS Status,
             p.created_at_utc AS CreatedAtUtc,
             p.updated_at_utc AS UpdatedAtUtc
-        FROM catalog.products p
+        FROM (
+            SELECT *
+            FROM catalog.products p
+            {where}
+            ORDER BY p.created_at_utc DESC, p.id DESC
+            LIMIT @PageSize OFFSET @Offset
+        ) p
         JOIN catalog.categories c ON c.id = p.category_id
-        {where}
-        ORDER BY p.created_at_utc DESC, p.id DESC
-        LIMIT @PageSize OFFSET @Offset;
+        ORDER BY p.created_at_utc DESC, p.id DESC;
 
         {(planPerCall ? "COMMIT;" : string.Empty)}
         """;

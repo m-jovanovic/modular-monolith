@@ -259,8 +259,8 @@ partial class _20261208151407_InitialCreate
                 b.HasIndex("CategoryId")
                     .HasDatabaseName("ix_products_category_id");
 
-                b.HasIndex("CreatedAtUtc")
-                    .HasDatabaseName("ix_products_created_at_utc");
+                b.HasIndex("CreatedAtUtc", "Id")
+                    .HasDatabaseName("ix_products_created_at_utc_id");
 
                 b.HasIndex("Sku")
                     .IsUnique()

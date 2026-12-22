@@ -22,6 +22,18 @@ class OutboxOptions:
     retention_days: int = 7
     # Workers per module in this process, after the pool guard (`AppSettings.outbox_workers_per_module`).
     workers: int = 4
+    # Messages of its batch one worker has in flight. It follows `EventBus__ConsumerConcurrency`, the number
+    # of them one subscription handles at the same time.
+    dispatch_concurrency: int = 1
+
+
+@dataclass(frozen=True)
+class _DispatchOutcome:
+    """What one dispatched message writes back: the handlers that ran, and the error when one failed."""
+
+    row: dict[str, Any]
+    handlers_that_ran: tuple[str, ...]
+    error: str | None
 
 
 RETENTION_BATCH_SIZE = 1000
@@ -54,6 +66,7 @@ class OutboxProcessor:
             max(0, options.retry_delay_seconds),
             options.retention_days,
             max(1, options.workers),
+            max(1, options.dispatch_concurrency),
         )
         self._messages = qualified_table(db.schema_name, "outbox_messages")
         self._consumers = qualified_table(db.schema_name, "outbox_message_consumers")
@@ -111,30 +124,9 @@ class OutboxProcessor:
                 if len(rows) == self.BATCH_SIZE:
                     self._db.wakeup.wake_idle()
 
-                for row in rows:
-                    error: str | None = None
-                    try:
-                        await self._dispatch(conn, row)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:
-                        error = str(exc)[:1900]
-                    async with conn.cursor() as cur:
-                        if error is None:
-                            metrics.add(OUTBOX_DISPATCHED, 1, {"context": self._db.db_context_name})
-                            await cur.execute(
-                                f"UPDATE {self._messages} SET processed_on_utc = now(), error = NULL, "
-                                "next_attempt_on_utc = NULL WHERE id = %s",
-                                (row["id"],),
-                            )
-                        else:
-                            metrics.add(OUTBOX_FAILED, 1, {"context": self._db.db_context_name})
-                            self._log_failure(row, error)
-                            await cur.execute(
-                                f"UPDATE {self._messages} SET attempt_count = attempt_count + 1, error = %s, "
-                                "next_attempt_on_utc = now() + make_interval(secs => %s) WHERE id = %s",
-                                (error, self._options.retry_delay_seconds, row["id"]),
-                            )
+                handled_before = await self._handled_before(conn, rows)
+                outcomes = await self._dispatch_all(rows, handled_before)
+                await self._complete_batch(conn, outcomes)
                 return len(rows)
         finally:
             self._busy -= 1
@@ -168,40 +160,89 @@ class OutboxProcessor:
             logger.warning("Purging expired messages failed for %s: %s", self._db.db_context_name, exc)
         return time.monotonic() + RETENTION_INTERVAL_SECONDS
 
-    async def _dispatch(self, conn: Any, row: dict[str, Any]) -> None:
-        with trace_span(
-            f"outbox.dispatch {self._db.db_context_name}",
-            kind=4,
-            parent_traceparent=row["trace_parent"],
-            attributes={
-                "messaging.outbox.context": self._db.db_context_name,
-                "messaging.message.id": str(row["id"]),
-                "messaging.domain_event.type": row["type"],
-            },
-        ):
-            route = self._db.route(row["type"])
-            if route is None:
-                raise RuntimeError(f"Unsupported outbox event type '{row['type']}'.")
-            content = row["content"]
-            event = decode(route.event_type, json.loads(content) if isinstance(content, str) else content)
-            # Handlers are recorded as they succeed, so only a retried message can have any to skip.
-            done: set[str] = set()
-            if row["attempt_count"] > 0:
-                async with conn.cursor() as cur:
-                    await cur.execute(
-                        f"SELECT name FROM {self._consumers} WHERE outbox_message_id = %s", (row["id"],)
-                    )
-                    done = {r["name"] for r in await cur.fetchall()}
-            for handler_name, handler in route.handlers:
-                if handler_name in done:
-                    continue
-                await handler(event)
-                async with conn.cursor() as cur:
-                    await cur.execute(
-                        f"INSERT INTO {self._consumers} (outbox_message_id, name) VALUES (%s, %s) "
-                        "ON CONFLICT (outbox_message_id, name) DO NOTHING",
-                        (row["id"], handler_name),
-                    )
+    async def _handled_before(self, conn: Any, rows: list[dict[str, Any]]) -> dict[Any, set[str]]:
+        """The handlers an earlier attempt already ran, per message. Only a retried message can have any:
+        each handler is recorded once it succeeds."""
+        handled: dict[Any, set[str]] = {}
+        retried = [row["id"] for row in rows if row["attempt_count"] > 0]
+        if retried:
+            cur = await conn.execute(
+                f"SELECT outbox_message_id, name FROM {self._consumers} WHERE outbox_message_id = ANY(%s)", (retried,)
+            )
+            for consumer in await cur.fetchall():
+                handled.setdefault(consumer["outbox_message_id"], set()).add(consumer["name"])
+        return handled
+
+    async def _dispatch_all(
+        self, rows: list[dict[str, Any]], handled_before: dict[Any, set[str]]
+    ) -> list[_DispatchOutcome]:
+        """Starts the messages in claim order with at most `dispatch_concurrency` of them in flight, so 1
+        finishes each message before it starts the next."""
+        outcomes: list[_DispatchOutcome] = []
+        pending = iter(rows)
+
+        async def lane() -> None:
+            for row in pending:
+                outcomes.append(await self._dispatch(row, handled_before.get(row["id"], set())))
+
+        async with asyncio.TaskGroup() as lanes:
+            for _ in range(min(len(rows), self._options.dispatch_concurrency)):
+                lanes.create_task(lane())
+        return outcomes
+
+    async def _complete_batch(self, conn: Any, outcomes: list[_DispatchOutcome]) -> None:
+        """The batch commits or rolls back as one transaction, so what its messages have to write back (the
+        handlers that ran, the messages that are done) is written once at the end, not after every message."""
+        context = {"context": self._db.db_context_name}
+        processed = [outcome.row["id"] for outcome in outcomes if outcome.error is None]
+        handled = [(outcome.row["id"], name) for outcome in outcomes for name in outcome.handlers_that_ran]
+        if processed:
+            metrics.add(OUTBOX_DISPATCHED, len(processed), context)
+        for outcome in outcomes:
+            if outcome.error is None:
+                continue
+            metrics.add(OUTBOX_FAILED, 1, context)
+            self._log_failure(outcome.row, outcome.error)
+            await conn.execute(
+                f"UPDATE {self._messages} SET attempt_count = attempt_count + 1, error = %s, "
+                "next_attempt_on_utc = now() + make_interval(secs => %s) WHERE id = %s",
+                (outcome.error, self._options.retry_delay_seconds, outcome.row["id"]),
+            )
+        if processed or handled:
+            await conn.execute(
+                f"WITH handled AS (INSERT INTO {self._consumers} (outbox_message_id, name) "
+                "SELECT * FROM unnest(%s::uuid[], %s::text[]) ON CONFLICT (outbox_message_id, name) DO NOTHING) "
+                f"UPDATE {self._messages} SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL "
+                "WHERE id = ANY(%s::uuid[])",
+                ([message_id for message_id, _ in handled], [name for _, name in handled], processed),
+            )
+
+    async def _dispatch(self, row: dict[str, Any], handled_before: set[str]) -> _DispatchOutcome:
+        handlers_that_ran: list[str] = []
+        try:
+            with trace_span(
+                f"outbox.dispatch {self._db.db_context_name}",
+                kind=4,
+                parent_traceparent=row["trace_parent"],
+                attributes={
+                    "messaging.outbox.context": self._db.db_context_name,
+                    "messaging.message.id": str(row["id"]),
+                    "messaging.domain_event.type": row["type"],
+                },
+            ):
+                route = self._db.route(row["type"])
+                if route is None:
+                    raise RuntimeError(f"Unsupported outbox event type '{row['type']}'.")
+                content = row["content"]
+                event = decode(route.event_type, json.loads(content) if isinstance(content, str) else content)
+                for handler_name, handler in route.handlers:
+                    if handler_name in handled_before:
+                        continue
+                    await handler(event)
+                    handlers_that_ran.append(handler_name)
+        except Exception as exc:
+            return _DispatchOutcome(row, tuple(handlers_that_ran), str(exc)[:1900])
+        return _DispatchOutcome(row, tuple(handlers_that_ran), None)
 
     def _log_failure(self, row: dict[str, Any], error: str) -> None:
         attempt = int(row["attempt_count"]) + 1

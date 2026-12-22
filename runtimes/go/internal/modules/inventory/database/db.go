@@ -332,17 +332,32 @@ func distinctSortedUUIDs(ids []uuid.UUID) []uuid.UUID {
 	return out
 }
 
+const lockOrderSQL = "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))"
+
 // LockOrder serializes inbox handlers for the same order inside the ambient transaction.
 func LockOrder(ctx context.Context, tx pgx.Tx, orderID uuid.UUID) error {
-	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))", orderID)
+	_, err := tx.Exec(ctx, lockOrderSQL, orderID)
 	return err
 }
 
-// WasOrderCancelled reports whether an order-cancelled event was already recorded for the order.
-func WasOrderCancelled(ctx context.Context, tx pgx.Tx, orderID uuid.UUID) (bool, error) {
-	var cancelled bool
-	err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM inventory.cancelled_orders WHERE order_id = $1)", orderID).Scan(&cancelled)
-	return cancelled, err
+// LockUnreservedOrder takes the lock of LockOrder and reports whether the order still needs its reservation:
+// it was not cancelled first and has none yet. Both statements travel in one round trip. They stay two
+// statements because a statement sees only what was committed when it started, which for the locking one is
+// before the lock was granted.
+func (s *DB) LockUnreservedOrder(ctx context.Context, orderID uuid.UUID) (bool, error) {
+	tx, _, ok := common.AmbientTx(ctx)
+	if !ok {
+		return false, fmt.Errorf("LockUnreservedOrder requires active transaction")
+	}
+	const sql = `
+		SELECT NOT EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id = $1)
+		   AND NOT EXISTS (SELECT 1 FROM inventory.stock_reservations WHERE order_id = $1)`
+	var unreserved bool
+	batch := &pgx.Batch{}
+	batch.Queue(lockOrderSQL, orderID)
+	batch.Queue(sql, orderID).QueryRow(func(row pgx.Row) error { return row.Scan(&unreserved) })
+	err := tx.SendBatch(ctx, batch).Close()
+	return unreserved, err
 }
 
 // RecordCancellation remembers a cancelled order so a late order-placed event never reserves stock.

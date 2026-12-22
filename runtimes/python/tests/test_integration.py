@@ -12,7 +12,7 @@ import unittest
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 from unittest.mock import patch
@@ -140,6 +140,9 @@ class PresentationAndExceptionHandlerTests(unittest.TestCase):
         naive = datetime(2026, 1, 2, 3, 4, 5)
         self.assertEqual("2026-01-02T03:04:05Z", format_utc(naive))
         self.assertTrue((format_utc(utc_now()) or "").endswith("Z"))
+        self.assertEqual("2026-01-02T03:04:05.000006Z", format_utc(naive.replace(microsecond=6, tzinfo=UTC)))
+        plus_two = timezone(timedelta(hours=2))
+        self.assertEqual("2026-01-02T01:04:05Z", format_utc(naive.replace(tzinfo=plus_two)))
         self.assertEqual(Decimal("12.35"), to_money(Decimal("12.346")))
         self.assertEqual(Decimal("12.30"), to_money(12.3))
 
@@ -1736,6 +1739,56 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(peak, 2)
         self.assertLessEqual(peak, workers)
         self.assertFalse(outbox.is_busy)
+
+    async def test_one_worker_dispatches_several_messages_at_once_and_retries_only_the_failed_one(self) -> None:
+        from modular_monolith.common.domain import DomainEvent
+        from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+
+        @dataclass(frozen=True)
+        class _StepDomainEvent(DomainEvent):
+            sequence: int = 0
+
+        total, concurrency, failing = 60, 3, 7
+        first: dict[int, int] = {}
+        second: dict[int, int] = {}
+        full = asyncio.Event()
+        in_flight = peak = 0
+
+        async def _first(ev: _StepDomainEvent) -> None:
+            nonlocal in_flight, peak
+            first[ev.sequence] = first.get(ev.sequence, 0) + 1
+            in_flight += 1
+            peak = max(peak, in_flight)
+            try:
+                if in_flight == concurrency:
+                    full.set()
+                # No dispatch finishes before the only worker has as many in flight as it may.
+                await asyncio.wait_for(full.wait(), 20)
+            finally:
+                in_flight -= 1
+
+        async def _second(ev: _StepDomainEvent) -> None:
+            second[ev.sequence] = second.get(ev.sequence, 0) + 1
+            if ev.sequence == failing and second[ev.sequence] == 1:
+                raise RuntimeError("fails once")
+
+        self.db.on(_StepDomainEvent, "First", _first)
+        self.db.on(_StepDomainEvent, "Second", _second)
+        await self._stage([_StepDomainEvent(sequence=index) for index in range(total)])
+        outbox = OutboxProcessor(
+            self.db, OutboxOptions(3, 0, retention_days=0, workers=1, dispatch_concurrency=concurrency)
+        )
+        await outbox.start()
+        try:
+            await self._until_processed(total)
+        finally:
+            await outbox.stop()
+
+        self.assertEqual(concurrency, peak)
+        # The retry skips the handler that already ran.
+        self.assertEqual({index: 1 for index in range(total)}, first)
+        self.assertEqual({index: 2 if index == failing else 1 for index in range(total)}, second)
+        self.assertEqual({"processed": total, "attempts": 1, "receipts": 2 * total}, await self._bookkeeping())
 
     async def test_one_worker_and_one_consumer_handle_events_in_outbox_order(self) -> None:
         from modular_monolith.common.domain import DomainEvent

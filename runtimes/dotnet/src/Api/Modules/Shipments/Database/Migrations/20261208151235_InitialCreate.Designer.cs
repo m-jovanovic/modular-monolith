@@ -276,8 +276,8 @@ partial class _20261208151235_InitialCreate
                     .IsUnique()
                     .HasDatabaseName("ix_shipments_shipment_number");
 
-                b.HasIndex("Status")
-                    .HasDatabaseName("ix_shipments_status");
+                b.HasIndex("Status", "CustomerId", "CreatedAtUtc")
+                    .HasDatabaseName("ix_shipments_status_customer_id_created_at_utc");
 
                 b.HasIndex("CustomerId", "CreatedAtUtc")
                     .HasDatabaseName("ix_shipments_customer_id_created_at_utc");

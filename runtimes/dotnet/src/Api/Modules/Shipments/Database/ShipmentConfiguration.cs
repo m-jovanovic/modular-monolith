@@ -40,7 +40,7 @@ internal sealed class ShipmentConfiguration : IEntityTypeConfiguration<Shipment>
         builder.HasIndex(s => s.ShipmentNumber).IsUnique();
         builder.HasIndex(s => new { s.CustomerId, s.CreatedAtUtc });
         builder.HasIndex(s => s.OrderId).IsUnique();
-        builder.HasIndex(s => s.Status);
+        builder.HasIndex(s => new { s.Status, s.CustomerId, s.CreatedAtUtc });
         builder.HasIndex(s => s.CreatedAtUtc);
     }
 }

@@ -9,7 +9,6 @@ import io.modularmonolith.modules.shipments.database.ShipmentsDb;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentItemInput;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -40,13 +39,12 @@ public final class CreateShipmentForOrder {
         }
         public Result<UUID> handle(CreateShipmentForOrderCommand cmd) {
             return uow.inTransaction(() -> {
-                uow.lockOrder(cmd.orderId());
-                if (uow.isCancelled(cmd.orderId())) {
+                ShipmentsDb.OrderState state = uow.lockOrderAndGetState(cmd.orderId());
+                if (state.cancelled()) {
                     return Result.success(null);
                 }
-                Optional<UUID> existing = uow.findIdByOrder(cmd.orderId());
-                if (existing.isPresent()) {
-                    return Result.success(existing.get());
+                if (state.shipmentId() != null) {
+                    return Result.success(state.shipmentId());
                 }
                 Shipment s = Shipment.create(
                         cmd.orderId(), cmd.orderNumber(), cmd.recipientName(),

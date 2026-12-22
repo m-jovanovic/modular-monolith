@@ -14,6 +14,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
+using ModularMonolith.Common.EventBus;
 using Npgsql;
 
 namespace ModularMonolith.Common.Outbox;
@@ -264,13 +265,18 @@ public sealed class OutboxSerializerRegistry
             throw new InvalidOperationException($"Unregistered domain event type '{typeName}'.");
         }
 
-        JsonObject payload = JsonNode.Parse(json)?.AsObject() ?? throw new JsonException("Missing outbox payload.");
-        if (rowId.HasValue && rowTime.HasValue)
+        using JsonDocument document = JsonDocument.Parse(json);
+        JsonElement root = document.RootElement;
+        if (!rowId.HasValue || !rowTime.HasValue || (root.TryGetProperty("id", out _) && root.TryGetProperty("occurredOnUtc", out _)))
         {
-            payload["id"] ??= JsonValue.Create(rowId.Value);
-            payload["occurredOnUtc"] ??= JsonValue.Create(rowTime.Value);
+            return (IDomainEvent)(root.Deserialize(eventType, JsonOptions)
+                ?? throw new InvalidOperationException($"Failed to deserialize domain event '{typeName}'."));
         }
 
+        // A payload without its own id or time takes them from the row.
+        JsonObject payload = JsonNode.Parse(json)?.AsObject() ?? throw new JsonException("Missing outbox payload.");
+        payload["id"] ??= JsonValue.Create(rowId.Value);
+        payload["occurredOnUtc"] ??= JsonValue.Create(rowTime.Value);
         return (IDomainEvent)(payload.Deserialize(eventType, JsonOptions)
             ?? throw new InvalidOperationException($"Failed to deserialize domain event '{typeName}'."));
     }
@@ -338,8 +344,10 @@ public sealed class OutboxActivityTracker
 /// <summary>
 /// Polls one module's outbox with <see cref="OutboxWorkerCount"/> workers. Rows are claimed with
 /// <c>FOR UPDATE SKIP LOCKED</c> inside a transaction, so any number of workers and instances can run side by side
-/// without dispatching the same message twice. Each worker dispatches its batch in claim order. A failed message is
-/// retried after <see cref="OutboxOptions.RetryDelaySeconds"/> until <see cref="OutboxOptions.MaxAttempts"/>.
+/// without dispatching the same message twice. A worker starts the messages of its batch in claim order and has at
+/// most <see cref="EventBusOptions.ConsumerConcurrency"/> of them in flight, as many as one subscription handles at
+/// the same time. A failed message is retried after <see cref="OutboxOptions.RetryDelaySeconds"/> until
+/// <see cref="OutboxOptions.MaxAttempts"/>.
 /// </summary>
 internal sealed class ModuleOutboxProcessor<TDbContext>(
     IServiceScopeFactory scopeFactory,
@@ -350,12 +358,14 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
     OutboxActivityTracker activityTracker,
     OutboxWorkerCount workerCount,
     IOptions<OutboxOptions> options,
+    IOptions<EventBusOptions> eventBusOptions,
     ILogger<ModuleOutboxProcessor<TDbContext>> logger) : BackgroundService
     where TDbContext : DbContext
 {
     private const int BatchSize = 25;
     private const int FallbackPollSeconds = 2;
     private readonly OutboxOptions _options = options.Value;
+    private readonly int _dispatchConcurrency = eventBusOptions.Value.EffectiveConsumerConcurrency;
     private readonly string _schema = modules.FirstOrDefault(m => m.DbContextType == typeof(TDbContext))?.SchemaName
         ?? throw new InvalidOperationException($"{typeof(TDbContext).Name} is not a registered module.");
     private DateTime _nextPurgeUtc = DateTime.MinValue;
@@ -448,7 +458,8 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
             DbSession session = scope.ServiceProvider.GetRequiredService<DbSession>();
             int count = 0;
 
-            // Domain event handlers that write run on the same session, so they join this transaction.
+            // This transaction only holds the claim and writes back the outcome. Every message is dispatched in a
+            // scope of its own, so a domain event handler that writes commits by itself and must be idempotent.
             await session.InTransactionAsync(
                 async () =>
                 {
@@ -456,21 +467,26 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                         ClaimSql,
                         new { _options.MaxAttempts },
                         cancellationToken);
+                    count = messages.Count;
+                    if (count == 0)
+                    {
+                        return;
+                    }
 
-                    if (messages.Count == BatchSize && workerCount.Value > 1)
+                    if (count == BatchSize && workerCount.Value > 1)
                     {
                         // More may be waiting behind a full batch: let one more worker claim while this one dispatches.
                         signal.Pulse();
                     }
 
-                    BatchOutcome outcome = new();
-                    foreach (OutboxMessage message in messages)
-                    {
-                        await DispatchAsync(scope.ServiceProvider, session, message, outcome, cancellationToken);
-                    }
+                    ILookup<Guid, string> alreadyHandled = await GetAlreadyHandledAsync(session, messages, cancellationToken);
+                    DispatchOutcome[] outcomes = new DispatchOutcome[count];
+                    await Parallel.ForEachAsync(
+                        Enumerable.Range(0, count),
+                        new ParallelOptions { MaxDegreeOfParallelism = _dispatchConcurrency, CancellationToken = cancellationToken },
+                        async (index, token) => outcomes[index] = await DispatchAsync(messages[index], alreadyHandled, token));
 
-                    await CompleteBatchAsync(session, outcome, cancellationToken);
-                    count = messages.Count;
+                    await CompleteBatchAsync(session, outcomes, cancellationToken);
                 },
                 cancellationToken);
 
@@ -483,40 +499,74 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
     }
 
     /// <summary>
+    /// The handlers an earlier attempt already ran (each is recorded once it succeeds), so a retry skips them. Only
+    /// a retried message can have any.
+    /// </summary>
+    private async Task<ILookup<Guid, string>> GetAlreadyHandledAsync(
+        DbSession session,
+        List<OutboxMessage> messages,
+        CancellationToken cancellationToken)
+    {
+        Guid[] retried = [.. messages.Where(m => m.AttemptCount > 0).Select(m => m.Id)];
+        List<OutboxMessageConsumer> consumers = retried.Length == 0
+            ? []
+            : await session.QueryAsync<OutboxMessageConsumer>(ConsumersSql, new { MessageIds = retried }, cancellationToken);
+
+        return consumers.ToLookup(c => c.OutboxMessageId, c => c.Name);
+    }
+
+    /// <summary>
     /// The batch commits or rolls back as one transaction, so what its messages have to write back (the handlers
     /// that ran, the messages that are done) is written once at the end instead of after every message.
     /// </summary>
-    private async Task CompleteBatchAsync(DbSession session, BatchOutcome outcome, CancellationToken cancellationToken)
+    private async Task CompleteBatchAsync(DbSession session, DispatchOutcome[] outcomes, CancellationToken cancellationToken)
     {
-        if (outcome.HandledMessageIds.Count == 0 && outcome.ProcessedIds.Count == 0)
+        Guid[] processedIds = [.. outcomes.Where(o => o.Error is null).Select(o => o.Message.Id)];
+        (Guid MessageId, string Handler)[] handled =
+            [.. outcomes.SelectMany(o => o.HandlersThatRan.Select(handler => (o.Message.Id, handler)))];
+
+        if (handled.Length > 0 || processedIds.Length > 0)
         {
-            return;
+            await session.ExecuteAsync(
+                CompleteBatchSql,
+                new
+                {
+                    HandledMessageIds = handled.Select(h => h.MessageId).ToArray(),
+                    HandlerNames = handled.Select(h => h.Handler).ToArray(),
+                    ProcessedOnUtc = DateTime.UtcNow,
+                    ProcessedIds = processedIds
+                },
+                cancellationToken);
         }
 
-        await session.ExecuteAsync(
-            CompleteBatchSql,
-            new
+        foreach (DispatchOutcome outcome in outcomes)
+        {
+            if (outcome.Error is string error)
             {
-                HandledMessageIds = outcome.HandledMessageIds.ToArray(),
-                HandlerNames = outcome.HandlerNames.ToArray(),
-                ProcessedOnUtc = DateTime.UtcNow,
-                ProcessedIds = outcome.ProcessedIds.ToArray()
-            },
-            cancellationToken);
+                await session.ExecuteAsync(
+                    FailedSql,
+                    new
+                    {
+                        outcome.Message.Id,
+                        AttemptCount = outcome.Message.AttemptCount + 1,
+                        Error = error,
+                        NextAttemptOnUtc = DateTime.UtcNow.AddSeconds(_options.RetryDelaySeconds)
+                    },
+                    cancellationToken);
+            }
+        }
 
-        if (outcome.ProcessedIds.Count > 0)
+        if (processedIds.Length > 0)
         {
             OutboxTelemetry.DispatchedCounter.Add(
-                outcome.ProcessedIds.Count,
+                processedIds.Length,
                 new KeyValuePair<string, object?>("context", typeof(TDbContext).Name));
         }
     }
 
-    private async Task DispatchAsync(
-        IServiceProvider services,
-        DbSession session,
+    private async Task<DispatchOutcome> DispatchAsync(
         OutboxMessage message,
-        BatchOutcome outcome,
+        ILookup<Guid, string> alreadyHandled,
         CancellationToken cancellationToken)
     {
         string contextName = typeof(TDbContext).Name;
@@ -534,43 +584,34 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
         activity?.SetTag("messaging.message.id", message.Id.ToString());
         activity?.SetTag("messaging.domain_event.type", message.Type);
 
+        List<string> handlersThatRan = [];
         try
         {
             IDomainEvent domainEvent = serializerRegistry.Deserialize(message.Type, message.Content, message.Id, message.OccurredOnUtc);
+            await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
             Type handlerServiceType = typeof(IDomainEventHandler<>).MakeGenericType(domainEvent.GetType());
-            IDomainEventHandler[] handlers = services.GetServices(handlerServiceType).OfType<IDomainEventHandler>().ToArray();
+            IDomainEventHandler[] handlers = scope.ServiceProvider.GetServices(handlerServiceType).OfType<IDomainEventHandler>().ToArray();
             if (handlers.Length == 0)
             {
                 throw new InvalidOperationException($"No handler registered for outbox event '{message.Type}'.");
             }
 
-            // A retried message skips the handlers that already ran (each is recorded with its batch once it succeeds).
-            HashSet<string> alreadyHandled = message.AttemptCount == 0
-                ? []
-                : [.. await session.QueryAsync<string>(ConsumersSql, new { OutboxMessageId = message.Id }, cancellationToken)];
-
             foreach (IDomainEventHandler handler in handlers)
             {
                 string handlerName = handler.GetType().Name;
-                if (alreadyHandled.Contains(handlerName))
+                if (alreadyHandled[message.Id].Contains(handlerName))
                 {
                     continue;
                 }
 
                 await handler.Handle(domainEvent, cancellationToken);
-                outcome.RecordHandled(message.Id, handlerName);
+                handlersThatRan.Add(handlerName);
             }
 
-            outcome.ProcessedIds.Add(message.Id);
+            return new DispatchOutcome(message, handlersThatRan, null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            int attempt = message.AttemptCount + 1;
-            string error = ex.Message.Length > 2000 ? ex.Message[..2000] : ex.Message;
-            await session.ExecuteAsync(
-                FailedSql,
-                new { message.Id, AttemptCount = attempt, Error = error, NextAttemptOnUtc = DateTime.UtcNow.AddSeconds(_options.RetryDelaySeconds) },
-                cancellationToken);
             activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
             OutboxTelemetry.FailedCounter.Add(1, new KeyValuePair<string, object?>("context", contextName));
 
@@ -580,24 +621,13 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                 message.Id,
                 message.Type,
                 contextName,
-                attempt,
+                message.AttemptCount + 1,
                 _options.MaxAttempts);
+
+            return new DispatchOutcome(message, handlersThatRan, ex.Message.Length > 2000 ? ex.Message[..2000] : ex.Message);
         }
     }
 
-    /// <summary>What one claimed batch writes back when it completes.</summary>
-    private sealed class BatchOutcome
-    {
-        public List<Guid> HandledMessageIds { get; } = [];
-
-        public List<string> HandlerNames { get; } = [];
-
-        public List<Guid> ProcessedIds { get; } = [];
-
-        public void RecordHandled(Guid messageId, string handlerName)
-        {
-            HandledMessageIds.Add(messageId);
-            HandlerNames.Add(handlerName);
-        }
-    }
+    /// <summary>What one dispatched message writes back: the handlers that ran, and the error when one failed.</summary>
+    private sealed record DispatchOutcome(OutboxMessage Message, IReadOnlyList<string> HandlersThatRan, string? Error);
 }

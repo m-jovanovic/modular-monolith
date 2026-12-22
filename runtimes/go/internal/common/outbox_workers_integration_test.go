@@ -2,6 +2,7 @@ package common_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"slices"
 	"sync"
@@ -153,6 +154,78 @@ func TestOutboxWorkersDispatchEveryMessageExactlyOnceAndInParallel(t *testing.T)
 	}
 	if consumers != total || retried != 0 {
 		t.Fatalf("expected %d recorded handlers and no retries, got %d and %d", total, consumers, retried)
+	}
+}
+
+func TestOneOutboxWorkerDispatchesUpToDispatchConcurrencyMessagesAtOnce(t *testing.T) {
+	const schema, total, concurrency, failing = "modular_monolith_outbox_concurrency_test", 60, 3, 7
+	pool := newOutboxSchema(t, schema, total)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var mu sync.Mutex
+	first, second := make(map[int]int), make(map[int]int)
+	inFlight, peak := 0, 0
+	full := make(chan struct{})
+	tracer := common.NewTelemetry(common.Config{OtelServiceName: "Test"})
+	proc := outbox.NewProcessor("ConcurrencyTest", schema, pool, outbox.NewSignal(), map[string][]outbox.Handler{
+		"Numbered": {
+			outbox.On("First", func(_ context.Context, evt numberedEvt) error {
+				mu.Lock()
+				first[evt.N]++
+				inFlight++
+				peak = max(peak, inFlight)
+				if first[evt.N] == 1 && inFlight == concurrency && len(first) == concurrency {
+					close(full)
+				}
+				mu.Unlock()
+				// No message leaves its handler before the only worker has as many in flight as it may.
+				select {
+				case <-full:
+				case <-time.After(10 * time.Second):
+				}
+				mu.Lock()
+				inFlight--
+				mu.Unlock()
+				return nil
+			}),
+			outbox.On("Second", func(_ context.Context, evt numberedEvt) error {
+				mu.Lock()
+				defer mu.Unlock()
+				second[evt.N]++
+				if evt.N == failing && second[evt.N] == 1 {
+					return errors.New("fails once")
+				}
+				return nil
+			}),
+		},
+	}, tracer, outbox.Options{MaxAttempts: 3, Workers: 1, DispatchConcurrency: concurrency})
+	proc.Start(ctx)
+	waitForEmptyOutbox(t, pool, schema)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if peak != concurrency {
+		t.Fatalf("expected %d messages in flight at once, got %d", concurrency, peak)
+	}
+	for n := range total {
+		want := 1
+		if n == failing {
+			want = 2
+		}
+		// The retry skips the handler that already ran.
+		if first[n] != 1 || second[n] != want {
+			t.Fatalf("message %d ran its handlers %d and %d times, expected 1 and %d", n, first[n], second[n], want)
+		}
+	}
+	var consumers, retried int
+	if err := pool.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM `+schema+`.outbox_message_consumers),
+			(SELECT count(*) FROM `+schema+`.outbox_messages WHERE attempt_count > 0)`).Scan(&consumers, &retried); err != nil {
+		t.Fatal(err)
+	}
+	if consumers != 2*total || retried != 1 {
+		t.Fatalf("expected %d recorded handlers and only the failing message retried, got %d and %d", 2*total, consumers, retried)
 	}
 }
 

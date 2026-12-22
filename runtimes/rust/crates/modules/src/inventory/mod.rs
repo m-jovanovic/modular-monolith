@@ -15,7 +15,7 @@ use crate::orders::contracts::OrderPlacedIntegrationEvent;
 use crate::shipments::contracts::OrderCancellationAcceptedIntegrationEvent;
 use crate::shipments::contracts::ShipmentDispatchedIntegrationEvent;
 use database::SCHEMA;
-use database::{lock_order_and_track_cancellation, InventoryDb};
+use database::{lock_order, InventoryDb};
 use features::adjust_stock::adjust_stock;
 use features::adjust_stock::LowStockDetectedDomainEventHandler;
 use features::cancel_purchase_order::cancel_purchase_order;
@@ -174,13 +174,6 @@ impl InventoryModule {
             move |event: OrderPlacedIntegrationEvent| {
                 let m = Arc::clone(&m);
                 async move {
-                    // A cancellation that committed first wins over a late placement.
-                    if lock_order_and_track_cancellation(event.order_id, false)
-                        .await
-                        .map_err(lock_failed)?
-                    {
-                        return Ok(());
-                    }
                     OrderPlacedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
                 }
             },
@@ -193,7 +186,7 @@ impl InventoryModule {
             move |event: OrderCancellationAcceptedIntegrationEvent| {
                 let m = Arc::clone(&m);
                 async move {
-                    lock_order_and_track_cancellation(event.order_id, true)
+                    lock_order(event.order_id, true)
                         .await
                         .map_err(lock_failed)?;
                     OrderCancellationAcceptedIntegrationEventHandler::handle(&m.db, &m.clock, event)
@@ -211,7 +204,7 @@ impl InventoryModule {
                 async move {
                     // Same per-order lock as reserve and release, so a cancellation and a dispatch
                     // never interleave.
-                    lock_order_and_track_cancellation(event.order_id, false)
+                    lock_order(event.order_id, false)
                         .await
                         .map_err(lock_failed)?;
                     ShipmentDispatchedIntegrationEventHandler::handle(&m.db, &m.clock, event).await

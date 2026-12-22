@@ -30,15 +30,16 @@ internal sealed class CreateShipmentForOrderCommandHandler(
             async () =>
             {
                 await db.LockOrderAsync(command.OrderId, cancellationToken);
-                if (await db.WasOrderCancelledAsync(command.OrderId, cancellationToken))
+                (bool wasCancelled, Guid? existingShipmentId) =
+                    await db.GetOrderStateAsync(command.OrderId, cancellationToken);
+                if (wasCancelled)
                 {
                     return Result.Success(Guid.Empty);
                 }
 
-                Shipment? existing = await db.GetByOrderForUpdateAsync(command.OrderId, cancellationToken);
-                if (existing is not null)
+                if (existingShipmentId is Guid existingId)
                 {
-                    return Result.Success(existing.Id);
+                    return Result.Success(existingId);
                 }
 
                 Shipment shipment = Shipment.Create(

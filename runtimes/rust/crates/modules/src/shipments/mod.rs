@@ -8,8 +8,8 @@ pub mod features;
 
 use crate::inventory::contracts::OrderStockReservedIntegrationEvent;
 use crate::orders::contracts::OrderCancelledIntegrationEvent;
+use database::ShipmentsDb;
 use database::SCHEMA;
-use database::{lock_order_and_track_cancellation, ShipmentsDb};
 use domain::{
     OrderCancellationAcceptedDomainEvent, ShipmentDeliveredDomainEvent,
     ShipmentDispatchedDomainEvent, ShipmentFulfilmentStartedDomainEvent,
@@ -28,7 +28,6 @@ use features::start_shipment_picking::{
 };
 use modular_monolith_common::database::OutboxWakeupSignal;
 use modular_monolith_common::database::RegisteredModuleSchema;
-use modular_monolith_common::domain::AppError;
 use modular_monolith_common::event_bus::EventBus;
 use modular_monolith_common::inbox::Inbox;
 use modular_monolith_common::kernel::Clock;
@@ -49,10 +48,6 @@ pub struct ShipmentsModule {
     pub clock: Clock,
     pub event_bus: Arc<dyn EventBus>,
     outbox: OnceLock<Arc<OutboxProcessor>>,
-}
-
-fn lock_failed(error: String) -> AppError {
-    AppError::failure("Shipments.OrderLock", error)
 }
 
 impl ShipmentsModule {
@@ -146,13 +141,6 @@ impl ShipmentsModule {
             move |event: OrderStockReservedIntegrationEvent| {
                 let m = Arc::clone(&m);
                 async move {
-                    // A late reservation never creates a shipment for an order that was already cancelled.
-                    if lock_order_and_track_cancellation(event.order_id, false)
-                        .await
-                        .map_err(lock_failed)?
-                    {
-                        return Ok(());
-                    }
                     OrderStockReservedIntegrationEventHandler::handle(&m.db, &m.clock, event).await
                 }
             },
@@ -165,13 +153,6 @@ impl ShipmentsModule {
             move |event: OrderCancelledIntegrationEvent| {
                 let m = Arc::clone(&m);
                 async move {
-                    // Already decided: the acceptance was recorded with its tombstone.
-                    if lock_order_and_track_cancellation(event.order_id, false)
-                        .await
-                        .map_err(lock_failed)?
-                    {
-                        return Ok(());
-                    }
                     OrderCancelledIntegrationEventHandler::handle(&m.db, &m.clock, event).await
                 }
             },

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { pooledRandomBytes } from "../random.js";
 
 export interface IDomainEvent {
   readonly id: string;
@@ -11,7 +11,7 @@ export interface IDomainEvent {
  * end of their primary-key index instead of at random pages, which keeps inserts cheap.
  */
 export function newUuid(now: number = Date.now()): string {
-  const bytes = randomBytes(16);
+  const bytes = pooledRandomBytes(16);
   let ms = now;
   for (let i = 5; i >= 0; i--) {
     bytes[i] = ms % 256;

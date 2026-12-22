@@ -63,6 +63,8 @@ class ShipmentsDb(ModuleDatabase):
         WHERE id = %s
     """
 
+    # The status is compared through an expression so that only the primary key can find the row: a plan
+    # cached while the table is still small could otherwise read every shipment with that status instead.
     _SHIPMENT_UPDATE_HEAD_IF_STATUS = """
         UPDATE shipments.shipments
         SET status = %s,
@@ -71,7 +73,7 @@ class ShipmentsDb(ModuleDatabase):
             updated_at_utc = %s,
             dispatched_at_utc = %s,
             delivered_at_utc = %s
-        WHERE id = %s AND status = %s
+        WHERE id = %s AND (status || '') = %s
     """
 
     @staticmethod
@@ -97,9 +99,27 @@ class ShipmentsDb(ModuleDatabase):
             items=[],
         )
 
+    _LOCK_ORDER = "SELECT pg_advisory_xact_lock(hashtextextended(%s::uuid::text, 0))"
+
     async def lock_order(self, order_id: UUID) -> None:
         async with self.require_scope().conn.cursor() as cur:
-            await cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s::uuid::text, 0))", (order_id,))
+            await cur.execute(self._LOCK_ORDER, (order_id,))
+
+    async def lock_order_and_get_state(self, order_id: UUID) -> tuple[bool, UUID | None]:
+        """Takes the lock of `lock_order` and returns what Shipments already decided for the order: whether it was
+        cancelled, and the shipment it already has. Both statements travel in one round trip. They stay two
+        statements because a statement sees only what was committed when it started, which for the locking one
+        is before the lock was granted."""
+        conn = self.require_scope().conn
+        async with conn.pipeline():
+            await conn.execute(self._LOCK_ORDER, (order_id,))
+            cur = await conn.execute(
+                "SELECT EXISTS (SELECT 1 FROM shipments.cancelled_orders WHERE order_id = %s) AS cancelled, "
+                "(SELECT id FROM shipments.shipments WHERE order_id = %s) AS shipment_id",
+                (order_id, order_id),
+            )
+            state = await cur.fetchone()
+        return bool(state["cancelled"]), state["shipment_id"]
 
     async def is_order_cancelled(self, order_id: UUID) -> bool:
         async with self.require_scope().conn.cursor() as cur:
