@@ -41,7 +41,7 @@ func (h *CreateProductHandler) Handle(ctx context.Context, cmd CreateProductComm
 	v.MaxLength("Description", cmd.Description, 2000)
 	v.GreaterThanZeroMoney("UnitPrice", domain.RoundMoney(cmd.UnitPrice))
 	v.AtMostMaxMoney("UnitPrice", domain.RoundMoney(cmd.UnitPrice))
-	v.NotEmpty("Currency", cmd.Currency).Length("Currency", cmd.Currency, 3)
+	v.NotEmpty("Currency", cmd.Currency).Length("Currency", strings.TrimSpace(cmd.Currency), 3)
 	v.GreaterThan("WeightGrams", float64(cmd.WeightGrams), 0)
 	if verr, failed := v.Err(); failed {
 		return domain.Failure[uuid.UUID](verr), nil
@@ -105,12 +105,12 @@ type createProductRequest struct {
 	UnitPrice          domain.Money `json:"unitPrice"`
 	Currency           *string      `json:"currency"`
 	WeightGrams        int32        `json:"weightGrams"`
-	PublishImmediately *bool        `json:"publishImmediately"`
+	PublishImmediately bool         `json:"publishImmediately"`
 }
 
 func CreateProductEndpoint(h *CreateProductHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var req createProductRequest
+		req := createProductRequest{PublishImmediately: true}
 		if verr, ok := web.DecodeJSON(r, &req); !ok {
 			web.WriteProblem(w, verr)
 			return
@@ -124,10 +124,6 @@ func CreateProductEndpoint(h *CreateProductHandler) http.HandlerFunc {
 		if req.Currency != nil {
 			currency = *req.Currency
 		}
-		publishImmediately := true
-		if req.PublishImmediately != nil {
-			publishImmediately = *req.PublishImmediately
-		}
 
 		res, err := h.Handle(r.Context(), CreateProductCommand{
 			CategoryID:         req.CategoryID,
@@ -137,7 +133,7 @@ func CreateProductEndpoint(h *CreateProductHandler) http.HandlerFunc {
 			UnitPrice:          req.UnitPrice,
 			Currency:           currency,
 			WeightGrams:        int(req.WeightGrams),
-			PublishImmediately: publishImmediately,
+			PublishImmediately: req.PublishImmediately,
 		})
 		if err != nil {
 			web.WriteUnexpectedError(w, err)

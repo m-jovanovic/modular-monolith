@@ -249,6 +249,7 @@ func TestDecodeJSONRejectsNullForValueFieldsAndWrongTypes(t *testing.T) {
 		}
 	}
 	rejected := []string{
+		`null`,
 		`{"price":null}`,
 		`{"price":"ten"}`,
 		`{"name":5}`,

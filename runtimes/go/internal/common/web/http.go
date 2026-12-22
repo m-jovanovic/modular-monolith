@@ -155,7 +155,7 @@ func decode(r *http.Request, dst any, optional bool) (domain.Error, bool) {
 		return invalidJSON(), false
 	}
 	var raw any
-	if json.Unmarshal(body, &raw) != nil || json.Unmarshal(body, dst) != nil || hasDisallowedNull(raw, reflect.TypeOf(dst)) {
+	if json.Unmarshal(body, &raw) != nil || raw == nil || json.Unmarshal(body, dst) != nil || hasDisallowedNull(raw, reflect.TypeOf(dst)) {
 		return invalidJSON(), false
 	}
 	return domain.Error{}, true
