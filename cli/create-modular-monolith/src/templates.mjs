@@ -261,6 +261,9 @@ ${keycloakBlock}${rabbitMqBlock}
       ConnectionStrings__Database: "Host=postgres;Port=5432;Database=\${POSTGRES_DB:-modular_monolith};Username=\${POSTGRES_USER:-modular_monolith};Password=\${POSTGRES_PASSWORD:-modular_monolith_dev_password};Include Error Detail=true"
       Database__ApplyMigrationsOnStartup: \${DATABASE_APPLY_MIGRATIONS:-true}
       Database__SeedDemoData: \${DATABASE_SEED_DEMO_DATA:-false}
+      FirstAdmin__Email: \${FIRST_ADMIN_EMAIL:-}
+      FirstAdmin__Password: \${FIRST_ADMIN_PASSWORD:-}
+      FirstAdmin__OidcSubject: \${FIRST_ADMIN_OIDC_SUBJECT:-}
 ${authEnvBlock}
       Jwt__Issuer: \${JWT_ISSUER:-modular-monolith-api}
       Jwt__Audience: \${JWT_AUDIENCE:-modular-monolith-web}
@@ -381,6 +384,13 @@ ASPNETCORE_ENVIRONMENT=Development
 API_PORT=5000
 DATABASE_APPLY_MIGRATIONS=true
 DATABASE_SEED_DEMO_DATA=false
+
+# Your first administrator. Read at startup, and ignored once an active user has the Admin role.
+# LocalJwt: an email and a password of at least 8 characters. Put the password in single quotes if it has a $ or a #.
+FIRST_ADMIN_EMAIL=
+FIRST_ADMIN_PASSWORD=
+# Oidc: the administrator's "sub" claim at the identity provider.
+FIRST_ADMIN_OIDC_SUBJECT=
 
 # Per-module upstream targets behind Traefik v3 (override any hot module to extract it):
 ${upstreams}
@@ -706,7 +716,7 @@ export function buildProjectReadme({
     ? `
 ## Local OIDC Authentication (Keycloak)
 
-This local Compose profile imports the [development realm](./infra/keycloak/modular-monolith-realm.json) with four sample identities. Open the console and select **Sign In** to authenticate through Keycloak with authorization code and PKCE. Each newly provisioned account starts as a Customer. Use a verified administrator to grant staff roles.
+This local Compose profile imports the [development realm](./infra/keycloak/modular-monolith-realm.json) with four sample identities. Open the console and select **Sign In** to authenticate through Keycloak with authorization code and PKCE. Each newly provisioned account starts as a Customer. To make one the administrator, copy their ID from **Users** in the Keycloak admin console into \`FIRST_ADMIN_OIDC_SUBJECT\` in \`.env\`, run \`docker compose up -d\` and sign in as them. They can then give the others their roles.
 
 - \`admin@example.com\` / \`Demo!Admin123\`
 - \`catalog@example.com\` / \`Demo!Catalog123\`
@@ -717,9 +727,13 @@ This local Compose profile imports the [development realm](./infra/keycloak/modu
       ? `
 ## Manual OIDC Setup (${provider.shortLabel})
 
-Update \`AUTH_OIDC_AUTHORITY\` and \`AUTH_OIDC_AUDIENCE\` in \`.env\` with your **${provider.shortLabel}** tenant credentials before booting. See [\`.agents/skills/configure-auth-idp/SKILL.md\`](./.agents/skills/configure-auth-idp/SKILL.md) for provider recipes and claim mapping options.
+Update \`AUTH_OIDC_AUTHORITY\` and \`AUTH_OIDC_AUDIENCE\` in \`.env\` with your **${provider.shortLabel}** tenant credentials before booting. See [\`.agents/skills/configure-auth-idp/SKILL.md\`](./.agents/skills/configure-auth-idp/SKILL.md) for provider recipes and claim mapping options. Set \`FIRST_ADMIN_OIDC_SUBJECT\` to your own \`sub\` claim to become the administrator when you sign in; everyone else starts as a Customer.
 `
-      : "";
+      : `
+## Your First Administrator
+
+A new project has no users. Set \`FIRST_ADMIN_EMAIL\` and \`FIRST_ADMIN_PASSWORD\` in \`.env\` before you start it, and the API creates that administrator. Everyone who registers starts as a Customer, and the administrator gives them their roles. If the account is missing, look for "first administrator" in \`docker compose logs api\`.
+`;
 
   const receivingQuickstart = mode === "reference" && includeUi ? `
 ### Receive a supplier delivery
