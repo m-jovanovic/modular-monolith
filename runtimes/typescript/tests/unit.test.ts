@@ -1780,6 +1780,12 @@ describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
     );
     assert.equal(subscriptions.forTopic("alpha-topic").length, 3);
     assert.equal(subscriptions.forTopic("unknown-topic").length, 0);
+    const subscriber = subscriptions.forTopic("alpha-topic")[0]!;
+    const envelope = { id: newUuid(), eventTypeName: "AlphaTopicIntegrationEvent", occurredOnUtc: FIXED_NOW };
+    assert.deepEqual(subscriber.decode(JSON.stringify(envelope)), envelope);
+    for (const invalid of [null, {}, unsub, { ...envelope, id: "" }, { ...envelope, occurredOnUtc: "bad" }]) {
+      assert.throws(() => subscriber.decode(JSON.stringify(invalid)), /Invalid integration event envelope/);
+    }
 
     try {
       await bus.publish(unsub);
