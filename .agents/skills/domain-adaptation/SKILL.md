@@ -1,54 +1,29 @@
 ---
 name: domain-adaptation
-description: >-
-  Adapts or re-targets the Modular Monolith baseline to a brand-new business domain
-  (greenfield) or guides modularizing an existing codebase (brownfield) using Bounded Contexts,
-  PostgreSQL schema-per-module isolation, and Channels topic pub/sub messaging. Use this skill
-  when asked to turn this repository into another product, replace the sample commerce modules,
-  or apply this architecture to an external codebase.
+description: Turn this template into another product by replacing the sample commerce modules with your own domain, or bring its module boundaries to an existing codebase.
 ---
 
-# Domain Adaptation & Software Factory Bootstrap
+# Adapt the template to another domain
 
-Use this runbook to transform this repository into a production modular monolith for any target business domain—in `.NET 11` (`runtimes/dotnet/`) or any of the 5 drop-in runtimes (`runtimes/{rust,go,typescript,python,java}/`; see [polyglot-adapters.md](../polyglot-adapters.md))—or to transplant its building blocks into an existing codebase.
+## Agree on the modules first
 
-## Workflow A: Re-Targeting This Baseline to a New Greenfield Domain
+Write down each module's name, schema, aggregates, the rule that needs a lock, the events it publishes and the events it listens to. Use `DOMAIN_BRIEF.md` if the repository has one. Show this to the user before you delete or build anything: module boundaries are the expensive thing to change later.
 
-1. **Map Bounded Contexts & Schemas**:
-   - Complete the domain decomposition matrix in [bounded-context-blueprint.md](./references/bounded-context-blueprint.md) before writing code.
-   - Identify **3 to 7 cohesive modules**, each owning a distinct PostgreSQL schema, aggregate roots, and business decisions.
-   - Decide whether to retain the built-in `Users` module (`users` schema: Argon2id passwords, JWT, Roles, `IPermissionService`)—most SaaS/enterprise apps keep `Users` and only adjust `Role` and `Permission` constants.
+- Split by business decision, not by table. Three to seven modules is typical.
+- If two modules must change in one transaction, they are probably one module.
+- When a module can refuse something another module already accepted, it needs an event that says so, and the first module needs a state to go back to.
 
-2. **Preserve Core Infrastructure (Do Not Rewrite)**:
-   - Keep `runtimes/dotnet/src/Common/ModularMonolith.Common` (`Domain`, `EventBus`, `Outbox`, `Inbox`, `Auth`, `Web`), `docker-compose.yml`, `.env.example`, `runtimes/dotnet/Directory.Build.props`, `runtimes/dotnet/Directory.Packages.props`, and `runtimes/dotnet/tests/ModularMonolith.ArchitectureTests` intact.
-   - If renaming the root namespace prefix from `ModularMonolith` to `<Product>`:
-     1. Rename project folders, `.csproj` files, and `runtimes/dotnet/ModularMonolith.slnx` -> `<Product>.slnx`.
-     2. Replace `ModularMonolith.` namespace declarations across `runtimes/dotnet/`, `tests/`, `scripts/`, and `runtimes/dotnet/Dockerfile`.
-     3. Update the `.slnx` filename lookup in `ModuleDescriptorCatalog.FindRepositoryRoot()` inside `runtimes/dotnet/tests/ModularMonolith.ArchitectureTests`, and the `runtimes/dotnet/ModularMonolith.slnx` repository-root lookups in `tests/ModularMonolith.ConformanceTests`, `scripts/SyncRuntimeSchemas.cs` and `scripts/PolyglotCli.cs`.
+## Replace the sample modules
 
-3. **Remove Sample Commerce Modules**:
-   - Delete `runtimes/dotnet/src/Api/Modules/Catalog`, `runtimes/dotnet/src/Api/Modules/Inventory`, `runtimes/dotnet/src/Api/Modules/Orders`, and `runtimes/dotnet/src/Api/Modules/Shipments` (keep `runtimes/dotnet/src/Api/Modules/Users` if using built-in auth/RBAC).
-   - Remove their `Add*Module` / `Map*Endpoints` calls from `runtimes/dotnet/src/Api/Program.cs`, their `MigrateContextAsync` calls and demo seeding from `SystemAndMigrationExtensions.cs`, and their entries in `ModuleDescriptorCatalog.All` and `SchemaPerModuleTests`.
+1. Keep the common code, the gateway, the test projects and the `users` module (accounts, roles, permissions). Change only its roles and permission codes.
+2. Build the first new module with the `scaffold-module` skill while the samples are still there to copy from. Get it through the verify script.
+3. Delete `catalog`, `inventory`, `orders` and `shipments`: their folders, everything that searching for their names finds (host wiring, demo seed, tests), and their screens and API calls in `web/`.
+4. Add the remaining modules one at a time, with the verify script passing after each.
 
-4. **Scaffold & Implement Target Modules**:
-   - For each new Bounded Context, follow `../scaffold-module/SKILL.md` (`./scripts/new-module.ps1` or `./scripts/new-module.sh`).
-   - Implement aggregates, commands, queries, and endpoints per `../add-vertical-slice/SKILL.md`.
-   - Connect cross-module workflows asynchronously over `IEventBus` per `../cross-module-messaging/SKILL.md`.
+The conformance suite tests the sample shop. Rewrite it for the new domain or remove it, and tell the user which you did.
 
-5. **Adapt Frontend & Documentation**:
-   - Update `web/src/api.ts` and `web/src/App.tsx` per `../frontend-feature/SKILL.md`.
-   - Update the Module Ownership table in root `AGENTS.md` and `README.md`.
+## Bring the boundaries to an existing codebase
 
-6. **Validate**:
-   - Execute `./scripts/verify.ps1` (or `./scripts/verify.sh`) and confirm **0 warnings**, **100% ArchitectureTests green**, and **PostgreSQL IntegrationTests green**.
-
----
-
-## Workflow B: Applying to an Existing (Brownfield) Codebase
-
-1. **Transplant `Common` Building Blocks**:
-   - Copy `runtimes/dotnet/src/Common/ModularMonolith.Common` into `runtimes/dotnet/src/Common/` and create the host project `runtimes/dotnet/src/Api/` with an empty `runtimes/dotnet/src/Api/Modules/` folder (modules are folders in the Api project, not separate projects).
-2. **Introduce `ArchitectureTests` First**:
-   - Add `ArchitectureTests` with `SchemaPerModuleTests` and `ModuleIsolationTests` covering newly extracted modules from day one so legacy coupling cannot creep in.
-3. **Strangle One Bounded Context at a Time**:
-   - Carve out one cohesive module with its own `DbContext` (`modelBuilder.HasDefaultSchema("<module_schema>")`), migrate its tables out of `public` into `<module_schema>`, replace cross-table SQL joins with `IntegrationEvent` projections or narrow `Contracts` public API lookups, and lock the boundary in `ArchitectureTests`.
+1. Add the architecture and SQL tests first, with today's violations listed as known exceptions. New code can't add more, and the list shows what is left.
+2. Move one module at a time, starting with the one that has the fewest incoming references: give it its own schema, replace joins into its tables with a local copy fed by events or a read-only call through its contracts, then remove its exceptions.
+3. Take the outbox, inbox and event bus from this template's common code when the first event crosses a boundary, not before.
