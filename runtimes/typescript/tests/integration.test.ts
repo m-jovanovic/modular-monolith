@@ -534,11 +534,12 @@ describe(
           }]]),
         },
       });
-      const result = await handler.handle({
+      const place = (customerId: string) => handler.handle({
         customerId, fallbackEmail: "fallback@example.com", fallbackCustomerName: recipient,
         shippingStreet: "1 Main", shippingCity: "Austin", shippingCountry: "USA", shippingPostalCode: "78701",
         items: [{ productId, quantity: 1 }],
       });
+      const result = await place(customerId);
       assert.ok(result.isSuccess);
       const customer = await db.runInTransaction((tx) => tx.getCustomer(customerId));
       assert.equal(customer?.firstName, prefix);
@@ -547,6 +548,31 @@ describe(
         [result.value],
       );
       assert.equal(events.rows[0]?.recipient, recipient);
+
+      // A registration in progress is invisible to the initial read but wins the conflicting insert.
+      const registeredId = newUuid();
+      const holder = await runtime.pool.connect();
+      let pending: ReturnType<typeof place> | undefined;
+      try {
+        await holder.query("BEGIN");
+        await holder.query(
+          `INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
+           VALUES ($1, 'real@example.com', 'Real', 'Buyer', now())`, [registeredId],
+        );
+        pending = place(registeredId);
+        await waitForLockWait(runtime.pool, "orders.customers");
+        await holder.query("COMMIT");
+        const raced = await pending;
+        assert.ok(raced.isSuccess);
+        const stored = await runtime.pool.query(
+          "SELECT customer_name, customer_email FROM orders.orders WHERE id = $1", [raced.value],
+        );
+        assert.deepEqual(stored.rows, [{ customer_name: "Real Buyer", customer_email: "real@example.com" }]);
+      } finally {
+        await holder.query("ROLLBACK");
+        holder.release();
+        await pending?.catch(() => undefined);
+      }
     });
 
     it("the customer projection keeps the newest profile whichever Users event is handled first", async () => {
