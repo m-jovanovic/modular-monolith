@@ -1102,7 +1102,7 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
         cache = InMemoryCacheService()
         user_id = uuid4()
         query = AsyncMock()
-        service = UsersPermissionService(query, AsyncMock(), cache)
+        service = UsersPermissionService(query, AsyncMock(), cache, AsyncMock(return_value=True))
 
         async def read_before_commit(identity: str) -> Result[PermissionsResponse]:
             await cache.remove(f"auth:permissions:{identity}")
