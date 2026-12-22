@@ -47,23 +47,31 @@ impl Inbox {
     }
 
     /// Subscribes `handler` under `name`; the subscription name doubles as the consumer receipt.
-    pub fn subscribe<E, F, Fut>(
+    pub fn subscribe<M, E, F, Fut>(
         &self,
         subscriptions: &Subscriptions,
+        module: &Arc<M>,
         name: &'static str,
         handler_type_name: &str,
         handler: F,
     ) where
         E: IntegrationEvent,
-        F: Fn(E) -> Fut + Send + Sync + 'static,
+        M: Send + Sync + 'static,
+        F: Fn(Arc<M>, E) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = AppResult<()>> + Send + 'static,
     {
         let inbox = self.clone();
+        // The module owns the bus. Only active deliveries should keep the module alive.
+        let module = Arc::downgrade(module);
         let handler = Arc::new(handler);
         subscriptions.subscribe::<E, _, _>(name, handler_type_name, move |event: E| {
             let inbox = inbox.clone();
+            let module = module.upgrade();
             let handler = Arc::clone(&handler);
-            async move { inbox.consume(name, event, |e| handler(e)).await }
+            async move {
+                let module = module.ok_or_else(|| format!("Module for {name} has stopped"))?;
+                inbox.consume(name, event, |e| handler(module, e)).await
+            }
         });
     }
 

@@ -15,7 +15,7 @@ impl MarkOrderShippedHandler {
         tracking_code: &str,
     ) -> AppResult<()> {
         db.apply_saga_change(order_id, |order| {
-            order.mark_shipped(carrier, tracking_code, clock.utc_now());
+            order.mark_shipped(carrier, tracking_code, clock.utc_now())
         })
         .await
     }
