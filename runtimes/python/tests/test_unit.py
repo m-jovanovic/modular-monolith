@@ -2246,7 +2246,11 @@ class DeadLetterEndpointTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_redrive_is_service_unavailable_while_the_broker_is_unreachable(self) -> None:
         runtime, client = self._client("RabbitMq")
-        name = runtime.subscriptions.all()[0].name
+        name = "test.offline"
+
+        async def _handler(_ev: SampleOrderPlacedIntegrationEvent) -> None: ...
+
+        runtime.subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, name, "Handler", _handler)
         async with client:
             with self.assertLogs("modular_monolith.event_bus.rabbitmq", level="ERROR"):
                 offline = await client.post(f"/api/system/event-bus/subscriptions/{name}/redrive")
