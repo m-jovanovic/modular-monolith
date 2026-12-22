@@ -36,12 +36,12 @@ pub struct OrderItemResponse {
     pub quantity: i32,
     #[serde(
         serialize_with = "modular_monolith_common::web::json_decimal::serialize",
-        deserialize_with = "rust_decimal::serde::float::deserialize"
+        deserialize_with = "rust_decimal::serde::arbitrary_precision::deserialize"
     )]
     pub unit_price: Decimal,
     #[serde(
         serialize_with = "modular_monolith_common::web::json_decimal::serialize",
-        deserialize_with = "rust_decimal::serde::float::deserialize"
+        deserialize_with = "rust_decimal::serde::arbitrary_precision::deserialize"
     )]
     pub line_total: Decimal,
 }
@@ -61,7 +61,7 @@ pub struct OrderResponse {
     pub currency: String,
     #[serde(
         serialize_with = "modular_monolith_common::web::json_decimal::serialize",
-        deserialize_with = "rust_decimal::serde::float::deserialize"
+        deserialize_with = "rust_decimal::serde::arbitrary_precision::deserialize"
     )]
     pub total_amount: Decimal,
     pub status: String,
