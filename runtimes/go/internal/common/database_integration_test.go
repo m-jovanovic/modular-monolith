@@ -206,6 +206,39 @@ func TestDatabaseHelpersOutboxAndInboxIntegration(t *testing.T) {
 		t.Fatalf("expected exactly MaxAttempts=3 calls, got %d", poisonCalls)
 	}
 
+	// The parked message is listed, and a retry runs it again until it is parked once more.
+	processors := []*outbox.Processor{poison}
+	failed, err := outbox.ListFailed(ctx, processors)
+	if err != nil || len(failed) != 1 {
+		t.Fatalf("expected one failed message, got %+v (%v)", failed, err)
+	}
+	parked := failed[0]
+	if parked.Module != "InfraTest" || parked.Type != "TestEvt.v1" || parked.Attempts != 3 || !parked.IsParked ||
+		parked.NextAttemptOnUTC != nil || parked.Error != "always fails" {
+		t.Fatalf("unexpected parked message: %+v", parked)
+	}
+	if ok, err := outbox.Retry(ctx, processors, "infratest", parked.ID); !ok || err != nil {
+		t.Fatalf("expected the retry to be accepted, got %v (%v)", ok, err)
+	}
+	if err := poison.ProcessPending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if poisonCalls != 5 {
+		t.Fatalf("a retried message gets MaxAttempts-1 more attempts, got %d calls in total", poisonCalls)
+	}
+	var processedID uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT id FROM modular_monolith_infra_test.outbox_messages WHERE processed_on_utc IS NOT NULL`).Scan(&processedID); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		module string
+		id     uuid.UUID
+	}{{"InfraTest", processedID}, {"InfraTest", uuid.New()}, {"Unknown", parked.ID}} {
+		if ok, err := outbox.Retry(ctx, processors, c.module, c.id); ok || err != nil {
+			t.Fatalf("%s/%s must not be retried, got %v (%v)", c.module, c.id, ok, err)
+		}
+	}
+
 	// Inbox: a failing first delivery rolls back its claim, so the retry runs; duplicates are skipped.
 	ie := testIntegrationEvt{ID: uuid.New(), Occurred: time.Now().UTC(), EventType: "SampleIntegrationEvent"}
 	if err := inbox.Handle(ctx, pool, schema, "consumer.one", ie, func(_ context.Context, _ pgx.Tx) error {
