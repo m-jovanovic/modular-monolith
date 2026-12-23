@@ -387,6 +387,9 @@ export function looksLikeSql(value) {
 // Keep newlines so a multi-statement SQL file points to the offending relation.
 function cleanSql(value) {
   return value.replace(/\\"/g, '"')
+    // An escaped line break ends a comment and separates words, like a real one.
+    .replace(/--(?:(?!\\n)[^\n])*/g, (m) => " ".repeat(m.length))
+    .replace(/\\[nrt]/g, "  ")
     .replace(/'(?:''|[^'])*'|--[^\n]*|\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
     .replace(/\b(?:for\s+(?:no\s+key\s+)?(?:update|share)|do\s+update|is\s+(?:not\s+)?distinct\s+from)\b/gi,
       (m) => m.replace(/[^\n]/g, " "))
@@ -397,14 +400,18 @@ const IDENTIFIER = /[A-Za-z_]\w*|"(?:""|[^"\n])+"/;
 const RELATION = new RegExp(
   String.raw`\b(from|join|into|update|references|table|truncate(?!\s+table\b)|merge\s+into|create\s+schema|(?:create|alter|drop)\s+view|create\s+(?:unique\s+)?index\s+(?:if\s+not\s+exists\s+)?[\w."]+\s+on)` +
     String.raw`\s+(?:if\s+(?:not\s+)?exists\s+)?(?:only\s+)?(` + IDENTIFIER.source +
-    String.raw`)(?:\s*\.\s*(` + IDENTIFIER.source + String.raw`))?(?=(\s*\()?)`,
+    String.raw`)(?:\s*\.\s*(` + IDENTIFIER.source + String.raw`|\?))?(?=(\s*\()?)`,
   "gi",
 );
+// Part of a query, such as `", i.* FROM orders.orders o"`. Only a name in a declared schema counts here:
+// anything else could be ordinary text.
+const FRAGMENT_RE = /\b(?:FROM|JOIN|INTO|UPDATE)\s+(?:ONLY\s+)?"?([A-Za-z_]\w*)"?\s*\.\s*["\w?]/g;
 const unquote = (id) => id.replace(/"/g, "").toLowerCase();
 
 export function sqlProblems(value, owner, schemas, manifest) {
   const cleaned = cleanSql(value);
-  if (!looksLikeSql(cleaned) && !/^\s*(?:from|join)\s+[\w"]+\s*\.\s*[\w"]+(?=\s|$|;)(?!\s+import\b)/i.test(cleaned)) return [];
+  if (!looksLikeSql(cleaned) && !/^\s*(?:from|join)\s+[\w"]+\s*\.\s*[\w"]+(?=\s|$|;)(?!\s+import\b)/i.test(cleaned) &&
+      ![...cleaned.matchAll(FRAGMENT_RE)].some((m) => schemas.has(m[1].toLowerCase()))) return [];
   // Commas in a FROM list introduce another relation. Commas inside functions,
   // SELECT lists and nested expressions do not.
   const sources = [false];

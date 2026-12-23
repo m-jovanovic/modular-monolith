@@ -105,7 +105,7 @@ The SQL rules cover source literals and standalone SQL files under a module. To 
 }
 ~~~
 
-The checker reads imports, `using` directives, qualified names and string literals with a small lexer per language. It does not resolve types, so it cannot see a dependency that only arrives through reflection, dependency injection or a generated file. Keep each runtime's native architecture tests for the deeper rules (layer purity, lock order and so on).
+The checker reads imports, `using` directives, qualified names and string literals with a small lexer per language. It does not resolve types, so it cannot see a dependency that only arrives through reflection, dependency injection or a generated file. It reads a query that is concatenated from several strings as one, but it can't follow a table name that is held in a variable. Keep each runtime's native architecture tests for the deeper rules (layer purity, lock order and so on).
 
 ## Field Guide & Architecture Docs
 

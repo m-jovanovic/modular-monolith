@@ -274,6 +274,81 @@ describe("check: schema-per-module SQL", () => {
   });
 });
 
+describe("check: SQL split over several strings", () => {
+  const cases = {
+    java: ["orders/database/Reads.java", [
+      "class Reads {",
+      "  String one = \"SELECT \" + HEAD + \", i.* FROM orders.orders o LEFT JOIN catalog.products p ON true\" + ITEMS + filters.where();",
+      "  String two = \"SELECT o.id FROM orders.orders o \"",
+      "      + where(a, b[0])",
+      "      + \" JOIN \"",
+      "      + \"billing.invoices i ON true\";",
+      "  String fine = \"SELECT \" + HEAD + \" FROM orders.\" + table + \" WHERE \" + \"id = ?\";",
+      "  String dynamic = \"SELECT 1 FROM \" + table + \" WHERE id = 1\";",
+      "  String log = \"Read \" + n + \" rows from catalog.csv\";",
+      "}",
+    ], ["MM010:2", "MM010:5"]],
+    csharp: ["orders/database/Reads.cs", [
+      "var a = \"SELECT o.id \" +",
+      "    $\"FROM orders.orders o \" +",
+      "    \"JOIN order_items i ON true\";",
+    ], ["MM012:3"]],
+    go: ["orders/database/reads.go", [
+      "package database",
+      "var a = `SELECT o.id",
+      "  FROM orders.orders o ` + columns + ` JOIN",
+      "  catalog.products p ON true`",
+    ], ["MM010:3"]],
+    typescript: ["orders/database/reads.ts", [
+      "const a = 'SELECT o.id ' + `FROM orders.orders o ` + \"JOIN public.audit a ON true\";",
+      "const b = ['SELECT 1', 'FROM somewhere'];",
+    ], ["MM011:1"]],
+    python: ["orders/database/reads.py", [
+      "a = (",
+      "    'SELECT o.id '",
+      "    f'FROM orders.orders o '",
+      "    'JOIN catalog.products p ON true'",
+      ")",
+      "b = 'SELECT 1 ' 'FROM audit'",
+      "'SELECT 1'",
+      "'FROM elsewhere'",
+    ], ["MM010:4", "MM012:6"]],
+    rust: ["orders/database/reads.rs", [
+      "const A: &str = concat!(",
+      "    \"SELECT o.id FROM orders.orders o \",",
+      "    items!(\"o.id\"),",
+      "    \" JOIN \", \"catalog.products p ON true\"",
+      ");",
+      "fn f() { g(\"SELECT 1\", \"FROM nowhere\"); }",
+    ], ["MM010:4"]],
+  };
+  for (const [language, [file, lines, expected]] of Object.entries(cases)) {
+    it(`reads a joined query whole in ${language}`, () => {
+      const root = writeTree({
+        "modular-monolith.json": manifest(["modules"]),
+        ...moduleSkeleton("modules", ["orders", "catalog", "billing"], path.extname(file)),
+        [`modules/${file}`]: lines.join("\n"),
+      });
+      const result = runCheck({ manifestPath: path.join(root, "modular-monolith.json") });
+      assert.deepEqual(result.violations.map((v) => `${v.rule}:${v.line}`), expected);
+    });
+  }
+
+  it("reads parts of a query that it can't join, and escaped line breaks", () => {
+    const root = writeTree({
+      "modular-monolith.json": manifest(["modules"]),
+      ...moduleSkeleton("modules", ["orders", "catalog", "billing"], ".java"),
+      "modules/orders/database/Reads.java": [
+        "sql.append(\", i.* FROM catalog.products i\");",
+        "sql.append(\"SELECT 1 -- note\\nFROM billing.invoices\");",
+        "log.info(\"Copied FROM somewhere.else\");",
+      ].join("\n"),
+    });
+    const result = runCheck({ manifestPath: path.join(root, "modular-monolith.json") });
+    assert.deepEqual(result.violations.map((v) => `${v.rule}:${v.line}`), ["MM010:1", "MM010:2"]);
+  });
+});
+
 describe("check: source scanning", () => {
   it("expands Rust use trees", () => {
     assert.deepEqual(expandRustUseTree("crate::{a::b, c::{self, d as e}}"), [
