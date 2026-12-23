@@ -12,10 +12,16 @@ for arg in "$@"; do
     esac
 done
 
+# Git Bash on Windows rewrites arguments like /workspace into Windows paths. Turn that off and hand Docker
+# the host paths in their Windows form. Elsewhere `pwd -W` does not exist.
+export MSYS_NO_PATHCONV=1
+host_path() { (cd "$1" && { pwd -W 2>/dev/null || pwd; }); }
+HOST_DIR="$(host_path "$SCRIPT_DIR")"
+
 # The architecture tests compare the modules with the manifest at the repository root, above the mounted runtime.
 MANIFEST_MOUNT=()
 if [ -f "$SCRIPT_DIR/../../modular-monolith.json" ]; then
-    MANIFEST_MOUNT=(-v "$(cd "$SCRIPT_DIR/../.." && pwd)/modular-monolith.json:/modular-monolith.json:ro")
+    MANIFEST_MOUNT=(-v "$(host_path "$SCRIPT_DIR/../..")/modular-monolith.json:/modular-monolith.json:ro")
 fi
 
 HAS_LOCAL_GRADLE=false
@@ -31,7 +37,7 @@ if [ "$FAST" = true ]; then
         echo "Local 'gradle' not found; executing inside Docker (gradle:9.8.1-jdk27) with modular-monolith-gradle-cache..."
         docker run --rm \
             ${MANIFEST_MOUNT[@]+"${MANIFEST_MOUNT[@]}"} \
-            -v "${SCRIPT_DIR}:/workspace" \
+            -v "${HOST_DIR}:/workspace" \
             -v "modular-monolith-gradle-cache:/home/gradle/.gradle" \
             -w /workspace \
             gradle:9.8.1-jdk27 \
@@ -169,7 +175,7 @@ else
         docker run --rm \
             --network "$NET_NAME" \
             ${MANIFEST_MOUNT[@]+"${MANIFEST_MOUNT[@]}"} \
-            -v "${SCRIPT_DIR}:/workspace" \
+            -v "${HOST_DIR}:/workspace" \
             -v "modular-monolith-gradle-cache:/home/gradle/.gradle" \
             -w /workspace \
             -e "APP_TEST_DATABASE_URL=postgres://modular_monolith:modular_monolith_dev_password@postgres:5432/modular_monolith" \
@@ -188,7 +194,7 @@ else
             --add-host=host.docker.internal:host-gateway \
             "${ENV_ARGS[@]}" \
             ${MANIFEST_MOUNT[@]+"${MANIFEST_MOUNT[@]}"} \
-            -v "${SCRIPT_DIR}:/workspace" \
+            -v "${HOST_DIR}:/workspace" \
             -v "modular-monolith-gradle-cache:/home/gradle/.gradle" \
             -w /workspace \
             gradle:9.8.1-jdk27 \
