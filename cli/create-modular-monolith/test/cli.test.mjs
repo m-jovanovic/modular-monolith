@@ -224,8 +224,8 @@ describe("create-modular-monolith CLI", () => {
 
       // OpenAPI is generated from the registered routes, so check the route table itself:
       // the Users endpoints stay and no commerce endpoint survives in production code.
-      const sourceRoots = { dotnet: "src", rust: "crates", go: "internal", typescript: "src", python: "modular_monolith", java: "src/main" };
-      const routes = collectText(path.join(targetDir, sourceRoots[runtime]), /\.(cs|rs|go|ts|py|java)$/);
+      const sourceRoots = { dotnet: "src", rust: "crates", go: "internal", typescript: "src", python: "modular_monolith", java: "src/main", kotlin: "src/main" };
+      const routes = collectText(path.join(targetDir, sourceRoots[runtime]), /\.(cs|rs|go|ts|py|java|kt)$/);
       assert.ok(routes.includes("api/users/login"), `${runtime} lost the login route`);
       for (const commerceRoute of ["/api/inventory", "/api/orders", "/api/catalog", "/api/shipments"]) {
         assert.equal(routes.includes(commerceRoute), false, `${runtime} skeleton still routes ${commerceRoute}`);

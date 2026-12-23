@@ -82,7 +82,7 @@ async function runCommand(argv, cwd) {
 }
 
 describe("check: the template repository", () => {
-  it("has a manifest and no violations in any of the six runtimes", () => {
+  it("has a manifest and no violations in any of the seven runtimes", () => {
     const result = runCheck({ manifestPath: path.join(REPO_ROOT, "modular-monolith.json") });
     assert.deepEqual(rulesOf(result), []);
     const config = loadManifest(path.join(REPO_ROOT, "modular-monolith.json"));

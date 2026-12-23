@@ -225,6 +225,9 @@ function applyProjectIdentity(root, runtime, projectName) {
       replaceInFile(path.join(root, "pom.xml"), "<artifactId>modular-monolith</artifactId>", `<artifactId>${slug}</artifactId>`);
       replaceInFile(path.join(root, "pom.xml"), "<name>Modular Monolith (Java 27)</name>", `<name>${projectName}</name>`);
       break;
+    case "kotlin":
+      replaceInFile(path.join(root, "settings.gradle.kts"), 'rootProject.name = "modular-monolith-api-kotlin"', `rootProject.name = "${slug}"`);
+      break;
     default:
       // .NET and Rust keep their solution/crate names; the project name appears in compose, docs and telemetry.
       break;
