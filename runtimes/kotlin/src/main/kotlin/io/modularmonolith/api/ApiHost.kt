@@ -86,6 +86,8 @@ class ApiHost(private val config: AppConfig) {
     )
     private var server: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>? = null
 
+    private val requests = RequestDrain()
+
     /** Requests are accepted only after everything else has started, so the first one finds a complete application. */
     suspend fun start() {
         exporter?.start(scope)
@@ -119,6 +121,7 @@ class ApiHost(private val config: AppConfig) {
             }
         },
     ) {
+        requests.install(this)
         traceRequests()
         allowOrigins(config.corsOrigins)
         routing {
@@ -156,7 +159,10 @@ class ApiHost(private val config: AppConfig) {
 
     /** Stops in the reverse order: requests first, the connection pool last. */
     suspend fun stop() {
-        server?.stop(gracePeriodMillis = 500, timeoutMillis = 5_000)
+        server?.let {
+            requests.drain(REQUEST_DRAIN)
+            it.stop(gracePeriodMillis = 100, timeoutMillis = 2_000)
+        }
         outboxes.forEach { it.stop() }
         eventBus.stop()
         exporter?.stop()
@@ -167,6 +173,7 @@ class ApiHost(private val config: AppConfig) {
 
     private companion object {
         val SEED_DRAIN = 5.seconds
+        val REQUEST_DRAIN = 10.seconds
         val log = LoggerFactory.getLogger(ApiHost::class.java)
     }
 }

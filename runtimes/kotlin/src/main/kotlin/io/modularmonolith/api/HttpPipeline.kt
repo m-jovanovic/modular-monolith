@@ -12,6 +12,13 @@ import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
 import io.ktor.server.response.header
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import io.ktor.util.pipeline.PipelinePhase
 import io.modularmonolith.common.rethrowIfCancelled
 import io.modularmonolith.common.telemetry.Metrics
@@ -25,6 +32,45 @@ import kotlin.time.DurationUnit
 import kotlin.time.TimeSource
 
 private val log = LoggerFactory.getLogger("io.modularmonolith.api.HttpPipeline")
+
+/**
+ * Lets the requests in progress finish at shutdown. Netty closes every connection as soon as its shutdown starts, so
+ * the host has to wait for them before that. A request that arrives meanwhile is told to go elsewhere.
+ */
+class RequestDrain {
+    private val active = MutableStateFlow(0)
+
+    @Volatile
+    private var isDraining = false
+
+    /** Install first, so that it covers everything a request does. */
+    fun install(application: Application) = application.intercept(ApplicationCallPipeline.Monitoring) {
+        if (isDraining) {
+            call.response.header(HttpHeaders.Connection, "close")
+            call.send(HttpProblems.serviceUnavailable("The server is shutting down."))
+            finish()
+            return@intercept
+        }
+        active.update { it + 1 }
+        try {
+            proceed()
+        } finally {
+            active.update { it - 1 }
+        }
+    }
+
+    /** Returns when no request is in progress, or after [limit]. */
+    suspend fun drain(limit: Duration) {
+        isDraining = true
+        withTimeoutOrNull(limit) { active.first { it == 0 } }
+        // The last response may still be on its way to the socket.
+        delay(FLUSH_TIME)
+    }
+
+    private companion object {
+        val FLUSH_TIME = 50.milliseconds
+    }
+}
 
 /** Gives every request a span and a duration metric, and answers an unexpected exception with `500`. */
 fun Application.traceRequests() = intercept(ApplicationCallPipeline.Monitoring) {
