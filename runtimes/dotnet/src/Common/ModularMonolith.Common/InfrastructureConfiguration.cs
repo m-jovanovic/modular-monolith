@@ -316,6 +316,9 @@ public static class InfrastructureConfiguration
         string? otlpEndpoint = configuration["OTEL_EXPORTER_OTLP_ENDPOINT"];
         if (string.IsNullOrWhiteSpace(otlpEndpoint))
         {
+            // ASP.NET Core still starts an activity per request, because outbox messages store its trace ID. The
+            // OpenTelemetry attributes it would put on that activity are never read, so it does not collect them.
+            AppContext.SetSwitch("Microsoft.AspNetCore.Hosting.SuppressActivityOpenTelemetryData", true);
             return;
         }
 
