@@ -393,7 +393,10 @@ public static class InfrastructureConfiguration
             subscriptionName));
         services.AddSingleton(EventBusSubscription.Create<
             TIntegrationEvent,
-            IdempotentIntegrationEventHandler<TIntegrationEvent, THandler, TDbContext>>(subscriptionName));
+            IdempotentIntegrationEventHandler<TIntegrationEvent, THandler, TDbContext>>(subscriptionName) with
+        {
+            HandlesGroups = typeof(IGroupedIntegrationEventHandler<TIntegrationEvent>).IsAssignableFrom(typeof(THandler))
+        });
 
         return services;
     }

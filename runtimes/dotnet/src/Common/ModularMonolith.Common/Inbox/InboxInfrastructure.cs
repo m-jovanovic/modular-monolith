@@ -71,12 +71,13 @@ internal sealed class IdempotentIntegrationEventHandler<TIntegrationEvent, TInne
     TInnerHandler innerHandler,
     DbSession session,
     string schema,
-    string subscriptionName) : IntegrationEventHandler<TIntegrationEvent>
+    string subscriptionName) : IntegrationEventHandler<TIntegrationEvent>, IIntegrationEventGroupHandler
     where TIntegrationEvent : class, IIntegrationEvent
     where TInnerHandler : class, IIntegrationEventHandler<TIntegrationEvent>
     where TDbContext : DbContext
 {
     private readonly string _claimSql = ModuleSql.ClaimInboxMessage(schema);
+    private readonly string _claimGroupSql = ModuleSql.ClaimInboxMessages(schema);
 
     public override async Task Handle(TIntegrationEvent integrationEvent, CancellationToken cancellationToken = default)
     {
@@ -108,6 +109,59 @@ internal sealed class IdempotentIntegrationEventHandler<TIntegrationEvent, TInne
                 }
 
                 await innerHandler.Handle(integrationEvent, cancellationToken);
+            },
+            cancellationToken);
+    }
+
+    public async Task HandleGroupAsync(
+        IReadOnlyList<IIntegrationEvent> integrationEvents,
+        Func<int, Activity?> startActivity,
+        CancellationToken cancellationToken)
+    {
+        IGroupedIntegrationEventHandler<TIntegrationEvent> groupedHandler =
+            (IGroupedIntegrationEventHandler<TIntegrationEvent>)(object)innerHandler;
+
+        // All or nothing: one transaction holds every claim and everything the inner handler writes for them.
+        await session.InTransactionAsync(
+            async () =>
+            {
+                HashSet<Guid> claimed = [.. await session.QueryAsync<Guid>(
+                    _claimGroupSql,
+                    new
+                    {
+                        Ids = integrationEvents.Select(e => e.Id).ToArray(),
+                        Contents = integrationEvents
+                            .Select(e => JsonSerializer.Serialize(e, e.GetType(), OutboxSerializerRegistry.JsonOptions))
+                            .ToArray(),
+                        OccurredOnUtc = integrationEvents.Select(e => e.OccurredOnUtc).ToArray(),
+                        Name = subscriptionName,
+                        Type = EventBusSubscriptions.TopicName(typeof(TIntegrationEvent))
+                    },
+                    cancellationToken)];
+
+                TIntegrationEvent[] owned = [.. integrationEvents.Where(e => claimed.Contains(e.Id)).Cast<TIntegrationEvent>()];
+                if (owned.Length > 0)
+                {
+                    await groupedHandler.LockAsync(owned, cancellationToken);
+                }
+
+                for (int index = 0; index < integrationEvents.Count; index++)
+                {
+                    using Activity? delivery = startActivity(index);
+                    using Activity? activity = InboxTelemetry.ActivitySource.StartActivity($"inbox.consume {subscriptionName}");
+                    activity?.SetTag("messaging.inbox.consumer", subscriptionName);
+                    activity?.SetTag("messaging.message.id", integrationEvents[index].Id.ToString());
+
+                    // Removing the claim also skips an event that is in the group twice.
+                    if (claimed.Remove(integrationEvents[index].Id))
+                    {
+                        await innerHandler.Handle((TIntegrationEvent)integrationEvents[index], cancellationToken);
+                    }
+                    else
+                    {
+                        activity?.SetTag("messaging.inbox.duplicate_skipped", true);
+                    }
+                }
             },
             cancellationToken);
     }

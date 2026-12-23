@@ -70,6 +70,13 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
             new { orderId, customerId },
             cancellationToken);
 
+    /// <summary>Takes the row locks of <see cref="GetForUpdateAsync"/> for several orders, always in the same order.</summary>
+    public Task LockOrdersAsync(Guid[] orderIds, CancellationToken cancellationToken) =>
+        session.ExecuteAsync(
+            "SELECT id FROM orders.orders WHERE id = ANY(@orderIds) ORDER BY id FOR UPDATE",
+            new { orderIds },
+            cancellationToken);
+
     public async Task<Guid?> FindByIdempotencyKeyAsync(Guid customerId, string idempotencyKey, CancellationToken cancellationToken) =>
         await session.QuerySingleOrDefaultAsync<Guid?>(
             "SELECT id FROM orders.orders WHERE customer_id = @customerId AND idempotency_key = @idempotencyKey",

@@ -144,6 +144,16 @@ internal sealed class ShipmentsDb(DbSession session, ModuleOutbox<ShipmentsDbCon
     public Task LockOrderAsync(Guid orderId, CancellationToken cancellationToken) =>
         session.ExecuteAsync(LockOrderSql, new { orderId }, cancellationToken);
 
+    /// <summary>Takes the lock of <see cref="LockOrderAsync"/> for several orders, always in the same order.</summary>
+    public Task LockOrdersAsync(Guid[] orderIds, CancellationToken cancellationToken) =>
+        session.ExecuteAsync(
+            """
+            SELECT pg_advisory_xact_lock(o.lock_key)
+            FROM (SELECT hashtextextended(unnest(@orderIds)::text, 0) AS lock_key ORDER BY lock_key) AS o
+            """,
+            new { orderIds },
+            cancellationToken);
+
     public async Task<bool> WasOrderCancelledAsync(Guid orderId, CancellationToken cancellationToken) =>
         await session.ExecuteScalarAsync<bool>(
             "SELECT EXISTS (SELECT 1 FROM shipments.cancelled_orders WHERE order_id = @orderId)",

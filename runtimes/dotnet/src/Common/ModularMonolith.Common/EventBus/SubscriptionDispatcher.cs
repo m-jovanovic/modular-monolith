@@ -53,6 +53,78 @@ public sealed class SubscriptionDispatcher(
         }
     }
 
+    /// <summary>
+    /// Delivers several events of a subscription that <see cref="EventBusSubscription.HandlesGroups"/> in one
+    /// transaction. Returns <c>false</c> when that failed: nothing was kept, and the caller delivers each event with
+    /// <see cref="DeliverAsync"/>, so a failing event uses its own attempts and does not affect the others.
+    /// </summary>
+    internal async Task<bool> TryDeliverGroupAsync(
+        EventBusSubscription subscription,
+        IReadOnlyList<(IIntegrationEvent Event, ActivityContext ProducerContext)> deliveries,
+        string transportName,
+        CancellationToken cancellationToken)
+    {
+        Interlocked.Add(ref _inFlight, deliveries.Count);
+        try
+        {
+            await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
+            IIntegrationEventGroupHandler handler =
+                (IIntegrationEventGroupHandler)scope.ServiceProvider.GetRequiredService(subscription.HandlerType);
+            await handler.HandleGroupAsync(
+                [.. deliveries.Select(d => d.Event)],
+                index => StartProcessActivity(subscription, deliveries[index].Event, deliveries[index].ProducerContext, transportName, 1),
+                cancellationToken);
+
+            SubscriptionMetrics metrics = subscriptions.MetricsFor(subscription);
+            foreach ((IIntegrationEvent delivered, _) in deliveries)
+            {
+                _deadLetters.TryRemove((delivered.Id, subscription.Name), out _);
+                metrics.RecordDelivered();
+            }
+
+            EventBusTelemetry.DeliveredCounter.Add(deliveries.Count, TagsOf(subscription));
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(
+                ex,
+                "Subscription {SubscriptionName} could not handle {EventCount} events in one transaction; handling them one by one.",
+                subscription.Name,
+                deliveries.Count);
+            return false;
+        }
+        finally
+        {
+            Interlocked.Add(ref _inFlight, -deliveries.Count);
+        }
+    }
+
+    private static KeyValuePair<string, object?>[] TagsOf(EventBusSubscription subscription) =>
+    [
+        new("topic", subscription.TopicName),
+        new("subscription", subscription.Name)
+    ];
+
+    private static Activity? StartProcessActivity(
+        EventBusSubscription subscription,
+        IIntegrationEvent integrationEvent,
+        ActivityContext producerContext,
+        string transportName,
+        int attempt)
+    {
+        Activity? activity = EventBusTelemetry.ActivitySource.StartActivity(
+            $"process {subscription.Name}",
+            ActivityKind.Consumer,
+            producerContext);
+        activity?.SetTag("messaging.system", transportName);
+        activity?.SetTag("messaging.destination.name", subscription.TopicName);
+        activity?.SetTag("messaging.consumer.group.name", subscription.Name);
+        activity?.SetTag("messaging.message.id", integrationEvent.Id.ToString());
+        activity?.SetTag("messaging.delivery.attempt", attempt);
+        return activity;
+    }
+
     internal async Task<Result> ReplayAsync(Guid deadLetterId, string transportName, CancellationToken cancellationToken)
     {
         StoredDeadLetter? stored = _deadLetters.Values.FirstOrDefault(d => d.Item.Id == deadLetterId);
@@ -80,23 +152,12 @@ public sealed class SubscriptionDispatcher(
     {
         int maxAttempts = Math.Max(1, _options.MaxDeliveryAttempts);
         SubscriptionMetrics metrics = subscriptions.MetricsFor(subscription);
-        KeyValuePair<string, object?>[] tags =
-        [
-            new("topic", subscription.TopicName),
-            new("subscription", subscription.Name)
-        ];
+        KeyValuePair<string, object?>[] tags = TagsOf(subscription);
 
         for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            using Activity? activity = EventBusTelemetry.ActivitySource.StartActivity(
-                $"process {subscription.Name}",
-                ActivityKind.Consumer,
-                producerContext);
-            activity?.SetTag("messaging.system", transportName);
-            activity?.SetTag("messaging.destination.name", subscription.TopicName);
-            activity?.SetTag("messaging.consumer.group.name", subscription.Name);
-            activity?.SetTag("messaging.message.id", integrationEvent.Id.ToString());
-            activity?.SetTag("messaging.delivery.attempt", attempt);
+            using Activity? activity =
+                StartProcessActivity(subscription, integrationEvent, producerContext, transportName, attempt);
 
             try
             {

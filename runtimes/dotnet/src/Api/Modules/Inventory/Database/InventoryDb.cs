@@ -53,6 +53,21 @@ internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbCon
         return (nothingToReserve, stock.ToDictionary(s => s.ProductId));
     }
 
+    /// <summary>
+    /// Takes the locks of <see cref="LockOrderAndStockAsync"/> for several orders at once, in the same order as a
+    /// single reservation takes them (the orders, then the stock) and sorted within each.
+    /// </summary>
+    public Task LockOrdersAndStockAsync(Guid[] orderIds, Guid[] productIds, CancellationToken cancellationToken) =>
+        session.ExecuteAsync(
+            """
+            SELECT pg_advisory_xact_lock(o.lock_key)
+            FROM (SELECT hashtextextended(unnest(@orderIds)::text, 0) AS lock_key ORDER BY lock_key) AS o;
+
+            SELECT id FROM inventory.stock_items WHERE product_id = ANY(@productIds) ORDER BY product_id FOR UPDATE
+            """,
+            new { orderIds, productIds },
+            cancellationToken);
+
     public Task RecordCancellationAsync(Guid orderId, CancellationToken cancellationToken) =>
         session.ExecuteAsync(
             "INSERT INTO inventory.cancelled_orders (order_id) VALUES (@orderId) ON CONFLICT (order_id) DO NOTHING",
