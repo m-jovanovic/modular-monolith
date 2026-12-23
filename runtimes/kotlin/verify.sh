@@ -15,6 +15,9 @@ done
 # Git Bash on Windows rewrites arguments like /workspace into Windows paths. Turn that off and hand Docker
 # the host paths in their Windows form. Elsewhere `pwd -W` does not exist.
 export MSYS_NO_PATHCONV=1
+
+# Gradle's cache locks do not work between containers, so every checkout has a cache volume of its own.
+GRADLE_CACHE="modular-monolith-gradle-cache-$(printf '%s' "$SCRIPT_DIR" | cksum | cut -d ' ' -f 1)"
 host_path() { (cd "$1" && { pwd -W 2>/dev/null || pwd; }); }
 HOST_DIR="$(host_path "$SCRIPT_DIR")"
 
@@ -34,11 +37,11 @@ if [ "$FAST" = true ]; then
     if [ "$HAS_LOCAL_GRADLE" = true ]; then
         (cd "$SCRIPT_DIR" && gradle --no-daemon test --rerun)
     else
-        echo "Local 'gradle' not found; executing inside Docker (gradle:9.8.1-jdk27) with modular-monolith-gradle-cache..."
+        echo "Local 'gradle' not found; executing inside Docker (gradle:9.8.1-jdk27) with ${GRADLE_CACHE}..."
         docker run --rm \
             ${MANIFEST_MOUNT[@]+"${MANIFEST_MOUNT[@]}"} \
             -v "${HOST_DIR}:/workspace" \
-            -v "modular-monolith-gradle-cache:/home/gradle/.gradle" \
+            -v "${GRADLE_CACHE}:/home/gradle/.gradle" \
             -w /workspace \
             gradle:9.8.1-jdk27 \
             gradle --no-daemon test --rerun
@@ -144,7 +147,7 @@ if [ "$HAS_LOCAL_GRADLE" = true ]; then
     fi
     (cd "$SCRIPT_DIR" && gradle --no-daemon test --rerun check koverVerify)
 else
-    echo "Local 'gradle' not found; executing inside Docker (gradle:9.8.1-jdk27) with modular-monolith-gradle-cache..."
+    echo "Local 'gradle' not found; executing inside Docker (gradle:9.8.1-jdk27) with ${GRADLE_CACHE}..."
     RMQ_URL="${APP_TEST_RABBITMQ_URL:-}"
     if [ "$EXTERNAL_DB" = false ]; then
         docker network create "$NET_NAME" >/dev/null
@@ -176,7 +179,7 @@ else
             --network "$NET_NAME" \
             ${MANIFEST_MOUNT[@]+"${MANIFEST_MOUNT[@]}"} \
             -v "${HOST_DIR}:/workspace" \
-            -v "modular-monolith-gradle-cache:/home/gradle/.gradle" \
+            -v "${GRADLE_CACHE}:/home/gradle/.gradle" \
             -w /workspace \
             -e "APP_TEST_DATABASE_URL=postgres://modular_monolith:modular_monolith_dev_password@postgres:5432/modular_monolith" \
             -e "DATABASE_URL=postgres://modular_monolith:modular_monolith_dev_password@postgres:5432/modular_monolith" \
@@ -195,7 +198,7 @@ else
             "${ENV_ARGS[@]}" \
             ${MANIFEST_MOUNT[@]+"${MANIFEST_MOUNT[@]}"} \
             -v "${HOST_DIR}:/workspace" \
-            -v "modular-monolith-gradle-cache:/home/gradle/.gradle" \
+            -v "${GRADLE_CACHE}:/home/gradle/.gradle" \
             -w /workspace \
             gradle:9.8.1-jdk27 \
             gradle --no-daemon test --rerun check koverVerify

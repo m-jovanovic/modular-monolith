@@ -12,6 +12,9 @@ $ManifestMount = @()
 if (Test-Path $Manifest) {
     $ManifestMount = @('-v', "$((Resolve-Path $Manifest).Path -replace '\\', '/'):/modular-monolith.json:ro")
 }
+# Gradle's cache locks do not work between containers, so every checkout has a cache volume of its own.
+$PathHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($MountPath)))
+$GradleCache = "modular-monolith-gradle-cache-$($PathHash.Substring(0, 10).ToLowerInvariant())"
 $HasLocalGradle = $null -ne (Get-Command gradle -ErrorAction SilentlyContinue)
 
 if ($Fast) {
@@ -30,11 +33,11 @@ if ($Fast) {
         }
     }
     else {
-        Write-Host "Local 'gradle' not found; executing inside Docker (gradle:9.8.1-jdk27) with modular-monolith-gradle-cache..." -ForegroundColor DarkGray
+        Write-Host "Local 'gradle' not found; executing inside Docker (gradle:9.8.1-jdk27) with $GradleCache..." -ForegroundColor DarkGray
         & docker run --rm `
             @ManifestMount `
             -v "${MountPath}:/workspace" `
-            -v "modular-monolith-gradle-cache:/home/gradle/.gradle" `
+            -v "${GradleCache}:/home/gradle/.gradle" `
             -w /workspace `
             gradle:9.8.1-jdk27 `
             gradle --no-daemon test --rerun
@@ -149,7 +152,7 @@ try {
         }
     }
     else {
-        Write-Host "Local 'gradle' not found; executing inside Docker (gradle:9.8.1-jdk27) with modular-monolith-gradle-cache..." -ForegroundColor DarkGray
+        Write-Host "Local 'gradle' not found; executing inside Docker (gradle:9.8.1-jdk27) with $GradleCache..." -ForegroundColor DarkGray
         if (-not $ExternalDbConfigured) {
             Write-Host "Starting ephemeral postgres:18-alpine container ($PgContainer) on network '$NetName'..." -ForegroundColor DarkGray
             & docker run -d --rm `
@@ -170,7 +173,7 @@ try {
                 --network $NetName `
                 @ManifestMount `
                 -v "${MountPath}:/workspace" `
-                -v "modular-monolith-gradle-cache:/home/gradle/.gradle" `
+                -v "${GradleCache}:/home/gradle/.gradle" `
                 -w /workspace `
                 -e APP_TEST_RABBITMQ_URL `
                 -e "APP_TEST_DATABASE_URL=postgres://modular_monolith:modular_monolith_dev_password@postgres:5432/modular_monolith" `
@@ -195,7 +198,7 @@ try {
                 @DockerEnvArgs `
                 @ManifestMount `
                 -v "${MountPath}:/workspace" `
-                -v "modular-monolith-gradle-cache:/home/gradle/.gradle" `
+                -v "${GradleCache}:/home/gradle/.gradle" `
                 -w /workspace `
                 gradle:9.8.1-jdk27 `
                 gradle --no-daemon test --rerun check koverVerify
