@@ -38,8 +38,7 @@ internal sealed class ReserveOrderStockCommandHandler(
 
     private async Task<Result> ReserveAsync(ReserveOrderStockCommand command, CancellationToken cancellationToken)
     {
-        await db.LockOrderAsync(command.OrderId, cancellationToken);
-        if (await db.WasOrderCancelledOrReservedAsync(command.OrderId, cancellationToken))
+        if (await db.LockOrderAndCheckCancelledOrReservedAsync(command.OrderId, cancellationToken))
         {
             return Result.Success();
         }

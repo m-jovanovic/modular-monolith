@@ -78,7 +78,7 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
 
     public async Task InsertAsync(Order order, CancellationToken cancellationToken)
     {
-        await session.ExecuteAsync(
+        await session.WriteAsync(
             """
             INSERT INTO orders.orders (
                 id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city,
@@ -111,7 +111,7 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
 
         // All lines in one statement: one round trip whatever the size of the order.
         OrderItem[] items = [.. order.Items];
-        await session.ExecuteAsync(
+        await session.WriteAsync(
             """
             INSERT INTO orders.order_items (id, order_id, product_id, sku, product_name, quantity, unit_price, line_total)
             SELECT unnest(@Ids), unnest(@OrderIds), unnest(@ProductIds), unnest(@Skus),
@@ -135,7 +135,7 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
 
     public async Task UpdateAsync(Order order, CancellationToken cancellationToken)
     {
-        await session.ExecuteAsync(
+        await session.WriteAsync(
             """
             UPDATE orders.orders
             SET status = @Status, carrier = @Carrier, tracking_code = @TrackingCode, rejection_reason = @RejectionReason,

@@ -12,6 +12,8 @@ namespace ModularMonolith.Modules.Shipments.Database;
 /// </summary>
 internal sealed class ShipmentsDb(DbSession session, ModuleOutbox<ShipmentsDbContext> outbox)
 {
+    private const string LockOrderSql = "SELECT pg_advisory_xact_lock(hashtextextended(@orderId::text, 0))";
+
     public DbSession Session => session;
 
     public Task<Result> ChangeAsync(Guid shipmentId, Func<Shipment, Result> change, CancellationToken cancellationToken) =>
@@ -59,7 +61,7 @@ internal sealed class ShipmentsDb(DbSession session, ModuleOutbox<ShipmentsDbCon
 
     public async Task InsertAsync(Shipment shipment, CancellationToken cancellationToken)
     {
-        await session.ExecuteAsync(
+        await session.WriteAsync(
             """
             INSERT INTO shipments.shipments (
                 id, shipment_number, order_id, customer_id, order_number, recipient_name, shipping_street,
@@ -94,7 +96,7 @@ internal sealed class ShipmentsDb(DbSession session, ModuleOutbox<ShipmentsDbCon
 
         // All lines in one statement: one round trip whatever the size of the shipment.
         ShipmentItem[] items = [.. shipment.Items];
-        await session.ExecuteAsync(
+        await session.WriteAsync(
             """
             INSERT INTO shipments.shipment_items (id, shipment_id, product_id, sku, product_name, quantity)
             SELECT unnest(@Ids), unnest(@ShipmentIds), unnest(@ProductIds),
@@ -116,7 +118,7 @@ internal sealed class ShipmentsDb(DbSession session, ModuleOutbox<ShipmentsDbCon
 
     public async Task UpdateAsync(Shipment shipment, CancellationToken cancellationToken)
     {
-        await session.ExecuteAsync(
+        await session.WriteAsync(
             """
             UPDATE shipments.shipments
             SET status = @Status, carrier = @Carrier, tracking_code = @TrackingCode, updated_at_utc = @UpdatedAtUtc,
@@ -140,7 +142,7 @@ internal sealed class ShipmentsDb(DbSession session, ModuleOutbox<ShipmentsDbCon
 
     /// <summary>Serializes the inbox handlers for one order inside the current transaction.</summary>
     public Task LockOrderAsync(Guid orderId, CancellationToken cancellationToken) =>
-        session.ExecuteAsync("SELECT pg_advisory_xact_lock(hashtextextended(@orderId::text, 0))", new { orderId }, cancellationToken);
+        session.ExecuteAsync(LockOrderSql, new { orderId }, cancellationToken);
 
     public async Task<bool> WasOrderCancelledAsync(Guid orderId, CancellationToken cancellationToken) =>
         await session.ExecuteScalarAsync<bool>(
@@ -149,11 +151,12 @@ internal sealed class ShipmentsDb(DbSession session, ModuleOutbox<ShipmentsDbCon
             cancellationToken);
 
     /// <summary>
-    /// What Shipments already decided for the order, read in one round trip under <see cref="LockOrderAsync"/>:
+    /// Takes the lock of <see cref="LockOrderAsync"/> and returns what Shipments already decided for the order:
     /// whether it was cancelled, and the shipment it already has.
     /// </summary>
-    public Task<(bool WasCancelled, Guid? ShipmentId)> GetOrderStateAsync(Guid orderId, CancellationToken cancellationToken) =>
-        session.QuerySingleOrDefaultAsync<(bool WasCancelled, Guid? ShipmentId)>(
+    public Task<(bool WasCancelled, Guid? ShipmentId)> LockOrderAndGetStateAsync(Guid orderId, CancellationToken cancellationToken) =>
+        session.LockAndQueryAsync<(bool WasCancelled, Guid? ShipmentId)>(
+            LockOrderSql,
             """
             SELECT EXISTS (SELECT 1 FROM shipments.cancelled_orders WHERE order_id = @orderId),
                    (SELECT id FROM shipments.shipments WHERE order_id = @orderId)
@@ -163,7 +166,7 @@ internal sealed class ShipmentsDb(DbSession session, ModuleOutbox<ShipmentsDbCon
 
     public async Task RecordCancellationAsync(OrderCancellation cancellation, CancellationToken cancellationToken)
     {
-        await session.ExecuteAsync(
+        await session.WriteAsync(
             "INSERT INTO shipments.cancelled_orders (order_id) VALUES (@OrderId) ON CONFLICT (order_id) DO NOTHING",
             new { cancellation.OrderId },
             cancellationToken);

@@ -29,9 +29,8 @@ internal sealed class CreateShipmentForOrderCommandHandler(
         return await db.Session.InTransactionAsync(
             async () =>
             {
-                await db.LockOrderAsync(command.OrderId, cancellationToken);
                 (bool wasCancelled, Guid? existingShipmentId) =
-                    await db.GetOrderStateAsync(command.OrderId, cancellationToken);
+                    await db.LockOrderAndGetStateAsync(command.OrderId, cancellationToken);
                 if (wasCancelled)
                 {
                     return Result.Success(Guid.Empty);

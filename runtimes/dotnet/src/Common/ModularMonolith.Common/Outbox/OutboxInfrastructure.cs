@@ -311,7 +311,7 @@ public sealed class ModuleOutbox<TDbContext>(
 
             foreach (IDomainEvent domainEvent in domainEvents)
             {
-                await session.ExecuteAsync(
+                await session.WriteAsync(
                     _insertSql,
                     new
                     {

@@ -13,19 +13,21 @@ namespace ModularMonolith.Modules.Inventory.Database;
 /// </summary>
 internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbContext> outbox)
 {
+    private const string LockOrderSql = "SELECT pg_advisory_xact_lock(hashtextextended(@orderId::text, 0))";
+
     public DbSession Session => session;
 
     /// <summary>Serializes reserve, release and dispatch for one order inside the current transaction.</summary>
     public Task LockOrderAsync(Guid orderId, CancellationToken cancellationToken) =>
-        session.ExecuteAsync("SELECT pg_advisory_xact_lock(hashtextextended(@orderId::text, 0))", new { orderId }, cancellationToken);
+        session.ExecuteAsync(LockOrderSql, new { orderId }, cancellationToken);
 
     /// <summary>
-    /// Whether there is nothing left to reserve for the order: it was cancelled first, or it already has its
-    /// reservation. Call it after <see cref="LockOrderAsync"/>, as a statement of its own: a statement sees only what
-    /// was committed when it started, which for the locking statement is before the lock was granted.
+    /// Takes the lock of <see cref="LockOrderAsync"/> and returns whether there is nothing left to reserve for the
+    /// order: it was cancelled first, or it already has its reservation.
     /// </summary>
-    public async Task<bool> WasOrderCancelledOrReservedAsync(Guid orderId, CancellationToken cancellationToken) =>
-        await session.ExecuteScalarAsync<bool>(
+    public Task<bool> LockOrderAndCheckCancelledOrReservedAsync(Guid orderId, CancellationToken cancellationToken) =>
+        session.LockAndQueryAsync<bool>(
+            LockOrderSql,
             """
             SELECT EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id = @orderId)
                 OR EXISTS (SELECT 1 FROM inventory.stock_reservations WHERE order_id = @orderId)
@@ -122,7 +124,7 @@ internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbCon
     {
         if (items.Count > 0)
         {
-            await session.ExecuteAsync(
+            await session.WriteAsync(
                 """
                 UPDATE inventory.stock_items AS s
                 SET quantity_on_hand = v.quantity_on_hand, quantity_reserved = v.quantity_reserved,
@@ -158,7 +160,7 @@ internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbCon
             return;
         }
 
-        await session.ExecuteAsync(
+        await session.WriteAsync(
             """
             INSERT INTO inventory.stock_movements (
                 id, stock_item_id, product_id, sku, movement_type, quantity_delta, reference, occurred_at_utc)
@@ -208,7 +210,7 @@ internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbCon
 
     public async Task InsertReservationAsync(StockReservation reservation, CancellationToken cancellationToken)
     {
-        await session.ExecuteAsync(
+        await session.WriteAsync(
             """
             INSERT INTO inventory.stock_reservations (
                 id, order_id, order_number, recipient_name, shipping_street, shipping_city, shipping_country,
@@ -237,7 +239,7 @@ internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbCon
         StockReservationLine[] lines = [.. reservation.Lines];
         if (lines.Length > 0)
         {
-            await session.ExecuteAsync(
+            await session.WriteAsync(
                 """
                 INSERT INTO inventory.stock_reservation_lines (id, stock_reservation_id, product_id, sku, product_name, quantity)
                 SELECT unnest(@Ids), unnest(@ReservationIds), unnest(@ProductIds),
@@ -260,7 +262,7 @@ internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbCon
 
     public async Task UpdateReservationStatusAsync(StockReservation reservation, CancellationToken cancellationToken)
     {
-        await session.ExecuteAsync(
+        await session.WriteAsync(
             "UPDATE inventory.stock_reservations SET status = @Status, updated_at_utc = @UpdatedAtUtc WHERE id = @Id",
             new { reservation.Id, Status = reservation.Status.ToString(), reservation.UpdatedAtUtc },
             cancellationToken);

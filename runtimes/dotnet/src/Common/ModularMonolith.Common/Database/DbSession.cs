@@ -16,6 +16,7 @@ public sealed class DbSession(NpgsqlDataSource dataSource) : IAsyncDisposable, I
     private NpgsqlConnection? _connection;
     private NpgsqlTransaction? _transaction;
     private List<Action>? _afterCommit;
+    private List<NpgsqlBatchCommand>? _queuedWrites;
 
     public NpgsqlTransaction? Transaction => _transaction;
 
@@ -75,27 +76,58 @@ public sealed class DbSession(NpgsqlDataSource dataSource) : IAsyncDisposable, I
         (_afterCommit ??= []).Add(action);
     }
 
+    /// <summary>
+    /// Queues a write whose outcome the use case does not look at. The queued writes go out in order and in one
+    /// round trip, before the next statement or the commit, so row locks are held for one round trip instead of one
+    /// per write. A write that fails throws there and rolls the transaction back. Outside a transaction the write
+    /// runs at once.
+    /// </summary>
+    public Task WriteAsync(string sql, object parameters, CancellationToken cancellationToken)
+    {
+        if (_transaction is null)
+        {
+            return ExecuteAsync(sql, parameters, cancellationToken);
+        }
+
+        (_queuedWrites ??= []).Add(SqlParameters.Command(sql, parameters));
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="lockSql"/> and then <paramref name="sql"/> in one round trip and returns the row of the
+    /// second. They stay two statements: a statement sees only what was committed when it started, and the second
+    /// starts once the lock is granted.
+    /// </summary>
+    public async Task<T> LockAndQueryAsync<T>(string lockSql, string sql, object parameters, CancellationToken cancellationToken)
+    {
+        NpgsqlConnection connection = await GetReadyConnectionAsync(cancellationToken);
+        await using SqlMapper.GridReader results =
+            await connection.QueryMultipleAsync(Command($"{lockSql};\n{sql}", parameters, cancellationToken));
+        await results.ReadAsync();
+        return await results.ReadSingleAsync<T>();
+    }
+
     public async Task<int> ExecuteAsync(string sql, object? parameters, CancellationToken cancellationToken)
     {
-        NpgsqlConnection connection = await GetConnectionAsync(cancellationToken);
+        NpgsqlConnection connection = await GetReadyConnectionAsync(cancellationToken);
         return await connection.ExecuteAsync(Command(sql, parameters, cancellationToken));
     }
 
     public async Task<T?> ExecuteScalarAsync<T>(string sql, object? parameters, CancellationToken cancellationToken)
     {
-        NpgsqlConnection connection = await GetConnectionAsync(cancellationToken);
+        NpgsqlConnection connection = await GetReadyConnectionAsync(cancellationToken);
         return await connection.ExecuteScalarAsync<T>(Command(sql, parameters, cancellationToken));
     }
 
     public async Task<T?> QuerySingleOrDefaultAsync<T>(string sql, object? parameters, CancellationToken cancellationToken)
     {
-        NpgsqlConnection connection = await GetConnectionAsync(cancellationToken);
+        NpgsqlConnection connection = await GetReadyConnectionAsync(cancellationToken);
         return await connection.QuerySingleOrDefaultAsync<T>(Command(sql, parameters, cancellationToken));
     }
 
     public async Task<List<T>> QueryAsync<T>(string sql, object? parameters, CancellationToken cancellationToken)
     {
-        NpgsqlConnection connection = await GetConnectionAsync(cancellationToken);
+        NpgsqlConnection connection = await GetReadyConnectionAsync(cancellationToken);
         return (await connection.QueryAsync<T>(Command(sql, parameters, cancellationToken))).AsList();
     }
 
@@ -125,6 +157,25 @@ public sealed class DbSession(NpgsqlDataSource dataSource) : IAsyncDisposable, I
     private CommandDefinition Command(string sql, object? parameters, CancellationToken cancellationToken) =>
         new(sql, parameters, _transaction, cancellationToken: cancellationToken);
 
+    /// <summary>The connection, with every queued write sent.</summary>
+    private async ValueTask<NpgsqlConnection> GetReadyConnectionAsync(CancellationToken cancellationToken)
+    {
+        NpgsqlConnection connection = await GetConnectionAsync(cancellationToken);
+        if (_queuedWrites is { Count: > 0 })
+        {
+            await using NpgsqlBatch batch = new(connection, _transaction);
+            foreach (NpgsqlBatchCommand write in _queuedWrites)
+            {
+                batch.BatchCommands.Add(write);
+            }
+
+            _queuedWrites.Clear();
+            await batch.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        return connection;
+    }
+
     private async Task<T> RunInTransactionAsync<T>(Func<Task<T>> work, Func<T, bool> shouldCommit, CancellationToken cancellationToken)
     {
         if (_transaction is not null)
@@ -139,6 +190,7 @@ public sealed class DbSession(NpgsqlDataSource dataSource) : IAsyncDisposable, I
             T result = await work();
             if (shouldCommit(result))
             {
+                await GetReadyConnectionAsync(cancellationToken);
                 await _transaction.CommitAsync(cancellationToken);
                 RunAfterCommit();
             }
@@ -152,6 +204,7 @@ public sealed class DbSession(NpgsqlDataSource dataSource) : IAsyncDisposable, I
         finally
         {
             _afterCommit?.Clear();
+            _queuedWrites?.Clear();
             await _transaction.DisposeAsync();
             _transaction = null;
         }
