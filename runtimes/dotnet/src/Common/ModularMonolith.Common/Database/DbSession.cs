@@ -163,17 +163,40 @@ public sealed class DbSession(NpgsqlDataSource dataSource) : IAsyncDisposable, I
         NpgsqlConnection connection = await GetConnectionAsync(cancellationToken);
         if (_queuedWrites is { Count: > 0 })
         {
-            await using NpgsqlBatch batch = new(connection, _transaction);
-            foreach (NpgsqlBatchCommand write in _queuedWrites)
-            {
-                batch.BatchCommands.Add(write);
-            }
-
-            _queuedWrites.Clear();
-            await batch.ExecuteNonQueryAsync(cancellationToken);
+            await SendQueuedWritesAsync(connection, cancellationToken);
         }
 
         return connection;
+    }
+
+    /// <summary>
+    /// Commits, together with the writes that are still queued when there are any: the COMMIT is the last statement
+    /// of their batch, so it does not cost a round trip of its own. PostgreSQL skips the rest of a batch after a
+    /// statement that fails, the COMMIT included, and the transaction is then rolled back as usual.
+    /// </summary>
+    private async Task CommitAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken)
+    {
+        if (_queuedWrites is { Count: > 0 })
+        {
+            _queuedWrites.Add(new NpgsqlBatchCommand("COMMIT"));
+            await SendQueuedWritesAsync(await GetConnectionAsync(cancellationToken), cancellationToken);
+        }
+        else
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+    }
+
+    private async Task SendQueuedWritesAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
+    {
+        await using NpgsqlBatch batch = new(connection, _transaction);
+        foreach (NpgsqlBatchCommand write in _queuedWrites!)
+        {
+            batch.BatchCommands.Add(write);
+        }
+
+        _queuedWrites.Clear();
+        await batch.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private async Task<T> RunInTransactionAsync<T>(Func<Task<T>> work, Func<T, bool> shouldCommit, CancellationToken cancellationToken)
@@ -190,8 +213,7 @@ public sealed class DbSession(NpgsqlDataSource dataSource) : IAsyncDisposable, I
             T result = await work();
             if (shouldCommit(result))
             {
-                await GetReadyConnectionAsync(cancellationToken);
-                await _transaction.CommitAsync(cancellationToken);
+                await CommitAsync(_transaction, cancellationToken);
                 RunAfterCommit();
             }
             else
