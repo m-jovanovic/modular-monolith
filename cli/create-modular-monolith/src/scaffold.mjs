@@ -55,7 +55,7 @@ function promoteSingleRuntimeDockerfile(rawDockerfile, runtime) {
     case "java":
       return rawDockerfile.replaceAll("COPY runtimes/java/", "COPY ");
     case "kotlin":
-      return rawDockerfile.replaceAll("COPY runtimes/kotlin/", "COPY ");
+      return rawDockerfile.replaceAll("runtimes/kotlin/", "");
     default:
       return rawDockerfile;
   }
