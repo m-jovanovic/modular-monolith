@@ -17,7 +17,7 @@ class ApiRoute(val method: HttpMethod, val template: String, val permission: Str
  * Maps the endpoints of all modules. Every endpoint states the permission it needs, or null for an anonymous one, and
  * this class checks it before the handler runs: `401` without a valid token, `403` without the permission.
  * ```
- * get("/api/catalog/products/{id}", permission = null) { getProduct(uuid("id")).toReply() }
+ * get("/api/users/{id}", permission = "users:read") { getUser(uuid("id")).toReply() }
  * ```
  */
 class ApiRoutes(

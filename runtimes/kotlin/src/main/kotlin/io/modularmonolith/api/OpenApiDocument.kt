@@ -60,6 +60,6 @@ private fun operation(route: ApiRoute) = buildJsonObject {
     }
 }
 
-/** `/api/catalog/products` belongs to `Catalog`; `/health` to `System`. */
+/** `/api/users/me` belongs to `Users`; `/health` to `System`. */
 private fun tag(segments: List<String>): String =
     if (segments.first() == "api") segments[1].replaceFirstChar(Char::uppercase) else "System"
