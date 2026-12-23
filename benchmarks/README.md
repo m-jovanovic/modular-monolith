@@ -1,6 +1,6 @@
 # Runtime benchmarks
 
-One script measures all six runtimes (`dotnet`, `rust`, `go`, `java`, `typescript`, `python`) under the same realistic workload against PostgreSQL 18, and writes the results as JSON. [modularmonolith.com/benchmarks](https://modularmonolith.com/benchmarks/) is built from `results/latest.json`.
+One script measures all seven runtimes (`dotnet`, `rust`, `go`, `java`, `kotlin`, `typescript`, `python`) under the same realistic workload against PostgreSQL 18, and writes the results as JSON. [modularmonolith.com/benchmarks](https://modularmonolith.com/benchmarks/) is built from `results/latest.json`.
 
 ```sh
 benchmarks/run.sh --publish                      # all runtimes, three rounds (about 5 minutes per runtime and round, plus image builds)
@@ -62,6 +62,7 @@ Two times per runtime, each the median of three builds (`--runs`, `--compile-run
 | `rust` | `cargo build --release` of the API binary and every dependency crate | `cargo build` (dev profile) |
 | `go` | `go build -trimpath -ldflags="-s -w"` with an empty build cache, so the standard library and every dependency compile too | `go build` |
 | `java` | `mvn package` without tests (compile and the executable jar) | `mvn compile` |
+| `kotlin` | `gradle assemble` without the build cache (the jar and its dependency folder) | `gradle compileKotlin` |
 | `typescript` | `tsc -p tsconfig.build.json` | `tsc --noEmit`, the type check (the dev server strips types without checking them) |
 | `python` | `python -m compileall` over the package | `python -m compileall`, which recompiles the changed file |
 

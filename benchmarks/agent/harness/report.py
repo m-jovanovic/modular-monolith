@@ -10,7 +10,7 @@ import statistics
 import sys
 from pathlib import Path
 
-RUNTIMES = ["dotnet", "go", "rust", "typescript", "python", "java"]
+RUNTIMES = ["dotnet", "go", "rust", "typescript", "python", "java", "kotlin"]
 TASKS = ["stock-by-category", "discontinue-guard", "customer-returns"]
 
 

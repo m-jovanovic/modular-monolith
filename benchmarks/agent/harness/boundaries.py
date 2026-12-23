@@ -24,6 +24,7 @@ MOD_DIR = {
     "typescript": re.compile(r"^runtimes/typescript/src/modules/(\w+)/"),
     "python": re.compile(r"^runtimes/python/modular_monolith/modules/(\w+)/"),
     "java": re.compile(r"^runtimes/java/src/main/java/io/modularmonolith/modules/(\w+)/"),
+    "kotlin": re.compile(r"^runtimes/kotlin/src/main/kotlin/io/modularmonolith/modules/(\w+)/"),
 }
 SKIP_FILE = re.compile(
     r"(schema\.sql|schema-sql\.ts|/Migrations/|\.Designer\.cs$|ModelSnapshot\.cs$|/db/\w+\.sql$"
@@ -45,6 +46,7 @@ IMPORTS = {
         r"(?:modular_monolith\.modules\.|from\s+\.\.+)(users|catalog|inventory|orders|shipments)(?:\.(\w+))?"
     ),
     "java": re.compile(r"io\.modularmonolith\.modules\.(\w+)(?:\.(\w+))?"),
+    "kotlin": re.compile(r"io\.modularmonolith\.modules\.(\w+)(?:\.(\w+))?"),
 }
 
 
