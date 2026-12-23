@@ -229,6 +229,32 @@ async fn idempotency_key_returns_the_first_order(h: &Harness) {
             .unwrap();
     assert_eq!(stored, 1);
 
+    // A later retry finds the order before anything is written; the key belongs to its customer only.
+    let later = h.place_order(product_id, Some(&key), 1).await;
+    assert_eq!(later, attempts[0]);
+    let first_order = Uuid::parse_str(&attempts[0].1).unwrap();
+    let buyer_id: Uuid = sqlx::query_scalar("SELECT customer_id FROM orders.orders WHERE id = $1")
+        .bind(first_order)
+        .fetch_one(&h.app.pool)
+        .await
+        .unwrap();
+    let orders = &h.app.orders.db;
+    for (customer_id, key, customer_exists, replayed) in [
+        (buyer_id, Some(key.as_str()), true, Some(first_order)),
+        (buyer_id, None, true, None),
+        (Uuid::now_v7(), Some(key.as_str()), false, None),
+    ] {
+        let (customer, order_id) = orders
+            .get_customer_and_replayed_order(customer_id, key)
+            .await
+            .unwrap();
+        assert_eq!(
+            customer.map(|c| c.id),
+            customer_exists.then_some(customer_id)
+        );
+        assert_eq!(order_id, replayed);
+    }
+
     let (status, other) = h
         .place_order(product_id, Some(&format!("{key}-2")), 1)
         .await;
