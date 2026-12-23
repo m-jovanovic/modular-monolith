@@ -74,6 +74,8 @@ describe('users', () => {
     click(/Elena Vance.*admin@example.com/);
     expect(screen.getByText(/This is your own account/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Change role' })).toBeNull();
+    click('Close dialog');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('is hidden from people who cannot manage users', async () => {

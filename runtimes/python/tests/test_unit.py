@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import logging
 import os
@@ -643,6 +644,22 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
             self.assertTrue(oidc_cfg.is_oidc_mode)
             self.assertTrue(oidc_cfg.oidc_require_https_metadata)
 
+    def test_settings_that_cannot_work_are_refused_at_startup(self) -> None:
+        dev = {"ASPNETCORE_ENVIRONMENT": "Development"}
+        oidc = {**dev, "Authentication__Mode": "Oidc", "Authentication__Oidc__Authority": "https://idp.example.com"}
+        for env, message in (
+            ({**dev, "Authentication__Mode": "Saml"}, "Authentication__Mode must be LocalJwt or Oidc"),
+            ({**dev, "Authentication__Mode": "Oidc"}, "Authentication__Oidc__Authority must be configured"),
+            (oidc, "Authentication__Oidc__Audience must be configured"),
+            ({**dev, "EventBus__Transport": "Kafka"}, "EventBus__Transport must be InMemory or RabbitMq"),
+        ):
+            with (
+                self.subTest(message),
+                patch.dict(os.environ, env, clear=True),
+                self.assertRaisesRegex(ValueError, message),
+            ):
+                AppSettings.from_env()
+
     def test_w3c_traceparent_context_propagation(self) -> None:
         incoming = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
         with trace_span("HTTP POST /api/orders", kind=2, parent_traceparent=incoming) as server_ctx:
@@ -1060,6 +1077,37 @@ class OidcLastKnownGoodTests(unittest.TestCase):
             ["OIDC token rejected (ExpiredSignatureError).", "OIDC token rejected (PyJWKClientError)."],
             [record.getMessage() for record in logs.records],
         )
+
+
+class OidcDiscoveryRefusalTests(unittest.TestCase):
+    """A discovery document that is incomplete, or that would fetch keys over plain HTTP, verifies no token."""
+
+    def _discover(self, document: dict[str, str] | None = None, authority: str = "https://idp.test", **kw: Any) -> Any:
+        response = io.BytesIO(json.dumps(document or {}).encode())
+        with patch("urllib.request.urlopen", return_value=response) as urlopen:
+            try:
+                return OidcJwtVerifier(authority=authority, audience="web", **kw)._fetch_discovery()
+            finally:
+                self.requested = [call.args[0] for call in urlopen.call_args_list]
+
+    def test_plain_http_is_refused_at_every_step_unless_it_is_allowed(self) -> None:
+        plain = {"issuer": "http://idp.test", "jwks_uri": "http://idp.test/jwks"}
+        with self.assertRaisesRegex(ValueError, "authority must use HTTPS"):
+            self._discover(plain, authority="http://idp.test")
+        with self.assertRaisesRegex(ValueError, "metadata URL must use HTTPS"):
+            self._discover(plain, metadata_address="http://idp.test/metadata")
+        self.assertEqual([], self.requested)
+        with self.assertRaisesRegex(ValueError, "jwks_uri must use HTTPS"):
+            self._discover(plain)
+        self.assertEqual(
+            ("http://idp.test", "http://idp.test/jwks"),
+            self._discover(plain, authority="http://idp.test", require_https_metadata=False),
+        )
+
+    def test_a_document_without_issuer_or_keys_is_refused(self) -> None:
+        for document in ({"issuer": "https://idp.test"}, {"jwks_uri": "https://idp.test/jwks"}):
+            with self.subTest(document), self.assertRaisesRegex(ValueError, "missing issuer or jwks_uri"):
+                self._discover(document)
 
 
 class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):

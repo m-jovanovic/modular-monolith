@@ -30,3 +30,42 @@ it('uses the discovered authorization endpoint and a fresh S256 challenge for ea
 it('rejects a callback without a matching sign-in transaction', async () => {
   await expect(completeSignIn(authority, location.origin + '/?code=test&state=unknown')).rejects.toThrow();
 });
+
+const segment = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+const now = Math.floor(Date.now() / 1000);
+const idToken = [
+  segment({ alg: 'none' }),
+  segment({ iss: authority, sub: 'user-1', aud: 'modular-monolith-web', iat: now, exp: now + 300 }),
+  'signature'
+].join('.');
+
+/** Runs the whole code flow against a stubbed identity provider whose token endpoint answers `token`. */
+async function signInWith(token: object) {
+  vi.stubGlobal('crypto', webcrypto);
+  const requests = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) =>
+    Response.json(String(input).endsWith('/token')
+      ? { token_type: 'Bearer', id_token: idToken, ...token }
+      : { issuer: authority, authorization_endpoint: authority + '/hosted-login', token_endpoint: authority + '/token' }));
+  vi.stubGlobal('fetch', requests);
+  const navigate = vi.fn<(url: string) => void>();
+  await beginSignIn(authority, navigate);
+  const state = new URL(navigate.mock.calls[0][0]).searchParams.get('state');
+  const callback = location.origin + '/?code=one-use&state=' + state;
+  return { requests, callback, result: completeSignIn(authority, callback) };
+}
+
+it('exchanges the code with its PKCE verifier once and returns the access token', async () => {
+  const { requests, callback, result } = await signInWith({ access_token: 'hosted-access' });
+  await expect(result).resolves.toBe('hosted-access');
+  const exchange = requests.mock.calls.find(([url]) => String(url).endsWith('/token'))!;
+  const body = new URLSearchParams(String(exchange[1]?.body));
+  expect(body.get('code')).toBe('one-use');
+  expect(body.get('code_verifier')).toBeTruthy();
+  // The transaction is spent: the same callback cannot sign in twice.
+  await expect(completeSignIn(authority, callback)).rejects.toThrow();
+});
+
+it('refuses a token response without an access token', async () => {
+  const { result } = await signInWith({});
+  await expect(result).rejects.toThrow('The identity provider returned no access token.');
+});

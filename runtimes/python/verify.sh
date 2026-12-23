@@ -18,11 +18,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 PG_CONTAINER=""
+RMQ_CONTAINER=""
 DOCKER_NETWORK=""
 
 cleanup() {
     if [ -n "$PG_CONTAINER" ]; then
         docker rm -f "$PG_CONTAINER" >/dev/null 2>&1 || true
+    fi
+    if [ -n "$RMQ_CONTAINER" ]; then
+        docker rm -f "$RMQ_CONTAINER" >/dev/null 2>&1 || true
     fi
     if [ -n "$DOCKER_NETWORK" ]; then
         docker network rm "$DOCKER_NETWORK" >/dev/null 2>&1 || true
@@ -65,6 +69,20 @@ wait_postgres_ready() {
         sleep 0.2
     done
     echo "PostgreSQL container '$container_name' did not become ready in time." >&2
+    return 1
+}
+
+wait_rabbitmq_ready() {
+    local container_name="$1"
+    for _ in $(seq 1 300); do
+        # Not `docker exec rabbitmq-diagnostics`: run as root before the broker is up, it creates the Erlang
+        # cookie the broker then cannot read, and the broker exits.
+        if [[ "$(docker logs "$container_name" 2>&1)" == *"Server startup complete"* ]]; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    echo "RabbitMQ container '$container_name' did not become ready in time." >&2
     return 1
 }
 
@@ -147,11 +165,24 @@ if [ -n "$PYTHON_BIN" ] && "$PYTHON_BIN" -c "import argon2, fastapi, jwt, psycop
 fi
 
 RUN_ID="$(date +%s)-$$"
+# The RabbitMQ transport tests run against an ephemeral broker unless APP_TEST_RABBITMQ_URL is set.
+RMQ_IMAGE="rabbitmq:4.2-alpine"
 
 if [ "$HAS_LOCAL_DEPS" -eq 1 ]; then
     echo "==> Local Python environment has fastapi, psycopg, coverage, and httpx; running locally..."
 
     PG_START_PID=""
+    RMQ_START_PID=""
+    if [ -z "${APP_TEST_RABBITMQ_URL:-}" ]; then
+        if ! command -v docker >/dev/null 2>&1; then
+            echo "Docker is required to start ephemeral RabbitMQ when APP_TEST_RABBITMQ_URL is not set." >&2
+            exit 1
+        fi
+        RMQ_CONTAINER="modular-monolith-py-verify-rmq-${RUN_ID}"
+        echo "==> Starting ephemeral ${RMQ_IMAGE} container '${RMQ_CONTAINER}' in background..."
+        docker run -d --name "$RMQ_CONTAINER" -p "127.0.0.1::5672" "$RMQ_IMAGE" >/dev/null &
+        RMQ_START_PID=$!
+    fi
     if [ -z "${APP_TEST_DATABASE_URL:-}" ]; then
         if ! command -v docker >/dev/null 2>&1; then
             echo "Docker is required to start ephemeral PostgreSQL 18 when APP_TEST_DATABASE_URL is not set." >&2
@@ -185,8 +216,14 @@ if [ "$HAS_LOCAL_DEPS" -eq 1 ]; then
         HOST_PORT="$(docker port "$PG_CONTAINER" 5432/tcp | head -n 1 | awk -F: '{print $NF}')"
         export APP_TEST_DATABASE_URL="postgresql://modular_monolith:modular_monolith_test_password@127.0.0.1:${HOST_PORT}/modular_monolith_test"
     fi
+    if [ -n "$RMQ_START_PID" ]; then
+        wait "$RMQ_START_PID"
+        wait_rabbitmq_ready "$RMQ_CONTAINER"
+        RMQ_PORT="$(docker port "$RMQ_CONTAINER" 5672/tcp | head -n 1 | awk -F: '{print $NF}')"
+        export APP_TEST_RABBITMQ_URL="amqp://guest:guest@127.0.0.1:${RMQ_PORT}/"
+    fi
 
-    echo "==> [3/4] Running Architecture, Unit & PostgreSQL Integration Tests with coverage..."
+    echo "==> [3/4] Running Architecture, Unit, PostgreSQL & RabbitMQ Integration Tests with coverage..."
     "$PYTHON_BIN" -B -m coverage run -m unittest discover -s tests -v
 
     echo "==> [4/4] Enforcing the coverage gate (fail_under in pyproject.toml)..."
@@ -199,12 +236,24 @@ else
 
     echo "==> Local Python lacks full dependencies; running verification inside python:3.15-slim container..."
 
-    DOCKER_NET_ARGS=()
-    if [ -z "${APP_TEST_DATABASE_URL:-}" ]; then
+    # A database or broker on this machine is reached as host.docker.internal; the ephemeral ones share a network.
+    DOCKER_NET_ARGS=(--add-host=host.docker.internal:host-gateway)
+    CONTAINER_DB_URL="$(echo "${APP_TEST_DATABASE_URL:-}" | sed -E 's/(127\.0\.0\.1|localhost)/host.docker.internal/g')"
+    CONTAINER_RMQ_URL="$(echo "${APP_TEST_RABBITMQ_URL:-}" | sed -E 's/(127\.0\.0\.1|localhost)/host.docker.internal/g')"
+    if [ -z "$CONTAINER_DB_URL" ] || [ -z "$CONTAINER_RMQ_URL" ]; then
         DOCKER_NETWORK="modular-monolith-py-verify-net-${RUN_ID}"
-        PG_CONTAINER="modular-monolith-py-verify-pg-${RUN_ID}"
-        echo "==> Creating ephemeral Docker network '${DOCKER_NETWORK}' and postgres:18-alpine '${PG_CONTAINER}'..."
         docker network create "$DOCKER_NETWORK" >/dev/null
+        DOCKER_NET_ARGS+=(--network "$DOCKER_NETWORK")
+    fi
+    if [ -z "$CONTAINER_RMQ_URL" ]; then
+        RMQ_CONTAINER="modular-monolith-py-verify-rmq-${RUN_ID}"
+        echo "==> Starting ephemeral ${RMQ_IMAGE} '${RMQ_CONTAINER}'..."
+        docker run -d --name "$RMQ_CONTAINER" --network "$DOCKER_NETWORK" "$RMQ_IMAGE" >/dev/null
+        CONTAINER_RMQ_URL="amqp://guest:guest@${RMQ_CONTAINER}:5672/"
+    fi
+    if [ -z "$CONTAINER_DB_URL" ]; then
+        PG_CONTAINER="modular-monolith-py-verify-pg-${RUN_ID}"
+        echo "==> Starting ephemeral postgres:18-alpine '${PG_CONTAINER}'..."
         docker run -d --name "$PG_CONTAINER" \
             --network "$DOCKER_NETWORK" \
             -e "POSTGRES_USER=modular_monolith" \
@@ -213,10 +262,9 @@ else
             postgres:18-alpine >/dev/null
         wait_postgres_ready "$PG_CONTAINER"
         CONTAINER_DB_URL="postgresql://modular_monolith:modular_monolith_test_password@${PG_CONTAINER}:5432/modular_monolith_test"
-        DOCKER_NET_ARGS=(--network "$DOCKER_NETWORK")
-    else
-        CONTAINER_DB_URL="$(echo "$APP_TEST_DATABASE_URL" | sed -E 's/(127\.0\.0\.1|localhost)/host.docker.internal/g')"
-        DOCKER_NET_ARGS=(--add-host=host.docker.internal:host-gateway)
+    fi
+    if [ -n "$RMQ_CONTAINER" ]; then
+        wait_rabbitmq_ready "$RMQ_CONTAINER"
     fi
 
     read -r -d '' CONTAINER_SCRIPT <<'EOF' || true
@@ -243,7 +291,7 @@ echo "==> [1/4] Compiling Python modules & tests..."
 echo "==> [2/4] Running ruff linter (zero-warning gate)..."
 "$VENV/bin/ruff" check modular_monolith tests
 
-echo "==> [3/4] Running Architecture, Unit & PostgreSQL Integration Tests with coverage..."
+echo "==> [3/4] Running Architecture, Unit, PostgreSQL & RabbitMQ Integration Tests with coverage..."
 PYTHONPATH=/workspace "$VENV/bin/coverage" run --data-file=/tmp/.coverage -m unittest discover -s tests -v
 
 echo "==> [4/4] Enforcing the coverage gate (fail_under in pyproject.toml)..."
@@ -260,6 +308,7 @@ EOF
         -e "PYTHONUNBUFFERED=1" \
         -e "PIP_DISABLE_PIP_VERSION_CHECK=1" \
         -e "APP_TEST_DATABASE_URL=${CONTAINER_DB_URL}" \
+        -e "APP_TEST_RABBITMQ_URL=${CONTAINER_RMQ_URL}" \
         python:3.15-slim \
         bash -c "$CONTAINER_SCRIPT"
 fi

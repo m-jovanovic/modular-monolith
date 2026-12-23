@@ -22,6 +22,12 @@ import io.modularmonolith.common.eventbus.RabbitMqOptions;
 import io.modularmonolith.common.eventbus.SubscriptionDispatcher;
 import io.modularmonolith.common.outbox.OutboxDiagnostics;
 import io.modularmonolith.common.outbox.OutboxSerializer;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -45,6 +51,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -411,6 +418,192 @@ class RabbitMqEventBusTests {
                 bus.close();
             }
         });
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "APP_TEST_RABBITMQ_URL", matches = ".+")
+    void closeLetsTheDeliveryInProgressFinishAndAck() throws Exception {
+        String prefix = "java-test-" + UUID.randomUUID().toString().substring(0, 8);
+        String queue = prefix + ".close";
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean finished = new AtomicBoolean();
+        EventBusSubscriptions subscriptions = new EventBusSubscriptions();
+        subscriptions.subscribe(RabbitProbeIntegrationEvent.class, queue, "SlowHandler",
+                handler(RabbitProbeIntegrationEvent.class, event -> {
+                    entered.countDown();
+                    await(release);
+                    finished.set(true);
+                }));
+        RabbitMqEventBus bus = bus(BROKER_URL, prefix + "-events", subscriptions);
+        try (Connection connection = brokerFactory(BROKER_URL).newConnection("rabbitmq-event-bus-test");
+                Channel channel = connection.createChannel()) {
+            bus.start();
+            bus.publish(new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "slow"));
+            await(entered);
+            Thread closing = Thread.ofVirtual().start(bus::close);
+            assertFalse(closing.join(Duration.ofMillis(100)), "close waits for the handler");
+            release.countDown();
+            assertTrue(closing.join(Duration.ofSeconds(10)));
+
+            assertTrue(finished.get());
+            assertEquals(0, channel.messageCount(queue), "the message was acked, not returned to the queue");
+            deleteTopology(channel, prefix + "-events", queue);
+        } finally {
+            release.countDown();
+            bus.close();
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "APP_TEST_RABBITMQ_URL", matches = ".+")
+    void aDeliveryCutOffByALostConnectionIsHandledAgainOnceTheBusIsBack() throws Exception {
+        String prefix = "java-test-" + UUID.randomUUID().toString().substring(0, 8);
+        String queue = prefix + ".reconnect";
+        List<String> handled = new CopyOnWriteArrayList<>();
+        CountDownLatch firstMayFinish = new CountDownLatch(1);
+        EventBusSubscriptions subscriptions = new EventBusSubscriptions();
+        subscriptions.subscribe(RabbitProbeIntegrationEvent.class, queue, "InterruptedHandler",
+                handler(RabbitProbeIntegrationEvent.class, event -> {
+                    handled.add(event.payload());
+                    if (handled.size() == 1) {
+                        await(firstMayFinish);
+                    }
+                }));
+        quietly(RabbitMqEventBus.class, () -> {
+            RabbitMqEventBus bus = null;
+            try (BrokerLink link = new BrokerLink();
+                    Connection connection = brokerFactory(BROKER_URL).newConnection("rabbitmq-event-bus-test");
+                    Channel channel = connection.createChannel()) {
+                bus = bus(link.url(), prefix + "-events", subscriptions);
+                bus.start();
+                bus.publish(new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "interrupted"));
+                awaitSize(handled, 1);
+                link.cut();
+                awaitSize(handled, 2);
+                // The first attempt can no longer ack over its old channel. That must not break the bus.
+                firstMayFinish.countDown();
+
+                // The outbox does the same: it publishes again until the broker confirms.
+                RabbitProbeIntegrationEvent later =
+                        new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "later");
+                long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+                while (true) {
+                    try {
+                        bus.publish(later);
+                        break;
+                    } catch (RuntimeException ex) {
+                        assertTrue(System.nanoTime() < deadline, "publishing never recovered: " + ex.getMessage());
+                        Thread.sleep(50);
+                    }
+                }
+                awaitSize(handled, 3);
+                assertEquals(List.of("interrupted", "interrupted", "later"), handled);
+                assertEquals(0, bus.deadLetterCount(queue));
+                bus.close();
+                assertEquals(0, channel.messageCount(queue));
+                deleteTopology(channel, prefix + "-events", queue);
+            } catch (Exception ex) {
+                throw new IllegalStateException(ex);
+            } finally {
+                firstMayFinish.countDown();
+                if (bus != null) {
+                    bus.close();
+                }
+            }
+        });
+    }
+
+    private static RabbitMqEventBus bus(String url, String exchange, EventBusSubscriptions subscriptions) {
+        return new RabbitMqEventBus(new RabbitMqOptions(url, exchange, 1), subscriptions,
+                new SubscriptionDispatcher(new EventBusOptions(64, 1, 1)), OutboxSerializer.createObjectMapper());
+    }
+
+    private static ConnectionFactory brokerFactory(String url) throws Exception {
+        ConnectionFactory factory = new ConnectionFactory();
+        factory.setUri(url);
+        if (factory.getVirtualHost().isEmpty()) {
+            factory.setVirtualHost("/");
+        }
+        return factory;
+    }
+
+    private static void deleteTopology(Channel channel, String exchange, String queue) throws Exception {
+        channel.queueDelete(queue);
+        channel.queueDelete(queue + ".dead-letter");
+        channel.exchangeDelete(exchange);
+        channel.exchangeDelete(exchange + ".dead-letter");
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(30, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Timed out waiting for the other side of the test.");
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    private static void awaitSize(List<?> list, int expected) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+        while (list.size() < expected && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        assertEquals(expected, list.size());
+    }
+
+    /** A TCP hop in front of the broker, so a test can cut the connection of the bus. */
+    private static final class BrokerLink implements AutoCloseable {
+        private final URI broker = URI.create(BROKER_URL);
+        private final ServerSocket server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+        private final List<Socket> open = new CopyOnWriteArrayList<>();
+
+        private BrokerLink() throws IOException {
+            Thread.ofVirtual().start(() -> {
+                try {
+                    while (true) {
+                        Socket client = server.accept();
+                        Socket upstream = new Socket(broker.getHost(), broker.getPort() < 0 ? 5672 : broker.getPort());
+                        open.addAll(List.of(client, upstream));
+                        pump(client, upstream);
+                        pump(upstream, client);
+                    }
+                } catch (IOException closed) {
+                    // The test is over.
+                }
+            });
+        }
+
+        private String url() throws URISyntaxException {
+            return new URI(broker.getScheme(), broker.getUserInfo(), "127.0.0.1", server.getLocalPort(),
+                    broker.getPath(), null, null).toString();
+        }
+
+        private static void pump(Socket from, Socket to) {
+            Thread.ofVirtual().start(() -> {
+                try (from; to) {
+                    from.getInputStream().transferTo(to.getOutputStream());
+                } catch (IOException cut) {
+                    // Either side went away.
+                }
+            });
+        }
+
+        /** Drops every open connection; new ones are still accepted. */
+        private void cut() throws IOException {
+            for (Socket socket : open) {
+                socket.close();
+            }
+            open.clear();
+        }
+
+        @Override
+        public void close() throws IOException {
+            server.close();
+            cut();
+        }
     }
 
     /** Reads the first message's properties and puts it back. */

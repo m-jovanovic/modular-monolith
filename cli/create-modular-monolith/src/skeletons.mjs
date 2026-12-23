@@ -23,7 +23,7 @@ export { SkeletonRewriteError } from "./skeleton-edits.mjs";
 
 /**
  * Line coverage gate of a generated skeleton, in percent: what its remaining tests reach, rounded down to a
- * multiple of 5. The template's 95% gate relies on the commerce end-to-end suites that skeleton mode removes.
+ * multiple of 5. The template's own gate (95% or more) relies on the commerce end-to-end suites that skeleton mode removes.
  * Raise the gate in the generated project as your own modules bring their tests. .NET has no gate in verify.sh.
  * Rust has a gate per script, and its verify.ps1 skips the RabbitMQ tests (it starts no broker), so that one gets
  * RABBITMQ_SHARE less.

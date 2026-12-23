@@ -30,6 +30,14 @@ function fill(label: string | RegExp, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
 
+function fillAddress() {
+    fill('Recipient name', 'Jordan Gray');
+    fill('Street address', '12 Water Lane');
+    fill('City', 'London');
+    fill('Postal code', 'E1 4AA');
+    fill('Country', 'UK');
+}
+
 function expectWrite(
   requests: ReturnType<typeof installFetchMock>,
   path: string,
@@ -166,6 +174,48 @@ describe('Sales orders', () => {
     });
   });
 
+  it('refuses products priced in different currencies before anything is sent', async () => {
+    const product = {
+      id: 'eur-1', categoryId: 'cat-1', categoryName: 'Compute Nodes', sku: 'EUR-1', name: 'Euro switch',
+      description: '', unitPrice: 10, currency: 'EUR', weightGrams: 1, status: 'Active',
+      createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z'
+    };
+    const requests = await openWorkspace('orders', ADMIN_SESSION.permissions, (url) =>
+      url.startsWith('/api/catalog/products?')
+        ? jsonResponse({
+            items: [product, { ...product, id: 'usd-1', sku: 'USD-1', name: 'Dollar switch', currency: 'USD' }],
+            page: 1,
+            hasNextPage: false
+          })
+        : undefined
+    );
+    clickButton('Sales order');
+    fillAddress();
+    fill('Product', 'eur-1');
+    clickButton('Add line');
+    fireEvent.change(screen.getAllByLabelText('Product')[1], { target: { value: 'usd-1' } });
+    clickButton('Place order');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Choose products priced in the same currency.'
+    );
+    expect(requests.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    expect(screen.getAllByLabelText('Product')).toHaveLength(2);
+  });
+
+  it('sends one order when the form is submitted twice', async () => {
+    const requests = await openWorkspace('orders');
+    clickButton('Sales order');
+    fillAddress();
+    fill('Product', 'prod-1');
+    const form = screen.getByRole('button', { name: 'Place order' }).closest('form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    await screen.findByText('ORD-NEW-1 · Confirmed.');
+    expect(
+      requests.mock.calls.filter(([url, init]) => url === '/api/orders' && init?.method === 'POST')
+    ).toHaveLength(1);
+  });
+
   it('searches and filters orders, shows fulfillment exceptions and confirms a cancellation', async () => {
     const requests = await openWorkspace('orders');
     fill('Search sales orders', 'Acme Labs');
@@ -211,11 +261,7 @@ it.each(['shortage', 'lookup unavailable'])(
       });
     });
     clickButton('Sales order');
-    fill('Recipient name', 'Jordan Gray');
-    fill('Street address', '12 Water Lane');
-    fill('City', 'London');
-    fill('Postal code', 'E1 4AA');
-    fill('Country', 'UK');
+    fillAddress();
     fill('Product', 'prod-1');
     clickButton('Place order');
     const message =
