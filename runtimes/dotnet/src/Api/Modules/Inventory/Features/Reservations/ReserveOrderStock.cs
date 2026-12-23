@@ -200,9 +200,9 @@ internal sealed class OrderStockReservedDomainEventHandler(IEventBus eventBus)
 internal sealed class OrderPlacedIntegrationEventHandler(
     ReserveOrderStockCommandHandler handler,
     InventoryDb db)
-    : IntegrationEventHandler<OrderPlacedIntegrationEvent>, IGroupedIntegrationEventHandler<OrderPlacedIntegrationEvent>
+    : GroupedIntegrationEventHandler<OrderPlacedIntegrationEvent>
 {
-    public Task LockAsync(IReadOnlyCollection<OrderPlacedIntegrationEvent> integrationEvents, CancellationToken cancellationToken) =>
+    public override Task LockAsync(IReadOnlyCollection<OrderPlacedIntegrationEvent> integrationEvents, CancellationToken cancellationToken) =>
         db.LockOrdersAndStockAsync(
             [.. integrationEvents.Select(e => e.OrderId)],
             [.. integrationEvents.SelectMany(e => e.Items).Select(i => i.ProductId).Distinct()],

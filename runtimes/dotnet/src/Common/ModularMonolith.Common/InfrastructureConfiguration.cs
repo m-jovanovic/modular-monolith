@@ -395,7 +395,7 @@ public static class InfrastructureConfiguration
             TIntegrationEvent,
             IdempotentIntegrationEventHandler<TIntegrationEvent, THandler, TDbContext>>(subscriptionName) with
         {
-            HandlesGroups = typeof(IGroupedIntegrationEventHandler<TIntegrationEvent>).IsAssignableFrom(typeof(THandler))
+            HandlesGroups = typeof(GroupedIntegrationEventHandler<TIntegrationEvent>).IsAssignableFrom(typeof(THandler))
         });
 
         return services;

@@ -118,8 +118,8 @@ internal sealed class IdempotentIntegrationEventHandler<TIntegrationEvent, TInne
         Func<int, Activity?> startActivity,
         CancellationToken cancellationToken)
     {
-        IGroupedIntegrationEventHandler<TIntegrationEvent> groupedHandler =
-            (IGroupedIntegrationEventHandler<TIntegrationEvent>)(object)innerHandler;
+        GroupedIntegrationEventHandler<TIntegrationEvent> groupedHandler =
+            (GroupedIntegrationEventHandler<TIntegrationEvent>)(object)innerHandler;
 
         // All or nothing: one transaction holds every claim and everything the inner handler writes for them.
         await session.InTransactionAsync(

@@ -8,4 +8,4 @@
 - Take the time from `TimeProvider`.
 - In integration tests, wait for events with `factory.WaitForAsyncProcessingAsync()`, never with a sleep. It also fails on dead letters. A rule about contended rows needs a test with concurrent requests.
 - Write with `DbSession.WriteAsync` when the use case does not look at the result: queued writes share one round trip with the next statement or the COMMIT.
-- A subscriber that builds up a backlog can implement `IGroupedIntegrationEventHandler<TEvent>`, so waiting events share one commit. `LockAsync` must take every lock `Handle` takes, sorted, or two groups deadlock.
+- A subscriber that builds up a backlog can implement `GroupedIntegrationEventHandler<TEvent>`, so waiting events share one commit. `LockAsync` must take every lock `Handle` takes, sorted, or two groups deadlock.

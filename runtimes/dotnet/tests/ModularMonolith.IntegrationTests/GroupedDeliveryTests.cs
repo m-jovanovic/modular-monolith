@@ -50,9 +50,9 @@ public sealed class GroupedDeliveryTests : IAsyncLifetime
     }
 
     public sealed class EntryHandler(Gate gate, DbSession session)
-        : IntegrationEventHandler<EntryIntegrationEvent>, IGroupedIntegrationEventHandler<EntryIntegrationEvent>
+        : GroupedIntegrationEventHandler<EntryIntegrationEvent>
     {
-        public Task LockAsync(IReadOnlyCollection<EntryIntegrationEvent> integrationEvents, CancellationToken cancellationToken) =>
+        public override Task LockAsync(IReadOnlyCollection<EntryIntegrationEvent> integrationEvents, CancellationToken cancellationToken) =>
             session.ExecuteAsync("SELECT pg_advisory_xact_lock(1)", null, cancellationToken);
 
         public override async Task Handle(EntryIntegrationEvent integrationEvent, CancellationToken cancellationToken = default)

@@ -63,9 +63,9 @@ internal sealed class CreateShipmentForOrderCommandHandler(
 internal sealed class OrderStockReservedIntegrationEventHandler(
     CreateShipmentForOrderCommandHandler handler,
     ShipmentsDb db)
-    : IntegrationEventHandler<OrderStockReservedIntegrationEvent>, IGroupedIntegrationEventHandler<OrderStockReservedIntegrationEvent>
+    : GroupedIntegrationEventHandler<OrderStockReservedIntegrationEvent>
 {
-    public Task LockAsync(IReadOnlyCollection<OrderStockReservedIntegrationEvent> integrationEvents, CancellationToken cancellationToken) =>
+    public override Task LockAsync(IReadOnlyCollection<OrderStockReservedIntegrationEvent> integrationEvents, CancellationToken cancellationToken) =>
         db.LockOrdersAsync([.. integrationEvents.Select(e => e.OrderId)], cancellationToken);
 
     public override async Task Handle(
