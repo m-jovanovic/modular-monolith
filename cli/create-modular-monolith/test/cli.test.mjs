@@ -63,7 +63,7 @@ after(() => {
 describe("create-modular-monolith CLI", () => {
   it("renders ASCII art banner with and without ANSI colors", () => {
     const plain = renderBanner({ color: false });
-    assert.ok(plain.includes("SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA"));
+    assert.ok(plain.includes("SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA · KOTLIN"));
     assert.ok(plain.includes("███▄▄●▄▄███"));
     assert.ok(plain.includes("█▄ ▄█ ▄▀▀▄ █▄ █ ▄▀▀▄ █    ▀█▀ ▀▀█▀▀ █  █"));
     assert.equal(plain.includes("\x1b["), false);

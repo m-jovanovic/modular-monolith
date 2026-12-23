@@ -185,6 +185,10 @@ export function commerceReferences(text) {
   for (const m of text.matchAll(new RegExp(String.raw`import\s+(?:static\s+)?io\.modularmonolith\.modules\.${mod}\.[\w.]*?\.(\w+);`, "g"))) {
     names.add(m[1]);
   }
+  // Kotlin: import io.modularmonolith.modules.catalog....Name [as Alias], without a semicolon.
+  for (const m of text.matchAll(new RegExp(String.raw`^import\s+io\.modularmonolith\.modules\.${mod}\.[\w.]*?(\w+)(?:[ \t]+as[ \t]+(\w+))?[ \t]*\r?$`, "gm"))) {
+    names.add(m[2] ?? m[1]);
+  }
   // Go: alias "…/internal/modules/catalog/…"
   for (const m of text.matchAll(new RegExp(String.raw`^\s*(\w+)\s+"[^"]*/internal/modules/${mod}(?:/[^"]*)?"`, "gm"))) {
     names.add(m[1]);
@@ -210,6 +214,7 @@ export function dropCommerceImports(source) {
         .replace(new RegExp(String.raw`^from\s+\S*modules\.${mod}\S*\s+import\s+\([^)]*\)\n`, "gm"), "")
         .replace(new RegExp(String.raw`^from\s+\S*modules\.${mod}\S*\s+import\s+[^\n(]+\n`, "gm"), "")
         .replace(new RegExp(String.raw`^import\s+(?:static\s+)?io\.modularmonolith\.modules\.${mod}\.[\w.]+;\n`, "gm"), "")
+        .replace(new RegExp(String.raw`^import\s+io\.modularmonolith\.modules\.${mod}\.[\w.*]+(?:[ \t]+as[ \t]+\w+)?[ \t]*\n`, "gm"), "")
         .replace(new RegExp(String.raw`^\s*(?:\w+\s+)?"[^"]*/internal/modules/${mod}(?:/[^"]*)?"\n`, "gm"), ""),
     );
 }

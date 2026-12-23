@@ -54,6 +54,8 @@ function promoteSingleRuntimeDockerfile(rawDockerfile, runtime) {
       return rawDockerfile.replaceAll("COPY runtimes/python/", "COPY ");
     case "java":
       return rawDockerfile.replaceAll("COPY runtimes/java/", "COPY ");
+    case "kotlin":
+      return rawDockerfile.replaceAll("COPY runtimes/kotlin/", "COPY ");
     default:
       return rawDockerfile;
   }
@@ -117,10 +119,14 @@ function buildDockerignore(runtime) {
   if (runtime === "dotnet") {
     lines.push("tests/");
   }
+  if (runtime === "kotlin") {
+    lines.push("build/", "**/.gradle", "**/.kotlin");
+  }
   return `${lines.join("\n")}\n`;
 }
 
-function buildGitignore() {
+function buildGitignore(runtime) {
+  const gradle = runtime === "kotlin" ? "\nbuild/\n.gradle/\n.kotlin/" : "";
   return `# Build & Package Artifacts
 bin/
 obj/
@@ -130,7 +136,7 @@ node_modules/
 __pycache__/
 .venv/
 .pytest_cache/
-TestResults/
+TestResults/${gradle}
 
 # Secrets & Local Overrides
 .env
@@ -250,7 +256,7 @@ export async function scaffoldProject({
 }) {
   const runtimeDescriptor = getRuntimeDescriptor(runtime);
   if (!runtimeDescriptor) {
-    throw new Error(`Unknown runtime '${runtime}'. Expected dotnet, rust, go, typescript, python, or java.`);
+    throw new Error(`Unknown runtime '${runtime}'. Expected dotnet, rust, go, typescript, python, java, or kotlin.`);
   }
   if (mode !== "reference" && mode !== "skeleton") {
     throw new Error(`Unknown mode '${mode}'. Expected 'reference' or 'skeleton'.`);
@@ -305,7 +311,7 @@ export async function scaffoldProject({
 
     onStep(`Promoting ${runtimeDescriptor.label} runtime to project root...`);
     if (runtimeDescriptor.id === "dotnet") {
-      // The .NET runtime lives under runtimes/dotnet in the template repository, like the other five;
+      // The .NET runtime lives under runtimes/dotnet in the template repository, like the other six;
       // a generated project gets it at the root.
       const dotnetSource = path.join(sourceRoot, "runtimes", "dotnet");
       for (const [base, topFile] of [
@@ -489,7 +495,7 @@ export async function scaffoldProject({
       "utf8",
     );
     fs.writeFileSync(path.join(absTarget, ".dockerignore"), buildDockerignore(runtimeDescriptor.id), "utf8");
-    fs.writeFileSync(path.join(absTarget, ".gitignore"), buildGitignore(), "utf8");
+    fs.writeFileSync(path.join(absTarget, ".gitignore"), buildGitignore(runtimeDescriptor.id), "utf8");
 
     fs.mkdirSync(path.join(absTarget, ".github", "workflows"), { recursive: true });
     fs.writeFileSync(

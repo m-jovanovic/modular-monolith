@@ -135,7 +135,7 @@ describe("templates module", () => {
     assert.equal(routes.includes("catalog-router:"), false);
   });
 
-  it("buildCiWorkflow generates valid workflows for all 6 runtimes with and without UI", () => {
+  it("buildCiWorkflow generates valid workflows for all 7 runtimes with and without UI", () => {
     for (const rt of RUNTIMES) {
       const ciWithUi = buildCiWorkflow({ runtime: rt.id, includeUi: true });
       assert.ok(ciWithUi.includes(`Verify Modular Monolith (${rt.id})`));

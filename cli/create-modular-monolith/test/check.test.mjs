@@ -310,6 +310,36 @@ describe("check: source scanning", () => {
     assert.deepEqual(lexSource("/* open", "typescript").strings, []);
   });
 
+  it("flags Kotlin references across module internals", () => {
+    const modules = "kt/src/main/kotlin/app/modules";
+    const root = writeTree({
+      "modular-monolith.json": manifest([modules]),
+      ...moduleSkeleton(modules, ["orders", "catalog", "billing"], ".kt"),
+      [`${modules}/orders/features/Place.kt`]: [
+        "package app.modules.orders.features",
+        "import app.modules.catalog.contracts.CatalogApi",
+        "import app.modules.catalog.domain.Product as Item",
+        "/* outer /* nested */ app.modules.billing.domain */",
+        'val note = """raw app.modules.billing.domain "quoted""""',
+        'val hint = "see ${label("app.modules.billing.domain")} app.modules.billing.domain"',
+      ].join("\n"),
+    });
+    const result = runCheck({ manifestPath: path.join(root, "modular-monolith.json") });
+    assert.deepEqual(rulesOf(result), [`MM001 ${modules}/orders/features/Place.kt:3`]);
+  });
+
+  it("reads Kotlin templates, raw strings and nested comments", () => {
+    const values = (text) => lexSource(text, "kotlin").strings.map((s) => s.value);
+    assert.deepEqual(values('val a = "x ${f("}") + g { 1 }} y"; val b = "z"'), ['x ${f("}") + g { 1 }} y', "z"]);
+    assert.deepEqual(values('val a = """SELECT "Id" FROM users.users""""'), ['SELECT "Id" FROM users.users"']);
+    assert.deepEqual(values('val a = "a\\"b"'), ['a\\"b']);
+    assert.deepEqual(values('val a = "open ${x'), ["open ${x"]);
+    assert.deepEqual(values('val a = """open'), ["open"]);
+    assert.equal(values('val a = "line\nval b = 1').length, 1);
+    assert.equal(lexSource("/* a /* b */ c */ d", "kotlin").code.trim(), "d");
+    assert.equal(lexSource("/* open /* b */", "kotlin").code.trim(), "");
+  });
+
   it("finds Python plain imports, including several on one line", () => {
     const { refs } = extractReferences({
       text: "import a.b, c.d as e\n",

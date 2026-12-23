@@ -55,6 +55,15 @@ export const RUNTIMES = [
     verifyCmd: "./verify.ps1",
     verifySh: "./verify.sh",
   },
+  {
+    id: "kotlin",
+    label: "Kotlin",
+    stack: "Kotlin 2.5 · Ktor 3 · Coroutines · HikariCP + plain SQL",
+    channel: "Channel<Envelope>",
+    guardrail: "Konsist + SQL scanner + allWarningsAsErrors",
+    verifyCmd: "./verify.ps1",
+    verifySh: "./verify.sh",
+  },
 ];
 
 export const RUNTIME_IDS = RUNTIMES.map((r) => r.id);
@@ -173,6 +182,7 @@ export function getRuntimeDescriptor(id) {
     node: "typescript",
     py: "python",
     jvm: "java",
+    kt: "kotlin",
   };
   const target = aliases[normalized] ?? normalized;
   return RUNTIMES.find((r) => r.id === target) ?? null;
@@ -224,7 +234,7 @@ const WORDMARK = [
   "█   █ ▀▄▄▀ █  █ ▀▄▄▀ █▄▄▄ ▄█▄   █   █  █",
 ];
 
-const TAGLINE = "SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA";
+const TAGLINE = "SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA · KOTLIN";
 
 // One definition of the art: the plain lines are the coloured ones rendered without colour.
 function bannerLines(c) {

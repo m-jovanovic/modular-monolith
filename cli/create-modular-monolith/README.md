@@ -7,10 +7,10 @@
   ▀████ ████▀    █▄ ▄█ ▄▀▀▄ █▄ █ ▄▀▀▄ █    ▀█▀ ▀▀█▀▀ █  █
      ▀▀ ▀▀       █ ▀ █ █  █ █ ▀█ █  █ █     █    █   █▄▄█
                  █   █ ▀▄▄▀ █  █ ▀▄▄▀ █▄▄▄ ▄█▄   █   █  █
-                 SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA
+                 SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA · KOTLIN
 ```
 
-Scaffold a production-grade **Modular Monolith Software Factory** in **`.NET`, `Rust`, `Go`, `TypeScript`, `Python`, or `Java`**—promoted cleanly to your project root with **zero unused runtimes**:
+Scaffold a production-grade **Modular Monolith Software Factory** in **`.NET`, `Rust`, `Go`, `TypeScript`, `Python`, `Java`, or `Kotlin`**—promoted cleanly to your project root with **zero unused runtimes**:
 
 - **Strict Bounded Context Isolation**: every module has `Contracts` (integration events + read-only public API), `Domain`, `Features` (one file per use case) and `Database`, and other modules may only use its `Contracts`. Enforced by native architecture tests (NetArchTest, a Rust test crate, `go/ast`, the TypeScript compiler API, Python `ast`, ArchUnit)
 - **PostgreSQL 18 Schema-per-Module** (`0` tables in `public`, static `<schema>.<table>` SQL scanner)
@@ -31,6 +31,7 @@ npx create-modular-monolith@latest my-app --runtime dotnet --mode skeleton
 npx create-modular-monolith@latest my-app --runtime go --auth oidc --oidc-provider keycloak
 npx create-modular-monolith@latest my-app --runtime go --auth oidc --oidc-provider clerk --no-ui
 npx create-modular-monolith@latest my-app --runtime java --event-bus rabbitmq
+npx create-modular-monolith@latest my-app --runtime kotlin
 ```
 
 Also works with `npm create modular-monolith@latest`, `pnpm create modular-monolith`, and `bun create modular-monolith`.
@@ -39,7 +40,7 @@ Also works with `npm create modular-monolith@latest`, `pnpm create modular-monol
 
 | Flag | Values | Description |
 | :--- | :--- | :--- |
-| `-r, --runtime <lang>` | `dotnet`, `rust`, `go`, `typescript`, `python`, `java` | Promotes ONLY the chosen runtime to the project root. |
+| `-r, --runtime <lang>` | `dotnet`, `rust`, `go`, `typescript`, `python`, `java`, `kotlin` | Promotes ONLY the chosen runtime to the project root. |
 | `-m, --mode <mode>` | `reference` *(default)*, `skeleton` | `reference` includes all 5 commerce modules; `skeleton` strips down to `Users` + Common Kernel + `DOMAIN_BRIEF.md` for greenfield apps. |
 | `--skeleton` | — | Shorthand for `--mode skeleton`. |
 | `--auth <mode>` | `local-jwt` *(default)*, `oidc` | Configures built-in `Argon2id` + `HS512` JWT or external OIDC IdP. |
@@ -50,7 +51,7 @@ Also works with `npm create modular-monolith@latest`, `pnpm create modular-monol
 
 ## Check module boundaries in any repository
 
-`check` enforces the modular monolith rules on an existing codebase, in .NET, Rust, Go, TypeScript/JavaScript, Python and Java, from one manifest file. It needs only Node, runs in seconds, and does not build your code.
+`check` enforces the modular monolith rules on an existing codebase, in .NET, Rust, Go, TypeScript/JavaScript, Python, Java and Kotlin, from one manifest file. It needs only Node, runs in seconds, and does not build your code.
 
 ```sh
 npx create-modular-monolith@latest check --init   # writes a starter modular-monolith.json from your modules folders

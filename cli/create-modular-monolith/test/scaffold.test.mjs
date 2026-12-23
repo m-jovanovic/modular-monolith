@@ -238,7 +238,7 @@ describe("CLI argument parsing, help, and runCli flows", () => {
       if (stage === 0 && out.includes("Where should we create your Modular Monolith?")) {
         stage = 1;
         queueMicrotask(() => input.write(`${targetDir}\n`));
-      } else if (stage === 1 && out.includes("Select [1-6]")) {
+      } else if (stage === 1 && out.includes("Select [1-7]")) {
         stage = 2;
         queueMicrotask(() => input.write("3\n")); // go
       } else if (stage === 2 && out.includes("Select starting blueprint") && out.includes("Select [1-2]")) {
@@ -459,6 +459,8 @@ describe("commerce references in the template's tests", () => {
     ["TypeScript", 'import { Product, type Money as Price } from "../src/modules/catalog/domain/index.js";', "const p: Price = 1;", "const money = 1;"],
     ["Python", "from modular_monolith.modules.orders.domain import (Order, Customer as Buyer)", "Buyer()", "Customers()"],
     ["Java", "import io.modularmonolith.modules.inventory.domain.stock.StockItem;", "new StockItem();", "new StockItems();"],
+    ["Kotlin", "import io.modularmonolith.modules.shipments.domain.Shipment", "Shipment()", "Shipments()"],
+    ["Kotlin with an alias", "import io.modularmonolith.modules.catalog.domain.Product as Item", "Item()", "Items()"],
     ["Go with an alias", 'import (\n\tshipdomain "example.com/app/internal/modules/shipments/domain"\n)', "shipdomain.New()", "domain.New()"],
     ["Go without an alias", 'import (\n\t"example.com/app/internal/modules/catalog"\n)', "catalog.New()", "catalogue.New()"],
   ]) {

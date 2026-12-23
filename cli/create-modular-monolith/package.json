@@ -1,7 +1,7 @@
 {
   "name": "create-modular-monolith",
   "version": "1.6.0",
-  "description": "Scaffold a production-grade Modular Monolith Software Factory in .NET, Rust, Go, TypeScript, Python, or Java with PostgreSQL 18 schema isolation, Traefik v3, Grafana OpenTelemetry, and universal AI agent skills.",
+  "description": "Scaffold a production-grade Modular Monolith Software Factory in .NET, Rust, Go, TypeScript, Python, Java, or Kotlin with PostgreSQL 18 schema isolation, Traefik v3, Grafana OpenTelemetry, and universal AI agent skills.",
   "type": "module",
   "bin": {
     "create-modular-monolith": "bin/create-modular-monolith.mjs"
@@ -33,6 +33,7 @@
     "typescript",
     "python",
     "java",
+    "kotlin",
     "traefik",
     "opentelemetry",
     "grafana",

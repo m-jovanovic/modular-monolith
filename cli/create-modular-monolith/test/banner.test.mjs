@@ -14,13 +14,13 @@ import {
 } from "../src/banner.mjs";
 
 describe("banner module", () => {
-  it("exports all 6 runtime descriptors and matching IDs", () => {
-    assert.deepEqual(RUNTIME_IDS, ["dotnet", "rust", "go", "typescript", "python", "java"]);
+  it("exports all 7 runtime descriptors and matching IDs", () => {
+    assert.deepEqual(RUNTIME_IDS, ["dotnet", "rust", "go", "typescript", "python", "java", "kotlin"]);
     assert.deepEqual(
       RUNTIMES.map((r) => r.label),
-      [".NET", "Rust", "Go", "TypeScript", "Python", "Java"],
+      [".NET", "Rust", "Go", "TypeScript", "Python", "Java", "Kotlin"],
     );
-    assert.equal(RUNTIMES.length, 6);
+    assert.equal(RUNTIMES.length, 7);
     for (const rt of RUNTIMES) {
       assert.ok(rt.label);
       assert.ok(rt.stack);
@@ -48,6 +48,8 @@ describe("banner module", () => {
       ["py", "python"],
       ["java", "java"],
       ["jvm", "java"],
+      ["kotlin", "kotlin"],
+      ["kt", "kotlin"],
     ];
     for (const [input, expected] of cases) {
       const desc = getRuntimeDescriptor(input);
@@ -132,6 +134,6 @@ describe("banner module", () => {
     const rendered = renderBanner({ color: false });
     assert.equal(rendered, `\n${PLAIN_ASCII_LINES.join("\n")}\n`);
     const defaultRendered = renderBanner();
-    assert.ok(defaultRendered.includes("SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA"));
+    assert.ok(defaultRendered.includes("SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA · KOTLIN"));
   });
 });

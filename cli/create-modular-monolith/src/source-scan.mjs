@@ -24,7 +24,7 @@ export const LANGUAGE_BY_EXTENSION = {
   ".cjs": "typescript",
   ".py": "python",
   ".java": "java",
-  ".kt": "java",
+  ".kt": "kotlin",
 };
 
 export function languageForFile(filePath) {
@@ -76,6 +76,38 @@ export function lexSource(text, language) {
   // Where a string's value ends: before its closing quote, or at the end of an unterminated input.
   const closeOf = (valueStart, end) =>
     end === text.length && !/['"`]/.test(text[end - 1] ?? "") ? end : Math.max(valueStart, end - 1);
+  // A Kotlin "…" string: a `${…}` template expression may hold braces and quotes of its own.
+  const readKotlinString = (start) => {
+    let k = start + 1;
+    let depth = 0;
+    while (k < text.length) {
+      const ch = text[k];
+      if (ch === "\\") k += 2;
+      else if (depth === 0 && ch === '"') return k + 1;
+      else if (depth === 0 && ch === "\n") return k;
+      else if (depth === 0 && ch === "$" && text[k + 1] === "{") {
+        depth = 1;
+        k += 2;
+      } else if (depth > 0 && ch === '"') k = readKotlinString(k);
+      else {
+        if (depth > 0 && ch === "{") depth += 1;
+        else if (depth > 0 && ch === "}") depth -= 1;
+        k += 1;
+      }
+    }
+    return text.length;
+  };
+  // Kotlin block comments nest, so the first "*/" does not always end one.
+  const readNestedComment = (start) => {
+    const marker = /\/\*|\*\//g;
+    marker.lastIndex = start;
+    let depth = 0;
+    for (let m = marker.exec(text); m; m = marker.exec(text)) {
+      depth += m[0] === "/*" ? 1 : -1;
+      if (depth === 0) return marker.lastIndex;
+    }
+    return text.length;
+  };
   const readUntil = (start, terminator) => {
     const end = text.indexOf(terminator, start);
     return end === -1 ? text.length : end + terminator.length;
@@ -99,7 +131,7 @@ export function lexSource(text, language) {
       continue;
     }
     if (!hashComments && ch === "/" && next === "*") {
-      const end = readUntil(i + 2, "*/");
+      const end = language === "kotlin" ? readNestedComment(i) : readUntil(i + 2, "*/");
       blank(i, end);
       i = end;
       continue;
@@ -138,6 +170,21 @@ export function lexSource(text, language) {
       const close = text.indexOf(fence, i + n);
       const end = close === -1 ? text.length : close + n;
       pushString(i, end, i + n, close === -1 ? text.length : close);
+      i = end;
+      continue;
+    }
+    // Kotlin raw strings have no escapes; quotes right before the closing fence belong to the value.
+    if (language === "kotlin" && text.startsWith('"""', i)) {
+      let close = text.indexOf('"""', i + 3);
+      while (close !== -1 && text[close + 3] === '"') close += 1;
+      const end = close === -1 ? text.length : close + 3;
+      pushString(i, end, i + 3, close === -1 ? text.length : close);
+      i = end;
+      continue;
+    }
+    if (language === "kotlin" && ch === '"') {
+      const end = readKotlinString(i);
+      pushString(i, end, i + 1, closeOf(i + 1, end));
       i = end;
       continue;
     }
@@ -283,7 +330,7 @@ export function extractReferences({ text, language, filePath }) {
   const lineOf = makeLineLookup(text);
   const refs = [];
 
-  if (language === "csharp" || language === "java" || language === "rust") {
+  if (language === "csharp" || language === "java" || language === "kotlin" || language === "rust") {
     const addPath = (segments, line) => {
       if (language === "rust" && segments[0] === "super") {
         // Rust files other than mod.rs define a module below their parent folder.
