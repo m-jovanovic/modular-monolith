@@ -19,7 +19,7 @@
 
 # Modular Monolith — Polyglot Reference App & Agentic Software Factory
 
-The **Modular Monolith reference app** is a production-grade **Modular Monolith** baseline and **AI Software Factory**—implemented identically across **six backend languages**:
+The **Modular Monolith reference app** is a production-grade **Modular Monolith** baseline and **AI Software Factory**—implemented identically across **seven backend languages**:
 
 - **`.NET 11` (C# 15)** — `runtimes/dotnet/` *(default runtime · native C# 15 `union Result`)*
 - **`Rust`** — `runtimes/rust/` *(Cargo workspace with one `modular-monolith-modules` crate · Axum · SQLx · `tokio::sync::mpsc`)*
@@ -27,6 +27,7 @@ The **Modular Monolith reference app** is a production-grade **Modular Monolith*
 - **`TypeScript`** — `runtimes/typescript/` *(Node 26 LTS · Hono · `pg` · `BoundedAsyncChannel`)*
 - **`Python 3.15`** — `runtimes/python/` *(FastAPI · `psycopg` v3 Async Pool · `asyncio.Queue`)*
 - **`Java 27`** — `runtimes/java/` *(Spring Boot 4.2 · Virtual Threads · `JdbcTemplate` · `ArchUnit`)*
+- **`Kotlin 2.5`** — `runtimes/kotlin/` *(Ktor · Coroutines · `Channel` · HikariCP + plain SQL)*
 
 ---
 
@@ -46,7 +47,7 @@ npx create-modular-monolith@latest my-app --runtime go --auth oidc --no-ui
 
 ---
 
-## Architectural Guarantees Across All 6 Languages
+## Architectural Guarantees Across All 7 Languages
 
 Every runtime shares **the exact same architecture, infrastructure, HTTP API surface, database schemas, observability pipeline, React 19 UI, and automated architectural guardrails**:
 - **PostgreSQL 18 Schema-per-Module Isolation** (`users`, `catalog`, `inventory`, `orders`, `shipments` — zero tables in `public`, verified statically and at runtime, with cross-language compatible `Argon2id` password hashes and schemas)
@@ -64,9 +65,9 @@ Every runtime shares **the exact same architecture, infrastructure, HTTP API sur
 ```mermaid
 flowchart TB
     Web["React 19 + TailwindCSS v4 Console (web :3000)"] --> GW["Traefik v3 Edge Gateway (:5000)\nPer-Module Strangler-Fig Routers + OTLP"]
-    GW --> Api["API Host (:8080)\nAPP_RUNTIME = dotnet | rust | go | typescript | python | java"]
+    GW --> Api["API Host (:8080)\nAPP_RUNTIME = dotnet | rust | go | typescript | python | java | kotlin"]
 
-    subgraph Monolith["Single Deployable Process (Identical Across All 6 Languages)"]
+    subgraph Monolith["Single Deployable Process (Identical Across All 7 Languages)"]
         Api --> Users["Users Module (users)"]
         Api --> Catalog["Catalog Module (catalog)"]
         Api --> Inventory["Inventory Module (inventory)"]
@@ -109,6 +110,7 @@ flowchart TB
    APP_RUNTIME=typescript docker compose up -d --build
    APP_RUNTIME=python docker compose up -d --build
    APP_RUNTIME=java docker compose up -d --build
+   APP_RUNTIME=kotlin docker compose up -d --build
    ```
    Without a `.env`, Compose runs with `ASPNETCORE_ENVIRONMENT=Production`, and every runtime then refuses to start with the built-in development JWT key: set `JWT_SECRET_KEY` to a random secret of at least 64 bytes, or use the `.env.example` defaults for local work.
 
@@ -163,17 +165,17 @@ Use **Workspace account** in the sidebar to sign in with credentials or switch a
 ## Local Development, Guardrails & Polyglot Conformance Gates
 
 ```powershell
-# Fast inner-loop gate (.NET 11 default, or -Runtime <rust|go|typescript|python|java|all>)
+# Fast inner-loop gate (.NET 11 default, or -Runtime <rust|go|typescript|python|java|kotlin|all>)
 ./scripts/verify.ps1 -Fast -SkipWeb
 ./scripts/verify.ps1 -Runtime all -Fast -SkipWeb
 
 # Full .NET 11 verification gate (Testcontainers PostgreSQL 18 + React UI build)
 ./scripts/verify.ps1
 
-# Unified Black-Box Conformance Suite across ALL 6 language containers against PostgreSQL 18
+# Unified Black-Box Conformance Suite across ALL 7 language containers against PostgreSQL 18
 ./scripts/verify.ps1 -Runtime all -Conformance
 
-# Inspect all 6 runtimes or run the <200ms cross-language SQL schema auditor directly
+# Inspect all 7 runtimes or run the <200ms cross-language SQL schema auditor directly
 dotnet run scripts/PolyglotCli.cs -- list
 dotnet run scripts/PolyglotCli.cs -- audit-sql --runtime all
 ```

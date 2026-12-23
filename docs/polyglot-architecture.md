@@ -1,6 +1,6 @@
 # Polyglot Modular Monolith Architecture — Invariant Core + Thin Language Harness
 
-The reference app applies the **exact same Modular Monolith architecture, PostgreSQL 18 schema isolation, topic pub/sub through an outbox, an event bus (in-memory bounded channels or RabbitMQ) and an inbox, OpenTelemetry observability, HTTP API surface, and automated architectural guardrails** across six backend languages:
+The reference app applies the **exact same Modular Monolith architecture, PostgreSQL 18 schema isolation, topic pub/sub through an outbox, an event bus (in-memory bounded channels or RabbitMQ) and an inbox, OpenTelemetry observability, HTTP API surface, and automated architectural guardrails** across seven backend languages:
 
 1. **`.NET 11` (C# 15)** — `runtimes/dotnet/` *(default runtime)*
 2. **`Rust`** — `runtimes/rust/` *(Cargo Workspace: common crates + one `modular-monolith-modules` crate · Axum · SQLx · Tokio Bounded MPSC)*
@@ -8,6 +8,7 @@ The reference app applies the **exact same Modular Monolith architecture, Postgr
 4. **`TypeScript`** — `runtimes/typescript/` *(Node 26 · Hono · `pg` · `BoundedAsyncChannel`)*
 5. **`Python 3.15`** — `runtimes/python/` *(FastAPI · `psycopg` v3 Async Pool · `asyncio.Queue`)*
 6. **`Java 27`** — `runtimes/java/` *(Spring Boot 4.2 · Virtual Threads · `JdbcTemplate` · `LinkedBlockingQueue`)*
+7. **`Kotlin 2.5`** — `runtimes/kotlin/` *(Ktor · Coroutines · `Channel` · HikariCP + plain SQL)*
 
 ---
 
@@ -20,7 +21,7 @@ flowchart TB
     Web["Shared React 19 + TailwindCSS v4 Console (web :3000)"] --> GW["Traefik v3 Edge Gateway (:5000)\nPer-Module Strangler-Fig Routers + OTLP Spans"]
     GW --> Contract["Identical 46-Endpoint HTTP + RFC 9457 ProblemDetails Contract (:8080)"]
 
-    subgraph Swap["Drop-In Monolith Host (APP_RUNTIME=dotnet|rust|go|typescript|python|java)"]
+    subgraph Swap["Drop-In Monolith Host (APP_RUNTIME=dotnet|rust|go|typescript|python|java|kotlin)"]
         Contract --> M1["Users (users)"]
         Contract --> M2["Catalog (catalog)"]
         Contract --> M3["Inventory (inventory)"]
@@ -35,9 +36,9 @@ flowchart TB
 ```
 
 ### What Never Changes (The 80% Invariant Core)
-- **Bounded Contexts**: `Users`, `Catalog`, `Inventory`, `Orders`, and `Shipments`, each with a public `Contracts` surface (integration events + `Catalog`'s read-only public API) and private `Domain`, `Features`, and `Database` parts. All six runtimes use this shape.
+- **Bounded Contexts**: `Users`, `Catalog`, `Inventory`, `Orders`, and `Shipments`, each with a public `Contracts` surface (integration events + `Catalog`'s read-only public API) and private `Domain`, `Features`, and `Database` parts. All seven runtimes use this shape.
 - **PostgreSQL 18 Schema-per-Module**: Every module owns an exclusive schema (`users`, `catalog`, `inventory`, `orders`, `shipments`) with its own `outbox_messages`, `outbox_message_consumers`, `inbox_messages`, `inbox_message_consumers`, and migration history. **`public` contains zero base tables.**
-- **Cross-Runtime Cryptography & Auth**: `Argon2id` PHC hashes (`m=19456`, `t=2`, `p=1`) and `HS512` JWTs / external OIDC JIT provisioning work identically across all 6 runtimes—you can register a user or place an order in `.NET 11` and hot-swap `APP_RUNTIME=rust` against the same PostgreSQL volume without re-seeding.
+- **Cross-Runtime Cryptography & Auth**: `Argon2id` PHC hashes (`m=19456`, `t=2`, `p=1`) and `HS512` JWTs / external OIDC JIT provisioning work identically across all 7 runtimes—you can register a user or place an order in `.NET 11` and hot-swap `APP_RUNTIME=rust` against the same PostgreSQL volume without re-seeding.
 - **Deterministic `FOR UPDATE` Stock Locking**: Contended multi-line reservations sort `product_id` ascending and lock `inventory.stock_items` with `FOR UPDATE` inside an all-or-nothing transaction, guaranteeing zero deadlocks and zero overselling under concurrent checkout bursts.
 - **W3C `traceparent` Propagation**: Incoming trace context starts at the Traefik v3 gateway (`ModularMonolith.Gateway`), is persisted into `<schema>.outbox_messages.trace_parent`, and links across outbox dispatch, the event bus (either transport) and the inbox claim into the local Grafana OpenTelemetry LGTM stack (`http://localhost:3001`, queryable by agents via `mcp/grafana` or TraceQL/LogQL/PromQL).
 
@@ -45,15 +46,15 @@ flowchart TB
 
 ## 2. Thin Language Harness Matrix (The 20% Adapter Layer)
 
-| Capability | `.NET 11` (`runtimes/dotnet/`) | `Rust` (`runtimes/rust/`) | `Go 1.27` (`runtimes/go/`) | `TypeScript` (`runtimes/typescript/`) | `Python 3.15` (`runtimes/python/`) | `Java 27` (`runtimes/java/`) |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Module Boundary Unit** | Namespaces in folders of the `ModularMonolith.Api` project (`runtimes/dotnet/src/Api/Modules/<M>`) | `crates/modules/src/<m>/{contracts,domain,features,database}` folders of the `modular-monolith-modules` crate | `internal/modules/<m>/{contracts,domain,features,database}` packages | `src/modules/<m>/{contracts,domain,features,database}` directories | `modular_monolith.modules.<m>.{contracts,domain,features,database}` packages | `io.modularmonolith.modules.<m>.{contracts,domain,features,database}` packages |
-| **HTTP Host** | ASP.NET Core Minimal API | `axum` 0.8 + `tower-http` | `net/http` (`ServeMux`) | `Hono` (`@hono/node-server`) | `FastAPI` + `uvicorn` | Spring Boot 4.2 MVC |
-| **PostgreSQL Driver** | Dapper + `Npgsql` (EF Core 11 migrations) | `sqlx` (`postgres`) | `jackc/pgx/v5` (`pgxpool`) | `pg` | `psycopg` v3 `AsyncConnectionPool` | `JdbcTemplate` + `postgresql` |
-| **Bounded Topic Queue** | `System.Threading.Channels` | `tokio::sync::mpsc::channel` | Buffered `chan Envelope` | `BoundedAsyncChannel<T>` | `asyncio.Queue(maxsize)` | `LinkedBlockingQueue<T>` + Virtual Threads |
-| **Architecture Guardrail** | `NetArchTest.Rules` namespace rules + `.csproj` reference graph check (56 test cases in all) | `architecture-tests` (module path + crate graph checks) | `go/parser` + `go/ast` | TypeScript Compiler API (`ts.createSourceFile`) | Python `ast` Import Scanner | `ArchUnit` (`archunit-junit5`) |
-| **Static SQL Guardrail** | `SchemaPerModuleTests` + `PolyglotCli.cs` | Rust SQL Literal Scanner + `PolyglotCli.cs` | Go AST SQL Scanner + `PolyglotCli.cs` | TS Template/Literal SQL Scanner + `PolyglotCli.cs` | Python AST SQL Scanner + `PolyglotCli.cs` | Java Source SQL Scanner + `PolyglotCli.cs` |
-| **Zero-Warning Gate** | `TreatWarningsAsErrors` + `SonarAnalyzer` | `cargo clippy -- -D warnings` | `go vet ./...` | `tsc --noEmit` (`strict: true`) | `ruff check` + `compileall` | `javac -Xlint:all -Werror` |
+| Capability | `.NET 11` (`runtimes/dotnet/`) | `Rust` (`runtimes/rust/`) | `Go 1.27` (`runtimes/go/`) | `TypeScript` (`runtimes/typescript/`) | `Python 3.15` (`runtimes/python/`) | `Java 27` (`runtimes/java/`) | `Kotlin 2.5` (`runtimes/kotlin/`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Module Boundary Unit** | Namespaces in folders of the `ModularMonolith.Api` project (`runtimes/dotnet/src/Api/Modules/<M>`) | `crates/modules/src/<m>/{contracts,domain,features,database}` folders of the `modular-monolith-modules` crate | `internal/modules/<m>/{contracts,domain,features,database}` packages | `src/modules/<m>/{contracts,domain,features,database}` directories | `modular_monolith.modules.<m>.{contracts,domain,features,database}` packages | `io.modularmonolith.modules.<m>.{contracts,domain,features,database}` packages | `io.modularmonolith.modules.<m>.{contracts,domain,features,database}` packages |
+| **HTTP Host** | ASP.NET Core Minimal API | `axum` 0.8 + `tower-http` | `net/http` (`ServeMux`) | `Hono` (`@hono/node-server`) | `FastAPI` + `uvicorn` | Spring Boot 4.2 MVC | `Ktor` 3 (Netty) |
+| **PostgreSQL Driver** | Dapper + `Npgsql` (EF Core 11 migrations) | `sqlx` (`postgres`) | `jackc/pgx/v5` (`pgxpool`) | `pg` | `psycopg` v3 `AsyncConnectionPool` | `JdbcTemplate` + `postgresql` | HikariCP + `postgresql` JDBC on a bounded dispatcher |
+| **Bounded Topic Queue** | `System.Threading.Channels` | `tokio::sync::mpsc::channel` | Buffered `chan Envelope` | `BoundedAsyncChannel<T>` | `asyncio.Queue(maxsize)` | `LinkedBlockingQueue<T>` + Virtual Threads | `kotlinx.coroutines` `Channel<T>` |
+| **Architecture Guardrail** | `NetArchTest.Rules` namespace rules + `.csproj` reference graph check (56 test cases in all) | `architecture-tests` (module path + crate graph checks) | `go/parser` + `go/ast` | TypeScript Compiler API (`ts.createSourceFile`) | Python `ast` Import Scanner | `ArchUnit` (`archunit-junit5`) | `Konsist` |
+| **Static SQL Guardrail** | `SchemaPerModuleTests` + `PolyglotCli.cs` | Rust SQL Literal Scanner + `PolyglotCli.cs` | Go AST SQL Scanner + `PolyglotCli.cs` | TS Template/Literal SQL Scanner + `PolyglotCli.cs` | Python AST SQL Scanner + `PolyglotCli.cs` | Java Source SQL Scanner + `PolyglotCli.cs` | Kotlin Source SQL Scanner + `PolyglotCli.cs` |
+| **Zero-Warning Gate** | `TreatWarningsAsErrors` + `SonarAnalyzer` | `cargo clippy -- -D warnings` | `go vet ./...` | `tsc --noEmit` (`strict: true`) | `ruff check` + `compileall` | `javac -Xlint:all -Werror` | `allWarningsAsErrors` |
 
 ---
 
@@ -66,12 +67,13 @@ Every runtime also ships the RabbitMQ transport: add `EVENTBUS_TRANSPORT=RabbitM
 # Default (.NET 11)
 docker compose up -d --build
 
-# Run the exact same stack powered by Rust, Go, TypeScript, Python, or Java 27:
+# Run the exact same stack powered by Rust, Go, TypeScript, Python, Java 27, or Kotlin:
 APP_RUNTIME=rust docker compose up -d --build
 APP_RUNTIME=go docker compose up -d --build
 APP_RUNTIME=typescript docker compose up -d --build
 APP_RUNTIME=python docker compose up -d --build
 APP_RUNTIME=java docker compose up -d --build
+APP_RUNTIME=kotlin docker compose up -d --build
 ```
 
 ### Run Inner-Loop Guardrails & Unit Tests Per Language
@@ -82,6 +84,7 @@ APP_RUNTIME=java docker compose up -d --build
 ./scripts/verify.ps1 -Runtime typescript -Fast -SkipWeb
 ./scripts/verify.ps1 -Runtime python -Fast -SkipWeb
 ./scripts/verify.ps1 -Runtime java -Fast -SkipWeb
+./scripts/verify.ps1 -Runtime kotlin -Fast -SkipWeb
 ./scripts/verify.ps1 -Runtime all -Fast -SkipWeb
 ```
 
@@ -106,7 +109,7 @@ APP_RUNTIME=java docker compose up -d --build
 Set `APP_CONFORMANCE_EVENT_BUS=rabbitmq` to run the suite over RabbitMQ (CI runs it on the in-memory bus).
 
 ```powershell
-# Verify a single runtime or all 6 runtimes end-to-end:
+# Verify a single runtime or all 7 runtimes end-to-end:
 ./scripts/verify.ps1 -Runtime rust -Fast -SkipWeb -Conformance
 ./scripts/verify.ps1 -Runtime all -Conformance
 ```

@@ -25,7 +25,7 @@ runtimes/dotnet/                          # The .NET runtime, laid out like the 
     └── ModularMonolith.IntegrationTests            # Testcontainers PostgreSQL 18 sagas, readiness & race proofs
 ```
 
-Shared by all six runtimes at the repository root: `tests/ModularMonolith.ConformanceTests` (the black-box suite, with its own `Directory.Build.props` and `Directory.Packages.props`), `web/` (React 19 + TypeScript + Vite + TailwindCSS v4 console), `scripts/`, `infra/`, `cli/` and `docker-compose.yml`.
+Shared by all seven runtimes at the repository root: `tests/ModularMonolith.ConformanceTests` (the black-box suite, with its own `Directory.Build.props` and `Directory.Packages.props`), `web/` (React 19 + TypeScript + Vite + TailwindCSS v4 console), `scripts/`, `infra/`, `cli/` and `docker-compose.yml`.
 
 ## 2. Dependency Direction Inside Every Module
 
