@@ -6,6 +6,12 @@ param(
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $MountPath = $ScriptDir -replace '\\', '/'
+# The architecture tests compare the modules with the manifest at the repository root, above the mounted runtime.
+$Manifest = Join-Path $ScriptDir '../../modular-monolith.json'
+$ManifestMount = @()
+if (Test-Path $Manifest) {
+    $ManifestMount = @('-v', "$((Resolve-Path $Manifest).Path -replace '\\', '/'):/modular-monolith.json:ro")
+}
 $HasLocalGradle = $null -ne (Get-Command gradle -ErrorAction SilentlyContinue)
 
 if ($Fast) {
@@ -26,6 +32,7 @@ if ($Fast) {
     else {
         Write-Host "Local 'gradle' not found; executing inside Docker (gradle:9.8.1-jdk27) with modular-monolith-gradle-cache..." -ForegroundColor DarkGray
         & docker run --rm `
+            @ManifestMount `
             -v "${MountPath}:/workspace" `
             -v "modular-monolith-gradle-cache:/home/gradle/.gradle" `
             -w /workspace `
@@ -161,6 +168,7 @@ try {
 
             & docker run --rm `
                 --network $NetName `
+                @ManifestMount `
                 -v "${MountPath}:/workspace" `
                 -v "modular-monolith-gradle-cache:/home/gradle/.gradle" `
                 -w /workspace `
@@ -185,6 +193,7 @@ try {
                 @NetworkArgs `
                 -e APP_TEST_RABBITMQ_URL `
                 @DockerEnvArgs `
+                @ManifestMount `
                 -v "${MountPath}:/workspace" `
                 -v "modular-monolith-gradle-cache:/home/gradle/.gradle" `
                 -w /workspace `

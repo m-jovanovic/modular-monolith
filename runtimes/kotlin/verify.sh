@@ -12,6 +12,12 @@ for arg in "$@"; do
     esac
 done
 
+# The architecture tests compare the modules with the manifest at the repository root, above the mounted runtime.
+MANIFEST_MOUNT=()
+if [ -f "$SCRIPT_DIR/../../modular-monolith.json" ]; then
+    MANIFEST_MOUNT=(-v "$(cd "$SCRIPT_DIR/../.." && pwd)/modular-monolith.json:/modular-monolith.json:ro")
+fi
+
 HAS_LOCAL_GRADLE=false
 if command -v gradle >/dev/null 2>&1; then
     HAS_LOCAL_GRADLE=true
@@ -24,6 +30,7 @@ if [ "$FAST" = true ]; then
     else
         echo "Local 'gradle' not found; executing inside Docker (gradle:9.8.1-jdk27) with modular-monolith-gradle-cache..."
         docker run --rm \
+            ${MANIFEST_MOUNT[@]+"${MANIFEST_MOUNT[@]}"} \
             -v "${SCRIPT_DIR}:/workspace" \
             -v "modular-monolith-gradle-cache:/home/gradle/.gradle" \
             -w /workspace \
@@ -161,6 +168,7 @@ else
 
         docker run --rm \
             --network "$NET_NAME" \
+            ${MANIFEST_MOUNT[@]+"${MANIFEST_MOUNT[@]}"} \
             -v "${SCRIPT_DIR}:/workspace" \
             -v "modular-monolith-gradle-cache:/home/gradle/.gradle" \
             -w /workspace \
@@ -179,6 +187,7 @@ else
         docker run --rm \
             --add-host=host.docker.internal:host-gateway \
             "${ENV_ARGS[@]}" \
+            ${MANIFEST_MOUNT[@]+"${MANIFEST_MOUNT[@]}"} \
             -v "${SCRIPT_DIR}:/workspace" \
             -v "modular-monolith-gradle-cache:/home/gradle/.gradle" \
             -w /workspace \
