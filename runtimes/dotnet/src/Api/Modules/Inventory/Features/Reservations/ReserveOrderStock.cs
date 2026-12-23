@@ -38,20 +38,16 @@ internal sealed class ReserveOrderStockCommandHandler(
 
     private async Task<Result> ReserveAsync(ReserveOrderStockCommand command, CancellationToken cancellationToken)
     {
-        if (await db.LockOrderAndCheckCancelledOrReservedAsync(command.OrderId, cancellationToken))
+        (bool nothingToReserve, IReadOnlyDictionary<Guid, StockItem> lockedItems) = await db.LockOrderAndStockAsync(
+            command.OrderId,
+            [.. command.Lines.Select(l => l.ProductId)],
+            cancellationToken);
+        if (nothingToReserve)
         {
             return Result.Success();
         }
 
         DateTime utcNow = timeProvider.GetUtcNow().UtcDateTime;
-        Guid[] distinctProductIds = command.Lines
-            .Select(l => l.ProductId)
-            .Distinct()
-            .OrderBy(id => id)
-            .ToArray();
-
-        IReadOnlyDictionary<Guid, StockItem> lockedItems =
-            await db.GetStockItemsForUpdateAsync(distinctProductIds, cancellationToken);
 
         // First verify availability across all lines before mutating
         List<string> shortages = [];

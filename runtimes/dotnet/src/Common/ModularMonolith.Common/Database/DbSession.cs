@@ -100,11 +100,24 @@ public sealed class DbSession(NpgsqlDataSource dataSource) : IAsyncDisposable, I
     /// </summary>
     public async Task<T> LockAndQueryAsync<T>(string lockSql, string sql, object parameters, CancellationToken cancellationToken)
     {
-        NpgsqlConnection connection = await GetReadyConnectionAsync(cancellationToken);
-        await using SqlMapper.GridReader results =
-            await connection.QueryMultipleAsync(Command($"{lockSql};\n{sql}", parameters, cancellationToken));
-        await results.ReadAsync();
+        await using SqlMapper.GridReader results = await QueryAfterLockAsync(lockSql, sql, parameters, cancellationToken);
         return await results.ReadSingleAsync<T>();
+    }
+
+    /// <summary>
+    /// Like <see cref="LockAndQueryAsync{T}"/>, with the rows of <paramref name="rowsSql"/> read in the same round trip.
+    /// </summary>
+    public async Task<(T State, List<TRow> Rows)> LockAndQueryAsync<T, TRow>(
+        string lockSql,
+        string sql,
+        string rowsSql,
+        object parameters,
+        CancellationToken cancellationToken)
+    {
+        await using SqlMapper.GridReader results =
+            await QueryAfterLockAsync(lockSql, $"{sql};\n{rowsSql}", parameters, cancellationToken);
+        T state = await results.ReadSingleAsync<T>();
+        return (state, (await results.ReadAsync<TRow>()).AsList());
     }
 
     public async Task<int> ExecuteAsync(string sql, object? parameters, CancellationToken cancellationToken)
@@ -156,6 +169,19 @@ public sealed class DbSession(NpgsqlDataSource dataSource) : IAsyncDisposable, I
 
     private CommandDefinition Command(string sql, object? parameters, CancellationToken cancellationToken) =>
         new(sql, parameters, _transaction, cancellationToken: cancellationToken);
+
+    private async Task<SqlMapper.GridReader> QueryAfterLockAsync(
+        string lockSql,
+        string sql,
+        object parameters,
+        CancellationToken cancellationToken)
+    {
+        NpgsqlConnection connection = await GetReadyConnectionAsync(cancellationToken);
+        SqlMapper.GridReader results =
+            await connection.QueryMultipleAsync(Command($"{lockSql};\n{sql}", parameters, cancellationToken));
+        await results.ReadAsync();
+        return results;
+    }
 
     /// <summary>The connection, with every queued write sent.</summary>
     private async ValueTask<NpgsqlConnection> GetReadyConnectionAsync(CancellationToken cancellationToken)

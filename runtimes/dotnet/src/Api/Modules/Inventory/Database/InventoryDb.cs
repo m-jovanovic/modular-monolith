@@ -15,6 +15,16 @@ internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbCon
 {
     private const string LockOrderSql = "SELECT pg_advisory_xact_lock(hashtextextended(@orderId::text, 0))";
 
+    private const string StockItemsForUpdateSql =
+        """
+        SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, reorder_threshold,
+               is_discontinued, updated_at_utc
+        FROM inventory.stock_items
+        WHERE product_id = ANY(@productIds)
+        ORDER BY product_id
+        FOR UPDATE
+        """;
+
     public DbSession Session => session;
 
     /// <summary>Serializes reserve, release and dispatch for one order inside the current transaction.</summary>
@@ -22,18 +32,26 @@ internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbCon
         session.ExecuteAsync(LockOrderSql, new { orderId }, cancellationToken);
 
     /// <summary>
-    /// Takes the lock of <see cref="LockOrderAsync"/> and returns whether there is nothing left to reserve for the
-    /// order: it was cancelled first, or it already has its reservation.
+    /// Everything a reservation decides on, in one round trip: takes the lock of <see cref="LockOrderAsync"/>, says
+    /// whether there is nothing left to reserve for the order (it was cancelled first, or it already has its
+    /// reservation), and locks the stock of its products.
     /// </summary>
-    public Task<bool> LockOrderAndCheckCancelledOrReservedAsync(Guid orderId, CancellationToken cancellationToken) =>
-        session.LockAndQueryAsync<bool>(
+    public async Task<(bool NothingToReserve, IReadOnlyDictionary<Guid, StockItem> Stock)> LockOrderAndStockAsync(
+        Guid orderId,
+        IReadOnlyCollection<Guid> productIds,
+        CancellationToken cancellationToken)
+    {
+        (bool nothingToReserve, List<StockItem> stock) = await session.LockAndQueryAsync<bool, StockItem>(
             LockOrderSql,
             """
             SELECT EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id = @orderId)
                 OR EXISTS (SELECT 1 FROM inventory.stock_reservations WHERE order_id = @orderId)
             """,
-            new { orderId },
+            StockItemsForUpdateSql,
+            new { orderId, productIds = productIds.Distinct().ToArray() },
             cancellationToken);
+        return (nothingToReserve, stock.ToDictionary(s => s.ProductId));
+    }
 
     public Task RecordCancellationAsync(Guid orderId, CancellationToken cancellationToken) =>
         session.ExecuteAsync(
@@ -73,14 +91,7 @@ internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbCon
         }
 
         List<StockItem> locked = await session.QueryAsync<StockItem>(
-            """
-            SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, reorder_threshold,
-                   is_discontinued, updated_at_utc
-            FROM inventory.stock_items
-            WHERE product_id = ANY(@productIds)
-            ORDER BY product_id
-            FOR UPDATE
-            """,
+            StockItemsForUpdateSql,
             new { productIds = productIds.Distinct().ToArray() },
             cancellationToken);
 
