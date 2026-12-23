@@ -43,14 +43,33 @@ pub async fn insert_outbox_events(
     if events.is_empty() {
         return Ok(false);
     }
+    let table = qualified_table(schema, "outbox_messages");
+    // Nearly every write raises one event, and a plain insert costs PostgreSQL about half of what the
+    // array form below does for a single row.
+    if let [event] = events {
+        let sql = format!(
+            "INSERT INTO {table} (id, type, content, trace_parent, occurred_on_utc) \
+             VALUES ($1, $2, $3, $4, $5)"
+        );
+        sqlx::query(AssertSqlSafe(sql))
+            .bind(event.id)
+            .bind(outbox_wire_name(&event.event_type))
+            .bind(&event.content)
+            .bind(current_trace_parent())
+            .bind(event.occurred_on_utc)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| AppError::failure("Outbox.InsertFailed", e.to_string()))?;
+        return Ok(true);
+    }
+
+    // Several events in one statement: one round trip whatever the number of them.
     let sql = format!(
-        "INSERT INTO {} (id, type, content, trace_parent, occurred_on_utc) \
+        "INSERT INTO {table} (id, type, content, trace_parent, occurred_on_utc) \
          SELECT m.id, m.type, m.content, $4::text, m.occurred_on_utc \
          FROM unnest($1::uuid[], $2::text[], $3::jsonb[], $5::timestamptz[]) \
-           AS m(id, type, content, occurred_on_utc)",
-        qualified_table(schema, "outbox_messages")
+           AS m(id, type, content, occurred_on_utc)"
     );
-    // All events in one statement: one round trip whatever the number of them.
     sqlx::query(AssertSqlSafe(sql))
         .bind(events.iter().map(|e| e.id).collect::<Vec<_>>())
         .bind(

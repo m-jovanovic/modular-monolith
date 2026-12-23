@@ -49,7 +49,7 @@ export function lexSource(text, language) {
     }
   };
   const pushString = (start, end, valueStart, valueEnd) => {
-    strings.push({ value: text.slice(valueStart, valueEnd), offset: start });
+    strings.push({ value: text.slice(valueStart, valueEnd), offset: start, end });
     blank(start, end);
   };
   // Reads a quoted string with backslash escapes; returns the index after the closing quote.
@@ -355,8 +355,52 @@ export function extractReferences({ text, language, filePath }) {
     }
   }
 
-  return {
-    refs,
-    strings: strings.map((s) => ({ value: s.value, line: lineOf(s.offset) })),
-  };
+  return { refs, strings: joinStrings(strings, code, language, lineOf) };
+}
+
+// What may stand between two literals of one concatenated string: `+`, with any
+// names, member accesses and simple calls joined in, as in `"a" + COLUMNS + where() + "b"`.
+const CONCATENATION_RE = /^\s*\+\s*(?:[\w.]+(?:\([\w\s.,]*\)|\[[\w\s.]*\])*\s*\+\s*)*$/;
+
+/**
+ * Joins the literals that the source concatenates into one string, so a query
+ * split over several of them is read whole. A value that is only known at run
+ * time becomes `?`. Newlines between literals are kept, so lines still match.
+ */
+function joinStrings(strings, code, language, lineOf) {
+  const macros = language === "rust" ? concatMacros(code) : [];
+  const joined = [];
+  let previous = null;
+  let depth = 0; // Open brackets before the current literal; Python joins adjacent literals across lines inside them.
+  for (const s of strings) {
+    const gap = code.slice(previous?.end ?? 0, s.offset);
+    for (const ch of gap) {
+      if ("([{".includes(ch)) depth += 1;
+      else if (")]}".includes(ch)) depth -= 1;
+    }
+    const isJoined = previous && (
+      CONCATENATION_RE.test(gap) ||
+      (language === "python" && /^\s*$/.test(gap) && (depth > 0 || !gap.includes("\n"))) ||
+      macros.some(([start, end]) => previous.offset > start && s.offset < end)
+    );
+    if (isJoined) {
+      joined.at(-1).value += gap.replace(/[^\n]/g, "") + (/\w/.test(gap) ? "?" : "") + s.value;
+    } else {
+      joined.push({ value: s.value, line: lineOf(s.offset) });
+    }
+    previous = s;
+  }
+  return joined;
+}
+
+/** The source ranges of Rust `concat!(...)` calls, including nested parentheses. */
+function concatMacros(code) {
+  return [...code.matchAll(/\bconcat!\s*\(/g)].map((m) => {
+    let end = m.index + m[0].length;
+    for (let depth = 1; depth > 0 && end < code.length; end++) {
+      if (code[end] === "(") depth += 1;
+      else if (code[end] === ")") depth -= 1;
+    }
+    return [m.index, end];
+  });
 }
