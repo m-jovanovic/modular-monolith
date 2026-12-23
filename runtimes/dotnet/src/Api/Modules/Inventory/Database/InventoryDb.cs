@@ -25,9 +25,6 @@ internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbCon
         FOR UPDATE
         """;
 
-    /// <summary>What <see cref="LockOrdersAndStockAsync"/> read for the current transaction, the only one of its scope.</summary>
-    private (HashSet<Guid> OrdersWithNothingToReserve, Dictionary<Guid, StockItem> Stock)? _group;
-
     public DbSession Session => session;
 
     /// <summary>Serializes reserve, release and dispatch for one order inside the current transaction.</summary>
@@ -44,15 +41,6 @@ internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbCon
         IReadOnlyCollection<Guid> productIds,
         CancellationToken cancellationToken)
     {
-        if (_group is { } group)
-        {
-            // Every row is locked, so only this transaction changes it, and always through these same objects.
-            // The first event of an order decides its reservation: a second one finds nothing left to reserve.
-            return (
-                !group.OrdersWithNothingToReserve.Add(orderId),
-                productIds.Distinct().Where(group.Stock.ContainsKey).ToDictionary(id => id, id => group.Stock[id]));
-        }
-
         (bool nothingToReserve, List<StockItem> stock) = await session.LockAndQueryAsync<bool, StockItem>(
             LockOrderSql,
             """
@@ -66,27 +54,19 @@ internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbCon
     }
 
     /// <summary>
-    /// Does the work of <see cref="LockOrderAndStockAsync"/> for several orders in one round trip, and lets it answer
-    /// from memory for the rest of the transaction. The locks are taken in the order a single reservation takes them
-    /// (the orders, then the stock) and sorted within each.
+    /// Takes the locks of <see cref="LockOrderAndStockAsync"/> for several orders at once, in the same order as a
+    /// single reservation takes them (the orders, then the stock) and sorted within each.
     /// </summary>
-    public async Task LockOrdersAndStockAsync(Guid[] orderIds, Guid[] productIds, CancellationToken cancellationToken)
-    {
-        (List<Guid> ordersWithNothingToReserve, List<StockItem> stock) = await session.LockAndQueryManyAsync<Guid, StockItem>(
+    public Task LockOrdersAndStockAsync(Guid[] orderIds, Guid[] productIds, CancellationToken cancellationToken) =>
+        session.ExecuteAsync(
             """
             SELECT pg_advisory_xact_lock(o.lock_key)
-            FROM (SELECT hashtextextended(unnest(@orderIds)::text, 0) AS lock_key ORDER BY lock_key) AS o
+            FROM (SELECT hashtextextended(unnest(@orderIds)::text, 0) AS lock_key ORDER BY lock_key) AS o;
+
+            SELECT id FROM inventory.stock_items WHERE product_id = ANY(@productIds) ORDER BY product_id FOR UPDATE
             """,
-            """
-            SELECT order_id FROM inventory.cancelled_orders WHERE order_id = ANY(@orderIds)
-            UNION
-            SELECT order_id FROM inventory.stock_reservations WHERE order_id = ANY(@orderIds)
-            """,
-            StockItemsForUpdateSql,
             new { orderIds, productIds },
             cancellationToken);
-        _group = ([.. ordersWithNothingToReserve], stock.ToDictionary(s => s.ProductId));
-    }
 
     public Task RecordCancellationAsync(Guid orderId, CancellationToken cancellationToken) =>
         session.ExecuteAsync(

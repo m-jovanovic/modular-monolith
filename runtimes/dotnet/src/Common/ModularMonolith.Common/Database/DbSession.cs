@@ -120,22 +120,6 @@ public sealed class DbSession(NpgsqlDataSource dataSource) : IAsyncDisposable, I
         return (state, (await results.ReadAsync<TRow>()).AsList());
     }
 
-    /// <summary>
-    /// Like <see cref="LockAndQueryAsync{T, TRow}"/>, when <paramref name="sql"/> returns any number of rows too.
-    /// </summary>
-    public async Task<(List<T> States, List<TRow> Rows)> LockAndQueryManyAsync<T, TRow>(
-        string lockSql,
-        string sql,
-        string rowsSql,
-        object parameters,
-        CancellationToken cancellationToken)
-    {
-        await using SqlMapper.GridReader results =
-            await QueryAfterLockAsync(lockSql, $"{sql};\n{rowsSql}", parameters, cancellationToken);
-        List<T> states = (await results.ReadAsync<T>()).AsList();
-        return (states, (await results.ReadAsync<TRow>()).AsList());
-    }
-
     public async Task<int> ExecuteAsync(string sql, object? parameters, CancellationToken cancellationToken)
     {
         NpgsqlConnection connection = await GetReadyConnectionAsync(cancellationToken);
