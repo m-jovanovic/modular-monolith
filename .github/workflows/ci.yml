@@ -582,6 +582,18 @@ jobs:
             fi
           fi
 
+      # AGENTS.md of the generated project tells users to do this for every schema change.
+      - name: Add a Second EF Core Migration & Rerun the Architecture Tests
+        if: matrix.runtime == 'dotnet'
+        run: |
+          set -euo pipefail
+          cd "$PROJECT"
+          dotnet tool restore && dotnet restore
+          dotnet ef migrations add SecondMigration --project src/Api/ModularMonolith.Api.csproj --context UsersDbContext \
+            --output-dir Modules/Users/Database/Migrations --namespace ModularMonolith.Modules.Users.Database.Migrations
+          test "$(ls src/Api/Modules/Users/Database/Migrations/*_SecondMigration.cs | wc -l)" = 1
+          dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj -c Release --nologo
+
       - name: Compile a Module Scaffolded by new-module.sh & Restore the dotnet-ef Tool
         if: matrix.runtime == 'dotnet'
         run: |
