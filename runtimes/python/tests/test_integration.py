@@ -322,6 +322,81 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(204, resp.status_code, resp.text)
 
+    def test_purchase_order_that_cannot_be_received_stays_open_and_moves_no_stock(self) -> None:
+        import psycopg
+
+        route = "/api/inventory/purchase-orders"
+        headers = self.warehouse_headers
+        product_id, _ = self._create_active_product_and_wait_stock(sku_prefix="REFUSE", initial_stock=1)
+        create = {"productId": product_id, "supplier": "North Supply", "quantity": 5}
+        order_id = self.client.post(route, headers=headers, json=create).json()["purchaseOrderId"]
+
+        def receive() -> Any:
+            return self.client.post(
+                f"{route}/{order_id}/receive", headers=headers, json={"receiptReference": "R1", "quantity": 5}
+            )
+
+        def set_on_hand(quantity: int) -> None:
+            with psycopg.connect(TEST_DB_URL) as conn:
+                conn.execute(
+                    "UPDATE inventory.stock_items SET quantity_on_hand = %s WHERE product_id = %s",
+                    (quantity, product_id),
+                )
+
+        # One unit more than the column holds.
+        set_on_hand(2_147_483_647 - 4)
+        full = receive()
+        self.assertEqual((409, "Inventory.StockCapacityExceeded"), (full.status_code, full.json()["title"]))
+        set_on_hand(1)
+
+        discontinued = self.client.post(f"/api/catalog/products/{product_id}/discontinue", headers=self.catalog_headers)
+        self.assertEqual(204, discontinued.status_code, discontinued.text)
+        self.assertTrue(
+            _poll_until(lambda: self.client.get(f"/api/inventory/stock/{product_id}").json()["isDiscontinued"])
+        )
+        for refused in (receive(), self.client.post(route, headers=headers, json=create)):
+            self.assertEqual((409, "Inventory.ProductDiscontinued"), (refused.status_code, refused.json()["title"]))
+
+        page = self.client.get(route, headers=headers, params={"pageSize": 100}).json()
+        order = next(p for p in page["items"] if p["id"] == order_id)
+        self.assertEqual(("Open", 0), (order["status"], order["receivedQuantity"]))
+        self.assertEqual(1, self.client.get(f"/api/inventory/stock/{product_id}").json()["quantityOnHand"])
+
+    def test_concurrent_requests_with_one_idempotency_key_place_one_order(self) -> None:
+        product_id, _ = self._create_active_product_and_wait_stock(sku_prefix="IDEM", initial_stock=20)
+        headers = {**self.buyer_headers, "Idempotency-Key": f"race-{uuid4().hex}"}
+        body = {
+            "shippingStreet": "1 Main",
+            "shippingCity": "London",
+            "shippingCountry": "UK",
+            "shippingPostalCode": "N1",
+            "items": [{"productId": product_id, "quantity": 1}],
+        }
+        with ThreadPoolExecutor(max_workers=8) as workers:
+            responses = list(
+                workers.map(lambda _: self.client.post("/api/orders", headers=headers, json=body), range(8))
+            )
+        self.assertEqual({201}, {r.status_code for r in responses}, [r.text for r in responses])
+        self.assertEqual(1, len({r.json()["orderId"] for r in responses}))
+
+    def test_sign_in_over_the_limit_is_refused_with_retry_after(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from modular_monolith.api.main import create_app
+
+        # Not started: the limiter runs before the handler, and an invalid body never reaches the database.
+        client = TestClient(create_app(dataclasses.replace(self.settings, auth_rate_limit_permits=1)))
+        self.assertEqual(400, client.post("/api/users/login", json={}).status_code)
+        limited = client.post("/api/users/login", json={})
+        self.assertEqual((429, "Too many requests"), (limited.status_code, limited.json()["title"]))
+        self.assertEqual("application/problem+json", limited.headers["content-type"])
+        self.assertGreaterEqual(int(limited.headers["retry-after"]), 1)
+
+    def test_a_known_route_with_another_method_is_a_405_problem(self) -> None:
+        resp = self.client.delete("/api/orders", headers=self.buyer_headers)
+        self.assertEqual((405, "General.MethodNotAllowed"), (resp.status_code, resp.json()["title"]))
+        self.assertEqual("application/problem+json", resp.headers["content-type"])
+
     def test_purchase_order_deliveries_increment_stock_once(self) -> None:
         product_id, sku = self._create_active_product_and_wait_stock(sku_prefix="INBOUND", initial_stock=2)
         route = "/api/inventory/purchase-orders"
@@ -3111,189 +3186,198 @@ class CommandRowLockAndUniqueRaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("Catalog.DuplicateSku", product.error.code)
 
 
-@unittest.skipUnless(TEST_EVENT_BUS == "RabbitMq", "Set APP_TEST_EVENT_BUS=RabbitMq to run the broker tests.")
-class RabbitMqConsumerConcurrencyTests(unittest.IsolatedAsyncioTestCase):
-    async def test_one_queue_is_consumed_by_consumer_concurrency_deliveries_at_a_time(self) -> None:
-        from modular_monolith.common.domain import utc_now
-        from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, RabbitMqOptions, create_event_bus
-        from modular_monolith.common.event_bus.events import IntegrationEvent
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class PlaceOrderRefusalTests(unittest.IsolatedAsyncioTestCase):
+    """Orders for a customer Orders has not heard of yet, and the request that lost an Idempotency-Key race."""
 
-        @dataclass(frozen=True)
-        class _StepIntegrationEvent(IntegrationEvent):
-            sequence: int
+    async def asyncSetUp(self) -> None:
+        from modular_monolith.common.database import create_async_pool
+        from modular_monolith.common.kernel import system_clock
+        from modular_monolith.modules.catalog.contracts import ProductSnapshot
+        from modular_monolith.modules.orders.database.migrations import apply_orders_migrations
+        from modular_monolith.modules.orders.database.orders_db import OrdersDb
+        from modular_monolith.modules.orders.domain import OrderPlacedDomainEvent
+        from modular_monolith.modules.orders.features.place_order import PlaceOrderCommandHandler
 
-        concurrency, total = 3, 9
-        run = uuid4().hex[:8]
-        subscription = f"rabbitmq-concurrency-test.{run}"
-        runtime = create_event_bus(
-            EventBusConfig(
-                transport="RabbitMq",
-                options=EventBusOptions(max_delivery_attempts=1, consumer_concurrency=concurrency),
-                rabbitmq=RabbitMqOptions(connection_string=TEST_RABBITMQ_URL, exchange=f"concurrency-test-{run}"),
-            )
+        self.pool = create_async_pool(TEST_DB_URL, 4)
+        await self.pool.open(wait=True)
+        self.addAsyncCleanup(self.pool.close)
+        await apply_orders_migrations(self.pool)
+        self.db = OrdersDb(self.pool)
+
+        async def _published(_event: Any) -> None:
+            return None
+
+        self.db.on(OrderPlacedDomainEvent, "Test", _published)
+
+        class _Catalog:
+            unit_price = Decimal("10")
+
+            async def get_active_products_by_ids(self, ids: list[UUID]) -> dict[UUID, Any]:
+                return {i: ProductSnapshot(i, "SKU", "Item", self.unit_price, "USD", 100) for i in ids}
+
+        self.catalog = _Catalog()
+        self.handler = PlaceOrderCommandHandler(self.catalog, system_clock, self.db)  # type: ignore[arg-type]
+
+    @staticmethod
+    def _command(**changes: Any) -> Any:
+        from modular_monolith.modules.orders.features.place_order import PlaceOrderCommand, PlaceOrderLineRequest
+
+        command = PlaceOrderCommand(
+            customer_id=uuid4(),
+            fallback_email="grace.hopper@example.com",
+            recipient_name=None,
+            shipping_street="1 Main",
+            shipping_city="London",
+            shipping_country="UK",
+            shipping_postal_code="N1",
+            items=(PlaceOrderLineRequest(uuid4(), 10_000),),
         )
-        # The barrier opens only for `concurrency` handlers that are inside the handler at the same time.
-        together = asyncio.Barrier(concurrency)
-        handled: list[int] = []
-        all_handled = asyncio.Event()
-        in_flight = peak = 0
+        return dataclasses.replace(command, **changes)
 
-        async def _handler(ev: _StepIntegrationEvent) -> None:
-            nonlocal in_flight, peak
-            in_flight += 1
-            peak = max(peak, in_flight)
-            try:
-                await together.wait()
-                handled.append(ev.sequence)
-                if len(handled) == total:
-                    all_handled.set()
-            finally:
-                in_flight -= 1
+    async def _rows(self, customer_id: UUID) -> tuple[str | None, int]:
+        async with self.pool.connection() as conn:
+            customer = await (
+                await conn.execute("SELECT first_name FROM orders.customers WHERE id = %s", (customer_id,))
+            ).fetchone()
+            orders = await (
+                await conn.execute("SELECT COUNT(*) AS n FROM orders.orders WHERE customer_id = %s", (customer_id,))
+            ).fetchone()
+        return customer and customer["first_name"], orders["n"]
 
-        runtime.subscriptions.subscribe(_StepIntegrationEvent, subscription, "StepHandler", _handler)
-        await runtime.bus.start()
-        try:
-            # Concurrent publishers share the one confirm channel.
-            await asyncio.wait_for(
-                asyncio.gather(
-                    *(runtime.bus.publish(_StepIntegrationEvent(uuid4(), utc_now(), index)) for index in range(total))
-                ),
-                15,
-            )
-            await asyncio.wait_for(all_handled.wait(), 15)
-            self.assertEqual(list(range(total)), sorted(handled))
-            # The prefetch count caps what the broker hands out, so never more than `concurrency` at once.
-            self.assertEqual(concurrency, peak)
-            self.assertTrue(await runtime.diagnostics.wait_for_idle(10))
-            snap = await runtime.diagnostics.snapshot()
-            self.assertEqual((total, total, 0), (snap.total_published, snap.total_delivered, snap.total_dead_lettered))
-            self.assertEqual(0, snap.subscriptions[0].pending_messages)
-        finally:
-            await runtime.bus.stop()
+    async def test_an_unknown_customer_is_created_from_the_email_or_refused_without_one(self) -> None:
+        named = self._command()
+        self.assertTrue((await self.handler.handle(named)).is_success)
+        self.assertEqual(("grace.hopper", 1), await self._rows(named.customer_id))
+
+        anonymous = self._command(fallback_email="  ")
+        refused = await self.handler.handle(anonymous)
+        self.assertEqual("Orders.CustomerNotFound", refused.error.code)
+        self.assertEqual((None, 0), await self._rows(anonymous.customer_id))
+
+    async def test_a_total_beyond_the_column_is_refused(self) -> None:
+        self.catalog.unit_price = Decimal("9999999999999999.99")
+        command = self._command()
+        refused = await self.handler.handle(command)
+        self.assertTrue(refused.is_failure)
+        self.assertEqual(0, (await self._rows(command.customer_id))[1])
+
+    async def test_a_request_that_lost_the_idempotency_key_race_returns_the_winning_order(self) -> None:
+        command = self._command(idempotency_key="retry-1")
+        first = await self.handler.handle(command)
+        real_find = self.db.find_order_id_by_idempotency_key
+        lookups = 0
+
+        async def _not_there_yet(customer_id: UUID, key: str) -> UUID | None:
+            # The first lookup ran before the other request committed; the re-read after the conflict sees it.
+            nonlocal lookups
+            lookups += 1
+            return None if lookups == 1 else await real_find(customer_id, key)
+
+        with patch.object(self.db, "find_order_id_by_idempotency_key", _not_there_yet):
+            second = await self.handler.handle(command)
+        self.assertEqual((first.value, 2), (second.value, lookups))
+        self.assertEqual(1, (await self._rows(command.customer_id))[1])
 
 
-@unittest.skipUnless(TEST_EVENT_BUS == "RabbitMq", "Set APP_TEST_EVENT_BUS=RabbitMq to run the broker tests.")
-class RabbitMqRedriveTests(unittest.IsolatedAsyncioTestCase):
-    async def _until_dead_letters(self, bus: Any, subscription: str, count: int) -> None:
-        async with asyncio.timeout(15):
-            while await bus.dead_letter_count(subscription) != count:
-                await asyncio.sleep(0.02)
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class InventoryRepeatedEventTests(unittest.IsolatedAsyncioTestCase):
+    """Releasing and committing one reservation, each delivered twice and in both orders."""
 
-    async def test_redriving_moves_a_message_once_and_only_to_the_subscription_that_failed(self) -> None:
-        from modular_monolith.common.domain import utc_now
-        from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, RabbitMqOptions, create_event_bus
-        from modular_monolith.common.event_bus.events import IntegrationEvent
-
-        @dataclass(frozen=True)
-        class _StepIntegrationEvent(IntegrationEvent):
-            sequence: int
-
-        run = uuid4().hex[:8]
-        healthy, failing = f"redrive-test.{run}.ok", f"redrive-test.{run}.fails"
-        runtime = create_event_bus(
-            EventBusConfig(
-                transport="RabbitMq",
-                options=EventBusOptions(max_delivery_attempts=1),
-                rabbitmq=RabbitMqOptions(connection_string=TEST_RABBITMQ_URL, exchange=f"redrive-test-{run}"),
-            )
+    async def asyncSetUp(self) -> None:
+        from modular_monolith.common.database import create_async_pool
+        from modular_monolith.common.kernel import system_clock
+        from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
+        from modular_monolith.modules.inventory.database.migrations import apply_inventory_migrations
+        from modular_monolith.modules.inventory.domain.reservations.order_stock_reserved_domain_event import (
+            OrderStockReservedDomainEvent,
         )
-        bus, diagnostics = runtime.bus, runtime.diagnostics
-        delivered: list[UUID] = []
-        attempted: list[UUID] = []
-        recovered: asyncio.Queue[UUID] = asyncio.Queue()
-        broken = True
+        from modular_monolith.modules.inventory.features.commit_dispatched_stock import (
+            CommitDispatchedStockCommand,
+            CommitDispatchedStockCommandHandler,
+        )
+        from modular_monolith.modules.inventory.features.provision_stock_item import (
+            ProvisionStockItemCommand,
+            ProvisionStockItemCommandHandler,
+        )
+        from modular_monolith.modules.inventory.features.release_order_stock import (
+            ReleaseOrderStockCommand,
+            ReleaseOrderStockCommandHandler,
+        )
+        from modular_monolith.modules.inventory.features.reserve_order_stock import (
+            ReserveOrderStockCommand,
+            ReserveOrderStockCommandHandler,
+            ReserveOrderStockLine,
+        )
 
-        async def _healthy(ev: _StepIntegrationEvent) -> None:
-            delivered.append(ev.id)
+        self.pool = create_async_pool(TEST_DB_URL, 2)
+        await self.pool.open(wait=True)
+        self.addAsyncCleanup(self.pool.close)
+        await apply_inventory_migrations(self.pool)
+        self.db = db = InventoryDb(self.pool)
 
-        async def _failing(ev: _StepIntegrationEvent) -> None:
-            attempted.append(ev.id)
-            if broken:
-                raise RuntimeError("fails until it is fixed")
-            recovered.put_nowait(ev.id)
+        async def _published(_event: Any) -> None:
+            return None
 
-        runtime.subscriptions.subscribe(_StepIntegrationEvent, healthy, "HealthyHandler", _healthy)
-        runtime.subscriptions.subscribe(_StepIntegrationEvent, failing, "FailingHandler", _failing)
-        await bus.start()
-        try:
-            event = _StepIntegrationEvent(uuid4(), utc_now(), 1)
-            with self.assertLogs("modular_monolith.event_bus", level="ERROR"):
-                await bus.publish(event)
-                await self._until_dead_letters(bus, failing, 1)
-                self.assertTrue(await diagnostics.wait_for_idle(10))
-                rows = {s.subscription_name: s for s in (await diagnostics.snapshot()).subscriptions}
-                self.assertEqual(1, rows[failing].dead_letter_queue_messages)
-                self.assertEqual(0, rows[healthy].dead_letter_queue_messages)
-
-                # It fails again and comes back to the dead-letter queue, but it was moved only once.
-                self.assertEqual(1, await diagnostics.redrive(failing))
-                async with asyncio.timeout(15):
-                    while len(attempted) < 2:
-                        await asyncio.sleep(0.02)
-                await self._until_dead_letters(bus, failing, 1)
-            broken = False
-            self.assertEqual(1, await diagnostics.redrive(failing))
-            self.assertEqual(event.id, await asyncio.wait_for(recovered.get(), 15))
-            self.assertTrue(await diagnostics.wait_for_idle(10))
-            self.assertEqual([event.id] * 3, attempted)
-            self.assertEqual([event.id], delivered)
-            self.assertEqual([], diagnostics.dead_letters())
-            self.assertEqual(0, await diagnostics.redrive(failing))
-        finally:
-            await bus.stop()
-
-    async def test_a_redriven_copy_keeps_its_properties_and_a_failure_keeps_the_dead_letter(self) -> None:
-        import aio_pika
-
-        from modular_monolith.common.event_bus import EventBusOptions, RabbitMqEventBus, RabbitMqOptions, Subscriptions
-        from modular_monolith.common.event_bus.dispatcher import SubscriptionDispatcher
-
-        name = f"redrive-test.{uuid4().hex[:8]}.copy"
-        options = RabbitMqOptions(connection_string=TEST_RABBITMQ_URL, exchange=f"{name}.exchange")
-        bus = RabbitMqEventBus(options, Subscriptions(), SubscriptionDispatcher(EventBusOptions()))
-        await bus.start()
-        connection = await aio_pika.connect(TEST_RABBITMQ_URL)
-        try:
-            channel = await connection.channel()
-            dead_letters = await channel.declare_queue(f"{name}.dead-letter", durable=True)
-            await channel.default_exchange.publish(
-                aio_pika.Message(
-                    body=b'{"kept": true}',
-                    message_id="message-1",
-                    type="topic-1",
-                    content_type="application/json",
-                    delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
-                    timestamp=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC),
-                    headers={"traceparent": "00-trace", "x-first-death-queue": name},
-                ),
-                routing_key=dead_letters.name,
+        db.on(OrderStockReservedDomainEvent, "Test", _published)
+        self.product_id, self.order_id = uuid4(), uuid4()
+        sku = f"TWICE-{self.product_id.hex[:12].upper()}"
+        async with db.transaction_scope():
+            await ProvisionStockItemCommandHandler(system_clock, db).handle(
+                ProvisionStockItemCommand(self.product_id, sku, "Twice", 10, 1)
+            )
+            await ReserveOrderStockCommandHandler(system_clock, db).handle(
+                ReserveOrderStockCommand(
+                    self.order_id,
+                    "ORD-1",
+                    "Ada",
+                    "1 Main",
+                    "London",
+                    "UK",
+                    "N1",
+                    (ReserveOrderStockLine(self.product_id, sku, "Twice", 3),),
+                )
             )
 
-            # The subscription's queue is missing: nothing moves and nothing is lost.
-            with (
-                self.assertLogs("modular_monolith.event_bus.rabbitmq", level="ERROR"),
-                self.assertRaises(aio_pika.exceptions.ChannelNotFoundEntity),
-            ):
-                await bus.redrive(name)
-            self.assertEqual(1, await bus.dead_letter_count(name))
+        async def _release() -> None:
+            async with db.transaction_scope():
+                await ReleaseOrderStockCommandHandler(system_clock, db).handle(
+                    ReleaseOrderStockCommand(self.order_id, "ORD-1")
+                )
 
-            queue = await channel.declare_queue(name, durable=True)
-            self.assertEqual(1, await bus.redrive(name))
-            self.assertEqual(0, await bus.dead_letter_count(name))
-            copy = await queue.get()
-            await copy.ack()
-            self.assertEqual(
-                (b'{"kept": true}', "message-1", "topic-1", "application/json"),
-                (copy.body, copy.message_id, copy.type, copy.content_type),
-            )
-            self.assertEqual(aio_pika.DeliveryMode.PERSISTENT, copy.delivery_mode)
-            self.assertEqual(datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC), copy.timestamp)
-            self.assertEqual({"traceparent": "00-trace"}, copy.headers)
-            await queue.delete()
-            await dead_letters.delete()
-        finally:
-            await connection.close()
-            await bus.stop()
+        async def _commit() -> None:
+            async with db.transaction_scope():
+                await CommitDispatchedStockCommandHandler(system_clock, db).handle(
+                    CommitDispatchedStockCommand(self.order_id, "SHP-1")
+                )
+
+        self.release, self.commit = _release, _commit
+
+    async def _stock(self) -> tuple[int, int, int]:
+        async with self.pool.connection() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT quantity_on_hand, quantity_reserved, (SELECT COUNT(*) FROM inventory.stock_movements m "
+                    "WHERE m.product_id = s.product_id) AS movements FROM inventory.stock_items s "
+                    "WHERE product_id = %s",
+                    (self.product_id,),
+                )
+            ).fetchone()
+        return row["quantity_on_hand"], row["quantity_reserved"], row["movements"]
+
+    async def test_a_dispatch_delivered_twice_takes_the_goods_once_and_a_late_release_returns_nothing(self) -> None:
+        self.assertEqual((10, 3, 2), await self._stock())
+        for repeated in (self.commit, self.commit, self.release):
+            await repeated()
+            self.assertEqual((7, 0, 3), await self._stock())
+
+    async def test_a_release_delivered_twice_returns_the_hold_once(self) -> None:
+        for _ in range(2):
+            await self.release()
+            self.assertEqual((10, 0, 3), await self._stock())
+        for _ in range(2):
+            await self.commit()
+            self.assertEqual((7, 0, 4), await self._stock())
 
 
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)

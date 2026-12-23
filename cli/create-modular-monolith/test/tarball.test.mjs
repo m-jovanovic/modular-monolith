@@ -112,6 +112,25 @@ describe("tarball module", () => {
         restore.mock.restore();
       }
 
+      let destroyed = 0;
+      restore = mock.method(https, "get", (_url, _options, callback) => {
+        const res = new EventEmitter();
+        res.statusCode = 200;
+        res.headers = { "content-length": "11" };
+        res.destroy = () => (destroyed += 1);
+        queueMicrotask(() => callback(res));
+        return new EventEmitter();
+      });
+      try {
+        await assert.rejects(
+          fetchBuffer("https://example.com/a.tgz", 5, { maxBytes: 10 }),
+          /Template archive is 11 bytes, over the 10-byte limit/,
+        );
+        assert.equal(destroyed, 1, "a declared size over the cap stops the download before its body");
+      } finally {
+        restore.mock.restore();
+      }
+
       restore = mock.method(https, "get", (_url, options, _callback) => {
         const req = new EventEmitter();
         req.destroy = (err) => queueMicrotask(() => req.emit("error", err));

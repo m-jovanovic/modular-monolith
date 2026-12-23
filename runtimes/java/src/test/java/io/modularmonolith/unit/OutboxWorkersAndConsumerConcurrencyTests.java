@@ -15,7 +15,10 @@ import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.common.eventbus.InMemoryEventBus;
 import io.modularmonolith.common.eventbus.RabbitMqOptions;
 import io.modularmonolith.common.eventbus.SubscriptionDispatcher;
+import io.modularmonolith.common.outbox.OutboxActivityTracker;
 import io.modularmonolith.common.outbox.OutboxOptions;
+import io.modularmonolith.common.outbox.OutboxProcessor;
+import io.modularmonolith.common.outbox.OutboxSerializer;
 import io.modularmonolith.common.outbox.OutboxWakeupSignal;
 import java.time.Duration;
 import java.time.Instant;
@@ -34,11 +37,19 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** {@code Outbox__Workers} with its pool guard and {@code EventBus__ConsumerConcurrency} on the in-memory bus. */
 class OutboxWorkersAndConsumerConcurrencyTests {
@@ -343,6 +354,36 @@ class OutboxWorkersAndConsumerConcurrencyTests {
             assertEquals(List.of("after-error", "after-stuck"), handled);
         } finally {
             busLogger.setLevel(previousLevel);
+        }
+    }
+
+    @Test
+    void aFailedCycleOrPurgeDoesNotStopTheOutboxWorker() throws Exception {
+        CountDownLatch cycles = new CountDownLatch(3);
+        CountDownLatch purges = new CountDownLatch(1);
+        TransactionTemplate transactions = mock(TransactionTemplate.class);
+        when(transactions.execute(any())).thenAnswer(call -> {
+            cycles.countDown();
+            if (cycles.getCount() == 1) {
+                throw new OutOfMemoryError("an Error ends this cycle only");
+            }
+            throw new DataAccessResourceFailureException("the database is restarting");
+        });
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        when(jdbc.queryForObject(anyString(), eq(Integer.class), any(Object[].class))).thenAnswer(call -> {
+            purges.countDown();
+            throw new DataAccessResourceFailureException("the database is restarting");
+        });
+        OutboxWakeupSignal signal = new OutboxWakeupSignal();
+        try (OutboxProcessor processor = new OutboxProcessor("users", "users-restarting", jdbc, transactions, signal,
+                new OutboxSerializer(), new OutboxActivityTracker(), new OutboxOptions(10, 0, 7, 1), List.of())) {
+            processor.start();
+            assertTrue(purges.await(10, TimeUnit.SECONDS));
+            for (int i = 0; i < 100 && cycles.getCount() > 0; i++) {
+                signal.pulse();
+                Thread.sleep(50);
+            }
+            assertEquals(0, cycles.getCount(), "The worker must keep polling after a failure.");
         }
     }
 }

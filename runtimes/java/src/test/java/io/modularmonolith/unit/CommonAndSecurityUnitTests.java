@@ -1066,4 +1066,107 @@ class CommonAndSecurityUnitTests {
         jwt.sign(new ECDSASigner(key));
         return jwt.serialize();
     }
+
+    @Test
+    void startupRefusesInvalidOidcMessagingAndRateLimitSettings() {
+        Map<String, String> refused = new LinkedHashMap<>();
+        refused.put("Outbox__MaxAttempts=0", "Outbox:MaxAttempts");
+        refused.put("Outbox__RetryDelaySeconds=-1", "Outbox:RetryDelaySeconds");
+        refused.put("RateLimiting__AuthPermitLimit=0", "RateLimiting:AuthPermitLimit");
+        refused.put("RateLimiting__AuthWindowSeconds=0", "RateLimiting:AuthWindowSeconds");
+        refused.put("EventBus__Transport=Kafka", "'Kafka' is not supported");
+        refused.forEach((setting, message) -> assertRefused(message,
+                Map.of("Jwt__SecretKey", TEST_SECRET, setting.split("=")[0], setting.split("=")[1])));
+
+        assertRefused("Oidc:Audience", Map.of("AUTH_MODE", "Oidc",
+                "AUTH_OIDC_AUTHORITY", "https://idp.example.com", "AUTH_OIDC_AUDIENCE", " "));
+        assertRefused("Oidc:Authority must be configured", Map.of("AUTH_MODE", "Oidc",
+                "AUTH_OIDC_AUDIENCE", "api"));
+        assertRefused("must use https://", Map.of("AUTH_MODE", "Oidc",
+                "AUTH_OIDC_AUTHORITY", "http://idp.example.com", "AUTH_OIDC_AUDIENCE", "api"));
+
+        assertEquals("RabbitMq", new AppEnvironmentConfig(Map.of(
+                "Jwt__SecretKey", TEST_SECRET, "EventBus__Transport", "rabbitmq")).eventBusTransport());
+        assertEquals(250, new AppEnvironmentConfig(Map.of(
+                "Jwt__SecretKey", TEST_SECRET, "OTEL_METRIC_EXPORT_INTERVAL", " 250 ")).otelMetricExportIntervalMillis());
+        assertEquals(60_000, new AppEnvironmentConfig(Map.of(
+                "Jwt__SecretKey", TEST_SECRET, "OTEL_METRIC_EXPORT_INTERVAL", "soon")).otelMetricExportIntervalMillis());
+    }
+
+    private static void assertRefused(String message, Map<String, String> env) {
+        IllegalStateException ex = assertThrows(IllegalStateException.class, () -> new AppEnvironmentConfig(env));
+        assertTrue(ex.getMessage().contains(message), ex.getMessage());
+    }
+
+    /** One token, valid in every respect, against an identity provider whose discovery document is wrong. */
+    @Test
+    void oidcTokensAreRefusedUntilTheDiscoveryDocumentIsTrustworthy() throws Exception {
+        ECKey signingKey = new ECKeyGenerator(Curve.P_256).keyID("discovery-refusals").generate();
+        AtomicReference<String> discovery = new AtomicReference<>();
+        HttpServer idp = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String authority = "http://127.0.0.1:" + idp.getAddress().getPort();
+        idp.createContext("/", exchange -> {
+            boolean keys = exchange.getRequestURI().getPath().equals("/keys");
+            String body = keys ? new JWKSet(signingKey.toPublicJWK()).toString() : discovery.get();
+            exchange.sendResponseHeaders(body == null ? 503 : 200, body == null ? -1 : body.length());
+            if (body != null) {
+                exchange.getResponseBody().write(body.getBytes(StandardCharsets.UTF_8));
+            }
+            exchange.close();
+        });
+        idp.start();
+        try {
+            AppJwtCodec codec = new AppJwtCodec(new AppEnvironmentConfig(Map.of(
+                    "AUTH_MODE", "Oidc",
+                    "AUTH_OIDC_AUTHORITY", authority,
+                    "AUTH_OIDC_AUDIENCE", "api",
+                    "AUTH_OIDC_REQUIRE_HTTPS", "false")));
+            String valid = signEc(new JWTClaimsSet.Builder()
+                    .subject("subject-1").issuer(authority).audience("api")
+                    .expirationTime(Date.from(Instant.now().plusSeconds(300))).build(), signingKey);
+            String noSubject = signEc(new JWTClaimsSet.Builder()
+                    .issuer(authority).audience("api")
+                    .expirationTime(Date.from(Instant.now().plusSeconds(300))).build(), signingKey);
+
+            assertTrue(codec.verifyToken(valid).isEmpty(), "discovery is unavailable");
+            discovery.set("{\"issuer\":\"" + authority + "\"}");
+            assertTrue(codec.verifyToken(valid).isEmpty(), "discovery has no jwks_uri");
+            discovery.set("{\"issuer\":\"https://someone-else.example\",\"jwks_uri\":\"" + authority + "/keys\"}");
+            assertTrue(codec.verifyToken(valid).isEmpty(), "discovery names another issuer");
+
+            // No refusal is remembered: the provider recovers and the same token is accepted.
+            discovery.set("{\"issuer\":\"" + authority + "\",\"jwks_uri\":\"" + authority + "/keys\"}");
+            assertTrue(codec.verifyToken(valid).isPresent());
+            assertTrue(codec.verifyToken(noSubject).isEmpty(), "a token without a subject names nobody");
+        } finally {
+            idp.stop(0);
+        }
+    }
+
+    @Test
+    void oidcMetadataAddressMustUseHttpsWhenHttpsIsRequired() throws Exception {
+        ECKey signingKey = new ECKeyGenerator(Curve.P_256).keyID("https-only").generate();
+        AtomicReference<String> requested = new AtomicReference<>();
+        HttpServer metadata = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        metadata.createContext("/", exchange -> {
+            requested.set(exchange.getRequestURI().getPath());
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        metadata.start();
+        try {
+            AppJwtCodec codec = new AppJwtCodec(new AppEnvironmentConfig(Map.of(
+                    "AUTH_MODE", "Oidc",
+                    "AUTH_OIDC_AUTHORITY", "https://idp.example.com",
+                    "Authentication__Oidc__MetadataAddress",
+                    "http://127.0.0.1:" + metadata.getAddress().getPort() + "/metadata",
+                    "AUTH_OIDC_AUDIENCE", "api")));
+            assertTrue(codec.verifyToken(signEc(new JWTClaimsSet.Builder()
+                    .subject("subject-1").issuer("https://idp.example.com").audience("api")
+                    .expirationTime(Date.from(Instant.now().plusSeconds(300))).build(), signingKey)).isEmpty());
+            assertEquals(null, requested.get(), "The plain-text metadata address must never be asked.");
+        } finally {
+            metadata.stop(0);
+        }
+    }
 }

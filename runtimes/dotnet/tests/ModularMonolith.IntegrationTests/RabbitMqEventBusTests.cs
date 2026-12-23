@@ -283,6 +283,116 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task Stop_LeavesADeliveryInFlightInTheQueue_ForTheNextProcess()
+    {
+        const string subscription = "tests.gated";
+        Probe stopped = new();
+        using (IHost host = BuildHost(stopped))
+        {
+            await host.StartAsync();
+            IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+            await bus.PublishAsync(new GatedIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, 7));
+            Assert.True(await WaitUntilAsync(() => stopped.InsideGate == 1));
+
+            await host.StopAsync();
+            Assert.Empty(host.Services.GetRequiredService<EventBusDiagnostics>().GetDeadLetters());
+        }
+
+        // The handler was cancelled before it finished, so the message was neither acked nor dead-lettered.
+        Assert.Empty(stopped.Gated);
+        Assert.True(await WaitUntilAsync(async () => await CountQueueAsync(subscription) == 1));
+
+        Probe next = new();
+        next.OpenGate();
+        using IHost nextHost = BuildHost(next);
+        await nextHost.StartAsync();
+        try
+        {
+            Assert.True(await WaitUntilAsync(() => !next.Gated.IsEmpty));
+            Assert.True(await nextHost.Services.GetRequiredService<EventBusDiagnostics>().WaitForIdleAsync(TimeSpan.FromSeconds(10)));
+            Assert.Equal([7], next.Gated.ToArray());
+            Assert.Equal(0u, await CountQueueAsync(subscription));
+        }
+        finally
+        {
+            await nextHost.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task LostConnection_IsRecovered_AndTheDeliveryItCutOffIsHandledAgain()
+    {
+        const string subscription = "tests.gated";
+        Probe probe = new();
+        using IHost host = BuildHost(probe);
+        await host.StartAsync();
+
+        try
+        {
+            IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+            await bus.PublishAsync(new GatedIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, 1));
+            Assert.True(await WaitUntilAsync(() => probe.InsideGate == 1));
+
+            Assert.Equal(0, (await _rabbitMq.ExecAsync(["rabbitmqctl", "close_all_connections", "test"])).ExitCode);
+
+            // The handler finishes, but its delivery can no longer be acked, so the broker hands the message out again.
+            probe.OpenGate();
+            Assert.True(await WaitUntilAsync(() => probe.Gated.Count == 2));
+
+            // The same bus publishes and consumes over the new connection.
+            Assert.True(await WaitUntilAsync(async () =>
+            {
+                try
+                {
+                    await bus.PublishAsync(new PongIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow));
+                    return true;
+                }
+                catch (Exception ex) when (ex is RabbitMQ.Client.Exceptions.RabbitMQClientException)
+                {
+                    // Still recovering. The outbox retries a failed publish in the same way.
+                    return false;
+                }
+            }));
+            Assert.True(await WaitUntilAsync(() => !probe.Pongs.IsEmpty));
+
+            EventBusDiagnostics diagnostics = host.Services.GetRequiredService<EventBusDiagnostics>();
+            Assert.True(await diagnostics.WaitForIdleAsync(TimeSpan.FromSeconds(10)));
+            Assert.Equal([1, 1], probe.Gated.ToArray());
+            Assert.Empty(diagnostics.GetDeadLetters());
+            Assert.Equal(0, await bus.GetPendingCountAsync(subscription));
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task AnUnreadableMessage_IsDeadLettered_WithoutReachingTheHandler()
+    {
+        Probe probe = new();
+        using IHost host = BuildHost(probe);
+        await host.StartAsync();
+
+        try
+        {
+            // Publishing waits for the topology, so the queues exist from here on.
+            await host.Services.GetRequiredService<IEventBus>().PublishAsync(new PingIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, "ready"));
+            await WithChannelAsync(async channel =>
+            {
+                await channel.BasicPublishAsync("tests", "pong", "not json"u8.ToArray());
+                return true;
+            });
+            Assert.True(await WaitUntilAsync(async () => await CountQueueAsync("tests.pong.dead-letter") == 1));
+            Assert.Empty(probe.Pongs);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
     private sealed record CapturedProperties(
         string? MessageId,
         string? Type,

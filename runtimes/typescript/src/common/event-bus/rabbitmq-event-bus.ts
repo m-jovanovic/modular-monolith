@@ -59,6 +59,10 @@ export class RabbitMqEventBus implements IEventBus {
     while ([...this.unacked.values()].some((n) => n > 0) && Date.now() < deadline) {
       await delay(20);
     }
+    // Closing the connection drops an ack the broker has not read yet; closing the channel waits for it.
+    for (const { channel } of this.consumers) {
+      await channel.close().catch(() => undefined);
+    }
     await this.connection?.close().catch(() => undefined);
     await this.supervisor;
   }

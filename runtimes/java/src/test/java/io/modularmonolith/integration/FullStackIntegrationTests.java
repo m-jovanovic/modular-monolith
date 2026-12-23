@@ -76,6 +76,7 @@ import io.modularmonolith.modules.users.database.UsersSchemaMigration;
 import io.modularmonolith.modules.users.domain.users.Role;
 import io.modularmonolith.modules.users.domain.users.User;
 import io.modularmonolith.modules.users.domain.users.UserRegisteredDomainEvent;
+import io.modularmonolith.modules.users.features.ProvisionExternalUser.ProvisionExternalUserCommand;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
@@ -2227,6 +2228,192 @@ class FullStackIntegrationTests {
         if (expected.size() <= 100) {
             assertEquals(expected.size(), page.size());
         }
+    }
+
+    @Test
+    @Order(23)
+    void purchaseOrdersForUnknownOrDiscontinuedStockOrPastTheStockLimitAreRefused() {
+        String warehouse = login("warehouse@example.com", "Demo!Warehouse123").get("accessToken").asString();
+        String route = "/api/inventory/purchase-orders";
+        UUID product = UUID.randomUUID();
+        assertTrue(inventoryFacade.provisionStockItem(
+                new ProvisionStockItemCommand(product, "PO-" + product.toString().substring(0, 6), "Bracket", 10, 1))
+                .isSuccess());
+        Map<String, Object> five = Map.of("productId", product, "quantity", 5, "supplier", "North");
+        String order = route + "/" + postForEntity(route, authEntity(warehouse, five), JsonNode.class)
+                .getBody().get("purchaseOrderId").asString();
+        Map<String, Object> receipt = Map.of("receiptReference", "Slip 1", "quantity", 5);
+
+        String unknown = route + "/" + UUID.randomUUID();
+        assertProblem(HttpStatus.NOT_FOUND, "Inventory.PurchaseOrderNotFound",
+                postForEntity(unknown + "/receive", authEntity(warehouse, receipt), JsonNode.class));
+        assertProblem(HttpStatus.NOT_FOUND, "Inventory.PurchaseOrderNotFound",
+                postForEntity(unknown + "/cancel", authEntity(warehouse, null), JsonNode.class));
+        assertEquals(HttpStatus.BAD_REQUEST, postForEntity(order + "/receive",
+                authEntity(warehouse, Map.of("receiptReference", "  ", "quantity", 5)), String.class).getStatusCode());
+
+        jdbcTemplate.update("UPDATE inventory.stock_items SET quantity_on_hand = ? WHERE product_id = ?",
+                Integer.MAX_VALUE - 4, product);
+        assertProblem(HttpStatus.CONFLICT, "Inventory.StockCapacityExceeded",
+                postForEntity(order + "/receive", authEntity(warehouse, receipt), JsonNode.class));
+
+        assertTrue(inventoryFacade.markDiscontinued(new MarkStockDiscontinuedCommand(product)).isSuccess());
+        assertProblem(HttpStatus.CONFLICT, "Inventory.ProductDiscontinued",
+                postForEntity(order + "/receive", authEntity(warehouse, receipt), JsonNode.class));
+        assertProblem(HttpStatus.CONFLICT, "Inventory.ProductDiscontinued",
+                postForEntity(route, authEntity(warehouse, five), JsonNode.class));
+
+        // Every refusal rolled back: nothing was received and the reference is still free.
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT received_quantity FROM inventory.purchase_orders WHERE id = ?",
+                Integer.class, UUID.fromString(order.substring(route.length() + 1))));
+        assertEquals(Integer.MAX_VALUE - 4, inventoryFacade.getStockByProduct(product).value().quantityOnHand());
+    }
+
+    @Test
+    @Order(24)
+    void repeatedStockAndShipmentEventsChangeNothing() {
+        UUID product = UUID.randomUUID();
+        assertTrue(inventoryFacade.provisionStockItem(
+                new ProvisionStockItemCommand(product, "RPT-" + product.toString().substring(0, 6), "Repeat", 10, 1))
+                .isSuccess());
+        UUID shipped = UUID.randomUUID();
+        UUID released = UUID.randomUUID();
+        assertTrue(inventoryFacade.reserveOrderStock(reserve(shipped, product, 3)).isSuccess());
+        assertTrue(inventoryFacade.reserveOrderStock(reserve(released, product, 2)).isSuccess());
+
+        for (int delivery = 0; delivery < 2; delivery++) {
+            assertTrue(inventoryFacade.commitDispatchedStock(
+                    new CommitDispatchedStockCommand(shipped, "SHP-RPT")).isSuccess());
+            assertTrue(inventoryFacade.releaseOrderStock(new ReleaseOrderStockCommand(released, "ORD-RPT")).isSuccess());
+        }
+        // The goods have left: a late release must not put them back.
+        assertTrue(inventoryFacade.releaseOrderStock(new ReleaseOrderStockCommand(shipped, "ORD-RPT")).isSuccess());
+        assertTrue(inventoryFacade.commitDispatchedStock(
+                new CommitDispatchedStockCommand(UUID.randomUUID(), "SHP-NONE")).isSuccess());
+
+        var stock = inventoryFacade.getStockByProduct(product).value();
+        assertEquals(7, stock.quantityOnHand());
+        assertEquals(0, stock.quantityReserved());
+
+        UUID cancelled = UUID.randomUUID();
+        for (int delivery = 0; delivery < 2; delivery++) {
+            assertTrue(shipmentsFacade.cancelByOrder(
+                    new CancelShipmentByOrderCommand(cancelled, "ORD-RPT")).isSuccess());
+        }
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM shipments.outbox_messages WHERE content::text LIKE '%' || ? || '%'",
+                Integer.class, cancelled.toString()));
+        awaitAllMessagingIdle();
+    }
+
+    @Test
+    @Order(25)
+    void anOrderForAnUnknownCustomerOrWithAMissingLineIsRefused() {
+        String buyer = login("buyer@example.com", "Demo!Buyer123").get("accessToken").asString();
+        UUID product = jdbcTemplate.queryForObject(
+                "SELECT id FROM catalog.products WHERE status = 'Active' ORDER BY created_at_utc LIMIT 1", UUID.class);
+
+        UUID stranger = UUID.randomUUID();
+        Result<UUID> refused = ordersFacade.placeOrder(new PlaceOrderCommand(stranger, " ", null,
+                "1 St", "City", "US", "10001", List.of(new PlaceOrderLineRequest(product, 1))));
+        assertEquals("Orders.CustomerNotFound", refused.error().code());
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM orders.orders WHERE customer_id = ?", Integer.class, stranger));
+
+        Map<String, Object> body = new HashMap<>(Map.of("shippingStreet", "1 St", "shippingCity", "City",
+                "shippingCountry", "US", "shippingPostalCode", "10001"));
+        body.put("items", java.util.Collections.singletonList(null));
+        ResponseEntity<String> nullLine = postForEntity("/api/orders", authEntity(buyer, body), String.class);
+        assertEquals(HttpStatus.BAD_REQUEST, nullLine.getStatusCode());
+        assertTrue(nullLine.getBody().contains("Items[0].ProductId"), nullLine.getBody());
+    }
+
+    @Test
+    @Order(26)
+    void aRequestThatLosesTheIdempotencyKeyRaceGetsTheOrderThatWonIt() throws Exception {
+        String buyer = login("buyer@example.com", "Demo!Buyer123").get("accessToken").asString();
+        UUID buyerId = jdbcTemplate.queryForObject(
+                "SELECT id FROM users.users WHERE email = 'buyer@example.com'", UUID.class);
+        UUID product = jdbcTemplate.queryForObject(
+                "SELECT id FROM catalog.products WHERE status = 'Active' ORDER BY created_at_utc LIMIT 1", UUID.class);
+        UUID winner = UUID.randomUUID();
+        String key = "race-" + winner;
+        AtomicReference<String> placed = new AtomicReference<>();
+
+        assertEquals(HttpStatus.CREATED.value(), whileCompetingRowIsUncommitted(
+                () -> jdbcTemplate.update("INSERT INTO orders.orders (id, order_number, customer_id, customer_name,"
+                        + " customer_email, shipping_street, shipping_city, shipping_country, shipping_postal_code,"
+                        + " currency, total_amount, status, idempotency_key, created_at_utc, updated_at_utc)"
+                        + " VALUES (?, ?, ?, 'Race', 'buyer@example.com', '1 St', 'City', 'US', '10001',"
+                        + " 'USD', 1, 'Cancelled', ?, now(), now())",
+                        winner, "ORD-" + winner.toString().substring(0, 8), buyerId, key),
+                () -> {
+                    ResponseEntity<String> response = placeWithKeyRaw(buyer, key, Map.of(
+                            "shippingStreet", "1 St", "shippingCity", "City", "shippingCountry", "US",
+                            "shippingPostalCode", "10001",
+                            "items", List.of(Map.of("productId", product, "quantity", 1))));
+                    placed.set(response.getBody());
+                    return response;
+                }));
+        assertTrue(placed.get().contains(winner.toString()), placed.get());
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM orders.orders WHERE idempotency_key = ?", Integer.class, key));
+        awaitAllMessagingIdle();
+    }
+
+    @Test
+    @Order(27)
+    void concurrentExternalSignInsShareTheUserAndNeverLinkByEmail() throws Exception {
+        String token = UUID.randomUUID().toString().substring(0, 8);
+        UUID winner = UUID.randomUUID();
+        String subject = "oidc:race-" + token;
+        AtomicReference<Result<UUID>> sameSubject = new AtomicReference<>();
+        whileCompetingRowIsUncommitted(
+                () -> insertUser(winner, "first-" + token + "@example.com", subject),
+                () -> {
+                    sameSubject.set(usersFacade.provisionExternal(new ProvisionExternalUserCommand(
+                            subject, "first-" + token + "@example.com", "Race", "Race", false)));
+                    return ResponseEntity.ok("");
+                });
+        assertEquals(winner, sameSubject.get().value());
+
+        AtomicReference<Result<UUID>> sameEmail = new AtomicReference<>();
+        whileCompetingRowIsUncommitted(
+                () -> insertUser(UUID.randomUUID(), "taken-" + token + "@example.com", "oidc:owner-" + token),
+                () -> {
+                    sameEmail.set(usersFacade.provisionExternal(new ProvisionExternalUserCommand(
+                            "oidc:other-" + token, "taken-" + token + "@example.com", "Race", "Race", false)));
+                    return ResponseEntity.ok("");
+                });
+        assertEquals("Users.EmailAlreadyInUse", sameEmail.get().error().code());
+
+        assertTrue(usersFacade.provisionExternal(new ProvisionExternalUserCommand(" ", "x@example.com", "A", "B", false))
+                .isFailure());
+        // An external user has no password to sign in with.
+        assertProblem(HttpStatus.BAD_REQUEST, "Users.InvalidCredentials", postForEntity("/api/users/login", Map.of(
+                "email", "taken-" + token + "@example.com", "password", "Demo!Race1234"), JsonNode.class));
+    }
+
+    private void insertUser(UUID id, String email, String identityId) {
+        jdbcTemplate.update("INSERT INTO users.users (id, email, first_name, last_name, password_hash,"
+                + " identity_id, is_active, created_at_utc) VALUES (?, ?, 'Race', 'Race', '', ?, true, now())",
+                id, email, identityId);
+    }
+
+    @Test
+    @Order(28)
+    void unknownRoutesMethodsAndIdsAreProblemDetails() {
+        assertProblem(HttpStatus.METHOD_NOT_ALLOWED, "General.MethodNotAllowed",
+                exchange("/api/catalog/categories", HttpMethod.DELETE, null, JsonNode.class));
+        assertProblem(HttpStatus.NOT_FOUND, "General.NotFound", getForEntity("/api/nothing-here", JsonNode.class));
+        assertProblem(HttpStatus.NOT_FOUND, "General.NotFound",
+                getForEntity("/api/catalog/products/not-a-uuid", JsonNode.class));
+    }
+
+    private static void assertProblem(HttpStatus status, String title, ResponseEntity<JsonNode> response) {
+        assertEquals(status, response.getStatusCode());
+        assertEquals(title, response.getBody().get("title").asString());
+        assertEquals(status.value(), response.getBody().get("status").asInt());
     }
 
     private static ReserveOrderStockCommand reserve(UUID orderId, UUID productId, int quantity) {

@@ -62,8 +62,8 @@ try {
                     --collect:"XPlat Code Coverage" `
                     --results-directory (Join-Path $DotNetCoverageDir "integration")
 
-                Write-Host "==> [.NET 11] Enforcing >= 95% merged line coverage gate..." -ForegroundColor Cyan
-                dotnet run scripts/CheckDotNetCoverage.cs -- $DotNetCoverageDir --min 95
+                Write-Host "==> [.NET 11] Enforcing >= 97% merged line coverage gate..." -ForegroundColor Cyan
+                dotnet run scripts/CheckDotNetCoverage.cs -- $DotNetCoverageDir --min 97
             }
         }
     }
@@ -103,7 +103,7 @@ try {
     }
 
     if (-not $SkipWeb) {
-        Write-Host "==> [Web UI] Verifying React + TailwindCSS Tests (>= 90% Coverage) & Production Build..." -ForegroundColor Cyan
+        Write-Host "==> [Web UI] Verifying React + TailwindCSS Tests (>= 98% Line Coverage) & Production Build..." -ForegroundColor Cyan
         Push-Location (Join-Path $RepoRoot "web")
         try {
             if (-not (Test-Path "node_modules")) {
@@ -120,7 +120,7 @@ try {
     }
 
     if ($IncludeCli -or ($Runtime -eq "all" -and -not $SkipWeb)) {
-        Write-Host "==> [CLI] Verifying create-modular-monolith Tests (>= 90% Coverage)..." -ForegroundColor Cyan
+        Write-Host "==> [CLI] Verifying create-modular-monolith Tests (>= 98% Line Coverage)..." -ForegroundColor Cyan
         Push-Location (Join-Path $RepoRoot "cli/create-modular-monolith")
         try {
             if ($Fast -and -not $Coverage) {

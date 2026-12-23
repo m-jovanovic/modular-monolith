@@ -143,8 +143,8 @@ if [ "$contains_dotnet" = true ]; then
         exit 1
       fi
 
-      echo "==> [.NET 11] Enforcing >= 95% merged line coverage gate..."
-      dotnet run scripts/CheckDotNetCoverage.cs -- "$DOTNET_COVERAGE_DIR" --min 95
+      echo "==> [.NET 11] Enforcing >= 97% merged line coverage gate..."
+      dotnet run scripts/CheckDotNetCoverage.cs -- "$DOTNET_COVERAGE_DIR" --min 97
     else
       echo "==> [.NET 11] Running Architecture & Schema-per-Module Guardrails..."
       dotnet test runtimes/dotnet/tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj --no-build
@@ -185,7 +185,7 @@ if [ "$CONFORMANCE" = true ]; then
 fi
 
 if [ "$SKIP_WEB" = false ]; then
-  echo "==> [Web UI] Verifying React + TailwindCSS Tests (>= 90% Coverage) & Production Build..."
+  echo "==> [Web UI] Verifying React + TailwindCSS Tests (>= 98% Line Coverage) & Production Build..."
   (
     cd "$REPO_ROOT/web"
     if [ ! -d "node_modules" ]; then
@@ -199,7 +199,7 @@ if [ "$SKIP_WEB" = false ]; then
 fi
 
 if [ "$INCLUDE_CLI" = true ] || { [ "$RUNTIME" = "all" ] && [ "$SKIP_WEB" = false ]; }; then
-  echo "==> [CLI] Verifying create-modular-monolith Tests (>= 90% Coverage)..."
+  echo "==> [CLI] Verifying create-modular-monolith Tests (>= 98% Line Coverage)..."
   (
     cd "$REPO_ROOT/cli/create-modular-monolith"
     if [ "$FAST" = true ] && [ "$COVERAGE" = false ]; then

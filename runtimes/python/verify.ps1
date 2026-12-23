@@ -8,8 +8,10 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Push-Location $ScriptDir
 
 $PgContainer = $null
+$RabbitContainer = $null
 $DockerNetwork = $null
 $OwnedDbUrl = $false
+$OwnedRabbitUrl = $false
 $PreviousDbUrl = $env:APP_TEST_DATABASE_URL
 
 function Find-Python {
@@ -48,6 +50,19 @@ function Wait-PostgresReady {
         Start-Sleep -Milliseconds 500
     }
     throw "PostgreSQL container '$ContainerName' did not become ready in time."
+}
+
+function Wait-RabbitMQReady {
+    param([string]$ContainerName)
+    for ($i = 0; $i -lt 300; $i++) {
+        # Not `docker exec rabbitmq-diagnostics`: run as root before the broker is up, it creates the Erlang
+        # cookie the broker then cannot read, and the broker exits.
+        if (docker logs $ContainerName 2>&1 | Select-String -SimpleMatch -Quiet "Server startup complete") {
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "RabbitMQ container '$ContainerName' did not become ready in time."
 }
 
 try {
@@ -146,9 +161,21 @@ PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
     }
 
     $RunId = [guid]::NewGuid().ToString("N").Substring(0, 8)
+    # The RabbitMQ transport tests run against an ephemeral broker unless APP_TEST_RABBITMQ_URL is set.
+    $RabbitImage = "rabbitmq:4.2-alpine"
 
     if ($HasLocalDeps) {
         Write-Host "==> Local Python environment has fastapi, psycopg, coverage, and httpx; running locally..."
+
+        if (-not $env:APP_TEST_RABBITMQ_URL) {
+            if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+                throw "Docker is required to start ephemeral RabbitMQ when APP_TEST_RABBITMQ_URL is not set."
+            }
+            $RabbitContainer = "modular-monolith-py-verify-rmq-$RunId"
+            Write-Host "==> Starting ephemeral $RabbitImage container '$RabbitContainer'..."
+            & docker run -d --name $RabbitContainer -p "127.0.0.1::5672" $RabbitImage | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Failed to start ephemeral RabbitMQ container." }
+        }
 
         if (-not $env:APP_TEST_DATABASE_URL) {
             if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
@@ -170,6 +197,12 @@ PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
             $env:APP_TEST_DATABASE_URL = "postgresql://modular_monolith:modular_monolith_test_password@127.0.0.1:${HostPort}/modular_monolith_test"
             $OwnedDbUrl = $true
         }
+        if ($RabbitContainer) {
+            Wait-RabbitMQReady -ContainerName $RabbitContainer
+            $PortMapping = (& docker port $RabbitContainer 5672/tcp | Select-Object -First 1).Trim()
+            $env:APP_TEST_RABBITMQ_URL = "amqp://guest:guest@127.0.0.1:$(($PortMapping -split ":")[-1])/"
+            $OwnedRabbitUrl = $true
+        }
 
         Write-Host "==> [1/4] Compiling Python modules & tests..."
         & $PythonBin -m compileall -q modular_monolith tests
@@ -183,7 +216,7 @@ PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
         }
         if ($LASTEXITCODE -ne 0) { throw "Ruff lint check failed." }
 
-        Write-Host "==> [3/4] Running Architecture, Unit & PostgreSQL Integration Tests with coverage..."
+        Write-Host "==> [3/4] Running Architecture, Unit, PostgreSQL & RabbitMQ Integration Tests with coverage..."
         & $PythonBin -B -m coverage run -m unittest discover -s tests -v
         if ($LASTEXITCODE -ne 0) { throw "Tests failed." }
 
@@ -197,15 +230,26 @@ PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
 
         Write-Host "==> Local Python lacks full dependencies; running verification inside python:3.15-slim container..."
 
-        $DockerNetArgs = @()
-        if (-not $env:APP_TEST_DATABASE_URL) {
+        # A database or broker on this machine is reached as host.docker.internal; the ephemeral ones share a network.
+        $DockerNetArgs = @("--add-host=host.docker.internal:host-gateway")
+        $ContainerDbUrl = $env:APP_TEST_DATABASE_URL -replace "127\.0\.0\.1|localhost", "host.docker.internal"
+        $ContainerRabbitUrl = $env:APP_TEST_RABBITMQ_URL -replace "127\.0\.0\.1|localhost", "host.docker.internal"
+        if (-not $ContainerDbUrl -or -not $ContainerRabbitUrl) {
             $DockerNetwork = "modular-monolith-py-verify-net-$RunId"
-            $PgContainer = "modular-monolith-py-verify-pg-$RunId"
-
-            Write-Host "==> Creating ephemeral Docker network '$DockerNetwork' and postgres:18-alpine '$PgContainer'..."
             & docker network create $DockerNetwork | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "Failed to create ephemeral Docker network." }
-
+            $DockerNetArgs += @("--network", $DockerNetwork)
+        }
+        if (-not $ContainerRabbitUrl) {
+            $RabbitContainer = "modular-monolith-py-verify-rmq-$RunId"
+            Write-Host "==> Starting ephemeral $RabbitImage '$RabbitContainer'..."
+            & docker run -d --name $RabbitContainer --network $DockerNetwork $RabbitImage | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Failed to start ephemeral RabbitMQ container." }
+            $ContainerRabbitUrl = "amqp://guest:guest@${RabbitContainer}:5672/"
+        }
+        if (-not $ContainerDbUrl) {
+            $PgContainer = "modular-monolith-py-verify-pg-$RunId"
+            Write-Host "==> Starting ephemeral postgres:18-alpine '$PgContainer'..."
             & docker run -d --name $PgContainer `
                 --network $DockerNetwork `
                 -e "POSTGRES_USER=modular_monolith" `
@@ -216,10 +260,9 @@ PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
 
             Wait-PostgresReady -ContainerName $PgContainer
             $ContainerDbUrl = "postgresql://modular_monolith:modular_monolith_test_password@${PgContainer}:5432/modular_monolith_test"
-            $DockerNetArgs = @("--network", $DockerNetwork)
-        } else {
-            $ContainerDbUrl = $env:APP_TEST_DATABASE_URL -replace "127\.0\.0\.1|localhost", "host.docker.internal"
-            $DockerNetArgs = @("--add-host=host.docker.internal:host-gateway")
+        }
+        if ($RabbitContainer) {
+            Wait-RabbitMQReady -ContainerName $RabbitContainer
         }
 
         $ContainerScript = @'
@@ -246,7 +289,7 @@ echo "==> [1/4] Compiling Python modules & tests..."
 echo "==> [2/4] Running ruff linter (zero-warning gate)..."
 "$VENV/bin/ruff" check modular_monolith tests
 
-echo "==> [3/4] Running Architecture, Unit & PostgreSQL Integration Tests with coverage..."
+echo "==> [3/4] Running Architecture, Unit, PostgreSQL & RabbitMQ Integration Tests with coverage..."
 PYTHONPATH=/workspace "$VENV/bin/coverage" run --data-file=/tmp/.coverage -m unittest discover -s tests -v
 
 echo "==> [4/4] Enforcing the coverage gate (fail_under in pyproject.toml)..."
@@ -265,6 +308,7 @@ echo "==> [4/4] Enforcing the coverage gate (fail_under in pyproject.toml)..."
             "-e", "PYTHONUNBUFFERED=1",
             "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1",
             "-e", "APP_TEST_DATABASE_URL=$ContainerDbUrl",
+            "-e", "APP_TEST_RABBITMQ_URL=$ContainerRabbitUrl",
             "python:3.15-slim",
             "bash", "-c", $ContainerScript
         )
@@ -283,8 +327,14 @@ finally {
             $env:APP_TEST_DATABASE_URL = $PreviousDbUrl
         }
     }
+    if ($OwnedRabbitUrl) {
+        Remove-Item Env:APP_TEST_RABBITMQ_URL -ErrorAction SilentlyContinue
+    }
     if ($PgContainer) {
         & docker rm -f $PgContainer *> $null
+    }
+    if ($RabbitContainer) {
+        & docker rm -f $RabbitContainer *> $null
     }
     if ($DockerNetwork) {
         & docker network rm $DockerNetwork *> $null

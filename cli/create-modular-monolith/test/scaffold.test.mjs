@@ -11,7 +11,8 @@ import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 import { parseCliArgs, renderHelp, runCli } from "../src/cli.mjs";
 import { scaffoldProject } from "../src/scaffold.mjs";
-import { applySkeletonMode } from "../src/skeletons.mjs";
+import { commerceReferences, createEditor } from "../src/skeleton-edits.mjs";
+import { applySkeletonMode, SkeletonRewriteError } from "../src/skeletons.mjs";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CLI_ROOT = path.resolve(THIS_DIR, "..");
@@ -151,6 +152,24 @@ describe("CLI argument parsing, help, and runCli flows", () => {
       }),
       /Unsupported OIDC provider 'okta'/,
     );
+    await assert.rejects(
+      runCli(["--event-bus", "kafka", "--yes"], {
+        input: new PassThrough(),
+        output: new PassThrough(),
+        env: { NO_COLOR: "1" },
+      }),
+      /Unsupported event bus 'kafka'\. Choose one of: in-memory, rabbitmq/,
+    );
+  });
+
+  it("uses Keycloak when --auth oidc names no provider and cannot ask", async () => {
+    const targetDir = path.join(TMP_ROOT, "cli-oidc-default");
+    await runCli([targetDir, "--runtime", "go", "--auth", "oidc", "--yes", "--no-git", "--no-ui", "--from-local", REPO_ROOT], {
+      input: new PassThrough(),
+      output: new PassThrough().resume(),
+      env: { NO_COLOR: "1" },
+    });
+    assert.match(fs.readFileSync(path.join(targetDir, "docker-compose.yml"), "utf8"), /^  keycloak:$/m);
   });
 
   it("infers --auth oidc when --oidc-provider is provided and prints provider-specific next steps", async () => {
@@ -288,6 +307,10 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
       /Unknown OIDC provider 'okta'/,
     );
     await assert.rejects(
+      scaffoldProject({ targetDir: emptyTarget, projectName: "x", runtime: "go", eventBus: "kafka" }),
+      /Unknown event bus 'kafka'\. Expected one of: in-memory, rabbitmq\./,
+    );
+    await assert.rejects(
       scaffoldProject({
         targetDir: emptyTarget,
         projectName: "x",
@@ -406,6 +429,51 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
       () => applySkeletonMode(TMP_ROOT, "elixir"),
       /Unsupported skeleton runtime: elixir/,
     );
+  });
+
+  it("names the file and the edit when the template no longer matches a skeleton rewrite", () => {
+    const root = path.join(TMP_ROOT, "changed-template");
+    fs.mkdirSync(root, { recursive: true });
+    const missed = (what, rel) => (err) =>
+      err instanceof SkeletonRewriteError && err.message.startsWith(`Skeleton rewrite failed: ${what} was not found in '${rel}'.`);
+
+    assert.throws(() => applySkeletonMode(root, "go"), missed("the file", "verify.sh"));
+    fs.writeFileSync(path.join(root, "verify.sh"), "#!/usr/bin/env bash\ngo test ./...\n");
+    assert.throws(() => applySkeletonMode(root, "go"), missed("the coverage gate", "verify.sh"));
+
+    const editor = createEditor(root);
+    assert.throws(() => editor.list("internal"), missed("the folder", "internal"));
+    assert.throws(() => editor.remove("internal/modules"), missed("the path", "internal/modules"));
+    editor.write("main.go", "func main() {\n\tregister(\n");
+    const edit = (change) => () => editor.edit("main.go", change);
+    assert.throws(edit((s) => s.replace("catalog", "")), missed("catalog", "main.go"));
+    assert.throws(edit((s) => s.dropLines(/catalog/, "the catalog line")), missed("the catalog line", "main.go"));
+    assert.throws(edit((s) => s.dropBlocks(/catalog/, { what: "the catalog block" })), missed("the catalog block", "main.go"));
+    assert.throws(edit((s) => s.dropBlocks(/^func main/)), missed("the end of the block starting 'func main() {'", "main.go"));
+    assert.equal(fs.readFileSync(path.join(root, "main.go"), "utf8"), "func main() {\n\tregister(\n", "a failed edit writes nothing");
+  });
+});
+
+describe("commerce references in the template's tests", () => {
+  for (const [language, imports, uses, unrelated] of [
+    ["TypeScript", 'import { Product, type Money as Price } from "../src/modules/catalog/domain/index.js";', "const p: Price = 1;", "const money = 1;"],
+    ["Python", "from modular_monolith.modules.orders.domain import (Order, Customer as Buyer)", "Buyer()", "Customers()"],
+    ["Java", "import io.modularmonolith.modules.inventory.domain.stock.StockItem;", "new StockItem();", "new StockItems();"],
+    ["Go with an alias", 'import (\n\tshipdomain "example.com/app/internal/modules/shipments/domain"\n)', "shipdomain.New()", "domain.New()"],
+    ["Go without an alias", 'import (\n\t"example.com/app/internal/modules/catalog"\n)', "catalog.New()", "catalogue.New()"],
+  ]) {
+    it(`finds ${language} names bound by an import`, () => {
+      const refs = commerceReferences(imports);
+      assert.equal(refs.mentions(uses), true);
+      assert.equal(refs.mentions(unrelated), false);
+    });
+  }
+
+  it("finds a module by its path and its API route when nothing is imported", () => {
+    const refs = commerceReferences("import json");
+    assert.equal(refs.mentions('client.get("/api/orders")'), true);
+    assert.equal(refs.mentions('"modules/catalog/database/schema.sql"'), true);
+    assert.equal(refs.mentions('client.get("/api/users")'), false);
   });
 });
 
