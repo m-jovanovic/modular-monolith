@@ -55,11 +55,11 @@ fun Field<Any?>.notNull() = rule("NotEmpty", "must not be empty.") { it != null 
 
 fun Field<String>.minLength(min: Int) = rule("MinLength", "must be at least $min characters.") { it.length >= min }
 
-fun Field<String?>.maxLength(max: Int) =
+fun <T : String?> Field<T>.maxLength(max: Int) =
     rule("MaxLength", "must be $max characters or fewer.") { it == null || it.length <= max }
 
 /** Counts characters outside the Basic Multilingual Plane once, as PostgreSQL's `varchar(n)` does. */
-fun Field<String?>.maxCodePoints(max: Int) =
+fun <T : String?> Field<T>.maxCodePoints(max: Int) =
     rule("MaxLength", "must be $max characters or fewer.") { it == null || it.codePointCount(0, it.length) <= max }
 
 fun Field<String>.exactLength(length: Int) =
