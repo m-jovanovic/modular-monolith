@@ -34,6 +34,9 @@ web/.vite/
 runtimes/typescript/dist/
 runtimes/rust/target/
 runtimes/java/target/
+runtimes/kotlin/build/
+**/.gradle/
+**/.kotlin/
 **/__pycache__/
 **/.venv/
 **/.pytest_cache/

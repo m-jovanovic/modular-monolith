@@ -10,6 +10,10 @@ trim_trailing_whitespace = true
 indent_style = space
 indent_size = 2
 
+[*.{kt,kts}]
+indent_style = space
+indent_size = 4
+
 [*.cs]
 indent_style = space
 indent_size = 4

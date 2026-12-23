@@ -4,7 +4,7 @@ param(
     [switch]$IncludeCli,
     [switch]$Coverage,
     [switch]$Conformance,
-    [ValidateSet("dotnet", "rust", "go", "typescript", "python", "java", "all")]
+    [ValidateSet("dotnet", "rust", "go", "typescript", "python", "java", "kotlin", "all")]
     [string]$Runtime = "dotnet"
 )
 
@@ -23,7 +23,7 @@ $DotNetCoverageDir = if ($Coverage) {
 
 try {
     $SelectedRuntimes = if ($Runtime -eq "all") {
-        @("dotnet", "rust", "go", "typescript", "python", "java")
+        @("dotnet", "rust", "go", "typescript", "python", "java", "kotlin")
     } else {
         @($Runtime.ToLowerInvariant())
     }

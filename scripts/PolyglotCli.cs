@@ -31,7 +31,8 @@ static int ListRuntimes(string root)
         ("go", "Go 1.27", "Buffered chan Envelope", "runtimes/go/Dockerfile"),
         ("typescript", "TypeScript 7 (Node 26 LTS)", "BoundedAsyncChannel<Envelope>", "runtimes/typescript/Dockerfile"),
         ("python", "Python 3.15", "asyncio.Queue(maxsize)", "runtimes/python/Dockerfile"),
-        ("java", "Java 27 (Virtual Threads)", "LinkedBlockingQueue<Envelope>", "runtimes/java/Dockerfile")
+        ("java", "Java 27 (Virtual Threads)", "LinkedBlockingQueue<Envelope>", "runtimes/java/Dockerfile"),
+        ("kotlin", "Kotlin 2.5 (Coroutines)", "Channel<Envelope>(capacity)", "runtimes/kotlin/Dockerfile")
     ];
 
     Console.WriteLine("Polyglot Modular Monolith Runtimes");
@@ -47,7 +48,7 @@ static int ListRuntimes(string root)
 
     Console.WriteLine();
     Console.WriteLine("Boot any runtime against shared PostgreSQL 18 + Traefik v3 + Grafana OTel + React 19 UI:");
-    Console.WriteLine("  APP_RUNTIME=<dotnet|rust|go|typescript|python|java> docker compose up -d --build");
+    Console.WriteLine("  APP_RUNTIME=<dotnet|rust|go|typescript|python|java|kotlin> docker compose up -d --build");
     return 0;
 }
 
@@ -88,6 +89,7 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
     AddTarget("typescript", "runtimes/typescript/src/modules", "*.ts");
     AddTarget("python", "runtimes/python/modular_monolith/modules", "*.py");
     AddTarget("java", "runtimes/java/src/main/java/io/modularmonolith/modules", "*.java");
+    AddTarget("kotlin", "runtimes/kotlin/src/main/kotlin/io/modularmonolith/modules", "*.kt");
 
     Regex literalRegex = new("\"\"\"[\\s\\S]*?\"\"\"|`[\\s\\S]*?`|r#*\"[\\s\\S]*?\"#*|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"|'(?:\\\\.|[^'\\\\\\r\\n])*'", RegexOptions.Compiled, TimeSpan.FromSeconds(2));
     Regex sqlClauseRegex = new(@"\b(?:FROM|JOIN|INTO)\s+(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromSeconds(2));
@@ -204,6 +206,7 @@ static IEnumerable<string> FindSchemaCopyDrift(string root)
             $"runtimes/rust/crates/modules/src/{schema}/database/schema.sql",
             $"runtimes/python/modular_monolith/modules/{schema}/database/schema.sql",
             $"runtimes/java/src/main/resources/db/{schema}.sql",
+            $"runtimes/kotlin/src/main/resources/db/{schema}.sql",
             $"runtimes/typescript/src/modules/{schema}/database/schema-sql.ts",
         ];
 
@@ -239,7 +242,7 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
 {
     if (cmdArgs.Length < 2)
     {
-        Console.Error.WriteLine("Usage: dotnet run scripts/PolyglotCli.cs -- scaffold <ModuleName> [schema_name] [--runtime <rust|go|typescript|python|java>]");
+        Console.Error.WriteLine("Usage: dotnet run scripts/PolyglotCli.cs -- scaffold <ModuleName> [schema_name] [--runtime <rust|go|typescript|python|java|kotlin>]");
         return 1;
     }
 
@@ -365,8 +368,36 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                 PrintSchemaNextSteps(moduleName, schemaName, runtime);
                 return 0;
             }
+        case "kotlin":
+            {
+                string pkgSlug = schemaName.Replace("_", "");
+                string modDir = Path.Combine(root, "runtimes", "kotlin", "src", "main", "kotlin", "io", "modularmonolith", "modules", pkgSlug);
+                var parts = new (string Name, string Purpose)[]
+                {
+                ("contracts", "Integration events and read-only APIs other modules may depend on."),
+                ("domain", "Aggregates, value objects, domain events and errors. No Ktor, SQL or HTTP."),
+                ("features", "One file per use case holding its command, handler, route and event handlers."),
+                ("database", "Concrete repositories, the module database (transactions) and schema migrations."),
+                };
+                foreach (var (name, purpose) in parts)
+                {
+                    string partDir = Path.Combine(modDir, name);
+                    Directory.CreateDirectory(partDir);
+                    File.WriteAllText(
+                        Path.Combine(partDir, $"{char.ToUpperInvariant(name[0])}{name[1..]}.kt"),
+                        $"// {moduleName} {name}: {purpose}\npackage io.modularmonolith.modules.{pkgSlug}.{name}\n",
+                        utf8);
+                }
+                File.WriteAllText(
+                    Path.Combine(modDir, $"{moduleName}Module.kt"),
+                    $"package io.modularmonolith.modules.{pkgSlug}\n\n/** {moduleName} module root: the only declarations (with contracts) the host may use. */\nobject {moduleName}Module {{\n    const val SCHEMA = \"{schemaName}\"\n}}\n",
+                    utf8);
+                Console.WriteLine($"Scaffolded Kotlin module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+                PrintSchemaNextSteps(moduleName, schemaName, runtime);
+                return 0;
+            }
         default:
-            Console.Error.WriteLine($"Unsupported runtime '{runtime}'. Choose rust, go, typescript, python, or java (use new-module.ps1/sh default for dotnet).");
+            Console.Error.WriteLine($"Unsupported runtime '{runtime}'. Choose rust, go, typescript, python, java, or kotlin (use new-module.ps1/sh default for dotnet).");
             return 1;
     }
 }
@@ -381,6 +412,7 @@ static void PrintSchemaNextSteps(string moduleName, string schemaName, string ru
         "go" => "common.ApplyModuleSchema(ctx, pool, schemaDDL) over an embedded database/schema.sql",
         "typescript" => "applyModuleSchema(pool, <SCHEMA>_SCHEMA_SQL) from database/schema-sql.ts",
         "python" => "apply_module_schema(pool, load_module_schema(...))",
+        "kotlin" => "the module database's migrate function over db/" + schemaName + ".sql (see an existing module)",
         _ => "ModuleSchemaScript.apply(jdbc, \"db/" + schemaName + ".sql\")"
     };
     Console.WriteLine("Next steps for the schema (one cumulative migration per module):");
@@ -430,7 +462,7 @@ static void PrintHelp()
     Console.WriteLine("Usage: dotnet run scripts/PolyglotCli.cs -- <command> [options]");
     Console.WriteLine();
     Console.WriteLine("Commands:");
-    Console.WriteLine("  list                                                List all 6 Modular Monolith runtimes and status");
+    Console.WriteLine("  list                                                List all 7 Modular Monolith runtimes and status");
     Console.WriteLine("  audit-sql [--runtime <all|dotnet|rust|go|...>]      Static SQL schema-per-module check across runtimes");
     Console.WriteLine("  scaffold <ModuleName> [schema] --runtime <lang>     Scaffold a module (Contracts, Domain, Features, Database) for a runtime");
 }

@@ -8,6 +8,9 @@ artifacts/
 **/bin
 **/obj
 **/target
+**/.gradle
+**/.kotlin
+runtimes/kotlin/build
 **/node_modules
 **/dist
 **/__pycache__

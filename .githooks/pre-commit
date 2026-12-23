@@ -73,7 +73,7 @@ fi
 
 # Schema per module: one cumulative InitialCreate migration per module, and every runtime's generated schema in sync.
 migrations="$(pick '^runtimes/dotnet/src/Api/Modules/[^/]+/Database/Migrations/')"
-schemas="$(pick '^runtimes/((go|rust|python)/.*/database/schema\.sql|java/src/main/resources/db/.*\.sql|typescript/.*/database/schema-sql\.ts)$')"
+schemas="$(pick '^runtimes/((go|rust|python)/.*/database/schema\.sql|(java|kotlin)/src/main/resources/db/.*\.sql|typescript/.*/database/schema-sql\.ts)$')"
 if [ -n "$migrations$schemas" ]; then
   for dir in $([ -z "$migrations" ] || xargs -n1 dirname <<<"$migrations" | sort -u); do
     count="$(find "$dir" -maxdepth 1 -name '*.cs' ! -name '*.Designer.cs' ! -name '*ModelSnapshot.cs' | wc -l)"
