@@ -44,6 +44,9 @@ const HAS_CARGO = toolMajorVersion("cargo", ["--version"], /cargo (\d+)/) > 0;
 // The Java runtime compiles with --release 25, so only a JDK 25+ with Maven can build it.
 const HAS_JDK25_MAVEN =
   toolMajorVersion("java", ["-version"], /version "(\d+)/) >= 25 && toolMajorVersion("mvn", ["-v"], /Apache Maven (\d+)/) > 0;
+// The Kotlin runtime targets JVM 27 and has no Gradle wrapper, so it needs both installed.
+const HAS_JDK27_GRADLE =
+  toolMajorVersion("java", ["--version"], /^\S+ (\d+)/) >= 27 && toolMajorVersion("gradle", ["-v"], /Gradle (\d+)/) > 0;
 
 async function runVerifyScriptAsync(dir, extraArgs = []) {
   const opts = { cwd: dir, maxBuffer: 10 * 1024 * 1024 };
@@ -199,6 +202,24 @@ describe("create-modular-monolith CLI", () => {
         assert.match(pom, new RegExp(`<artifactId>skel-java</artifactId>`));
         const tests = collectText(path.join(targetDir, "src/test"), /\.java$/);
         assert.doesNotMatch(tests, /^import io\.modularmonolith\.modules\.(?:catalog|inventory|orders|shipments)\./m);
+      } else if (runtime === "kotlin") {
+        const guards = fs.readFileSync(
+          path.join(targetDir, "src/test/kotlin/io/modularmonolith/architecture/ArchitectureTests.kt"), "utf8",
+        );
+        assert.match(guards, /Rules\.contractsOnlyAcrossModules\(project\)/);
+        for (const mod of ["catalog", "inventory", "orders", "shipments"]) {
+          assert.equal(fs.existsSync(path.join(targetDir, "src/main/kotlin/io/modularmonolith/modules", mod)), false);
+          assert.equal(fs.existsSync(path.join(targetDir, "src/main/resources/db", `${mod}.sql`)), false);
+        }
+        assert.match(fs.readFileSync(path.join(targetDir, "settings.gradle.kts"), "utf8"), /^rootProject\.name = "skel-kotlin"$/m);
+        const tests = collectText(path.join(targetDir, "src/test"), /\.kt$/);
+        assert.doesNotMatch(tests, /^import io\.modularmonolith\.modules\.(?:catalog|inventory|orders|shipments)\./m);
+        const manifest = JSON.parse(fs.readFileSync(path.join(targetDir, "modular-monolith.json"), "utf8"));
+        assert.deepEqual(manifest.roots, ["src/main/kotlin/io/modularmonolith/modules"]);
+        assert.deepEqual(manifest.modules.map((m) => m.name), ["users"]);
+        assert.deepEqual(manifest.sql.files, { "src/main/resources/db/users.sql": "users" });
+        const production = collectText(path.join(targetDir, "src/main"), /\.(?:kt|sql)$/);
+        assert.doesNotMatch(production, /CatalogManager|WarehouseOperator|(?:catalog|inventory|orders|shipments):(?:read|modify|create|manage)/);
       } else if (runtime === "python") {
         const unit = fs.readFileSync(path.join(targetDir, "tests/test_unit.py"), "utf8");
         assert.match(unit, /^from decimal import Decimal$/m);
@@ -277,6 +298,14 @@ describe("create-modular-monolith CLI", () => {
     it("compiles and passes ArchUnit and unit tests on the scaffolded Java skeleton", { skip: !HAS_JDK25_MAVEN && "JDK 25+ and Maven not installed" }, async () => {
       const skelJava = path.join(TMP_ROOT, "skel-java");
       await execFileAsync("mvn", ["-B", "-q", "test"], { cwd: skelJava, maxBuffer: 50 * 1024 * 1024 });
+    });
+
+    it("compiles and passes Konsist and unit tests on the scaffolded Kotlin skeleton", { skip: !HAS_JDK27_GRADLE && "JDK 27+ and Gradle not installed" }, async () => {
+      const skelKotlin = path.join(TMP_ROOT, "skel-kotlin");
+      await execFileAsync("gradle", ["--no-daemon", "-q", "test"], {
+        cwd: skelKotlin,
+        maxBuffer: 50 * 1024 * 1024,
+      });
     });
 
     it("passes Python AST Architecture/SQL Guardrails & Unit Tests on scaffolded Python skeleton project", async () => {

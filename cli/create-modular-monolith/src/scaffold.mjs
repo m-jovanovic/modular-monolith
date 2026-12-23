@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { EVENT_BUS_IDS, OIDC_PROVIDER_IDS, getOidcProviderDescriptor, getRuntimeDescriptor } from "./banner.mjs";
 import { sortGoImports } from "./skeleton-edits.mjs";
+import { MANIFEST_FILE } from "./check.mjs";
 import { applySkeletonMode } from "./skeletons.mjs";
 import { copyCleanDirectory, extractTarGzBuffer, fetchBuffer } from "./tarball.mjs";
 import {
@@ -234,6 +235,29 @@ function applyProjectIdentity(root, runtime, projectName) {
   }
 }
 
+/**
+ * The Kotlin architecture tests compare the modules on disk with modular-monolith.json, so a generated Kotlin project
+ * gets the template's manifest, reduced to its own layout and to the modules it keeps.
+ */
+function writeKotlinManifest(sourceRoot, root) {
+  const template = JSON.parse(fs.readFileSync(path.join(sourceRoot, MANIFEST_FILE), "utf8"));
+  const prefix = "runtimes/kotlin/";
+  const local = (p) => (p.startsWith(prefix) ? p.slice(prefix.length) : null);
+  const roots = template.roots.map(local).filter(Boolean);
+  const modules = template.modules.filter((m) => roots.some((r) => fs.existsSync(path.join(root, r, m.name))));
+  const names = new Set(modules.map((m) => m.name));
+  const files = Object.entries(template.sql.files)
+    .map(([file, schema]) => [local(file), schema])
+    .filter(([file]) => file && fs.existsSync(path.join(root, file)));
+  const manifest = {
+    ...template,
+    roots,
+    sql: { ...template.sql, files: Object.fromEntries(files) },
+    modules: modules.map((m) => ({ ...m, dependsOn: m.dependsOn.filter((d) => names.has(d)) })),
+  };
+  fs.writeFileSync(path.join(root, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+}
+
 function writeExecutable(filePath, content) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, content, "utf8");
@@ -408,6 +432,9 @@ export async function scaffoldProject({
     }
 
     applyProjectIdentity(absTarget, runtimeDescriptor.id, projectName);
+    if (runtimeDescriptor.id === "kotlin") {
+      writeKotlinManifest(sourceRoot, absTarget);
+    }
     if (runtimeDescriptor.id !== "dotnet") {
       takeOwnershipOfSchemaFiles(absTarget);
     }
