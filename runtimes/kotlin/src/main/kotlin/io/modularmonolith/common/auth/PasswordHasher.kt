@@ -10,8 +10,9 @@ import java.util.concurrent.Executors
 import kotlin.io.encoding.Base64
 
 /**
- * Argon2id password hashes in the PHC string format every runtime reads. One hash takes about 20 ms of CPU and 19 MiB,
- * so they run on their own threads, at most one per core: a burst of logins waits here instead of slowing the rest.
+ * Argon2id password hashes in the PHC string format every runtime reads. One hash takes 19 MiB and more CPU than a
+ * whole request, so hashes run on their own threads, at most one per core: a burst of logins waits here instead of
+ * slowing the rest.
  */
 class PasswordHasher : AutoCloseable {
     private val dispatcher = Executors.newFixedThreadPool(

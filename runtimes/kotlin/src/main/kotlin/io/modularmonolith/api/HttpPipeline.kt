@@ -12,6 +12,7 @@ import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
 import io.ktor.server.response.header
+import io.ktor.util.pipeline.PipelinePhase
 import io.modularmonolith.common.rethrowIfCancelled
 import io.modularmonolith.common.telemetry.Metrics
 import io.modularmonolith.common.telemetry.SpanKind
@@ -71,7 +72,11 @@ fun Application.allowOrigins(origins: Set<String>) = intercept(ApplicationCallPi
 private fun ApplicationCall.isPreflight() =
     request.httpMethod == HttpMethod.Options && HttpHeaders.AccessControlRequestMethod in request.headers
 
-/** Answers a request that no endpoint handled with `404` or `405`. */
-fun Application.answerUnmatched(routes: ApiRoutes) = intercept(ApplicationCallPipeline.Fallback) {
-    if (!call.isHandled) call.send(routes.unmatched(call.request.path()))
+/** Answers a request that no endpoint handled with `404` or `405`, before Ktor does so with an empty body. */
+fun Application.answerUnmatched(routes: ApiRoutes) {
+    val unmatched = PipelinePhase("Unmatched")
+    insertPhaseAfter(ApplicationCallPipeline.Call, unmatched)
+    intercept(unmatched) {
+        if (!call.isHandled) call.send(routes.unmatched(call.request.path()))
+    }
 }

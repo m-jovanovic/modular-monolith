@@ -1,4 +1,4 @@
-package io.modularmonolith.common.web
+package io.modularmonolith.common.database
 
 import kotlinx.serialization.Serializable
 

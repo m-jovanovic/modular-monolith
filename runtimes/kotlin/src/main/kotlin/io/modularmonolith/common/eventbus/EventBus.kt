@@ -1,5 +1,7 @@
 package io.modularmonolith.common.eventbus
 
+import io.modularmonolith.common.json.AppJson
+import io.modularmonolith.common.json.encodeRuntimeClass
 import kotlin.time.Instant
 import kotlin.uuid.Uuid
 
@@ -8,6 +10,9 @@ interface IntegrationEvent {
     val id: Uuid
     val occurredOnUtc: Instant
 }
+
+/** The event as camelCase JSON, written with the serializer of its own class. */
+internal fun IntegrationEvent.toJson(): String = AppJson.encodeRuntimeClass(this)
 
 /** Handles one integration event for one subscription, inside the subscriber's inbox transaction. */
 fun interface IntegrationEventHandler<in E : IntegrationEvent> {

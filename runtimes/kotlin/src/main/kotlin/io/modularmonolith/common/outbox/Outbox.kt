@@ -3,8 +3,8 @@ package io.modularmonolith.common.outbox
 import io.modularmonolith.common.database.Database
 import io.modularmonolith.common.database.qualified
 import io.modularmonolith.common.domain.Entity
-import io.modularmonolith.common.eventbus.encodeRuntimeClass
 import io.modularmonolith.common.json.AppJson
+import io.modularmonolith.common.json.encodeRuntimeClass
 import io.modularmonolith.common.telemetry.TraceContext
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel

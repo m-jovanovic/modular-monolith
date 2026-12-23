@@ -27,6 +27,7 @@ import io.modularmonolith.common.telemetry.Metrics
 import io.modularmonolith.common.telemetry.OtlpExporter
 import io.modularmonolith.common.web.ApiRoutes
 import io.modularmonolith.common.web.RateLimiter
+import io.modularmonolith.common.web.TrustedProxies
 import io.modularmonolith.modules.catalog.CatalogModule
 import io.modularmonolith.modules.inventory.InventoryModule
 import io.modularmonolith.modules.orders.OrdersModule
@@ -72,6 +73,7 @@ class ApiHost(private val config: AppConfig) {
     private val modules: List<AppModule> = listOf(users, catalog, inventory, orders, shipments)
     private val outboxes = modules.map { it.outboxProcessor }
 
+    private val trustedProxies = TrustedProxies.parse(config.trustedProxies)
     private val authenticator = RequestAuthenticator(
         tokens = if (config.isOidc) OidcTokens(config.oidc) else localTokens,
         permissions = users,
@@ -120,8 +122,7 @@ class ApiHost(private val config: AppConfig) {
         traceRequests()
         allowOrigins(config.corsOrigins)
         routing {
-            val routes =
-                ApiRoutes(this, authenticator, RateLimiter(config.authRateLimit), config.trustedProxies)
+            val routes = ApiRoutes(this, authenticator, RateLimiter(config.authRateLimit), trustedProxies)
             SystemEndpoints(config, database, modules, busDiagnostics, OutboxDiagnostics(outboxes)).map(routes)
             modules.forEach { it.mapEndpoints(routes) }
             answerUnmatched(routes)

@@ -4,8 +4,8 @@ import io.modularmonolith.common.database.Database
 import io.modularmonolith.common.database.Row
 import io.modularmonolith.common.database.SqlFilters
 import io.modularmonolith.common.domain.Money
-import io.modularmonolith.common.web.PagedList
-import io.modularmonolith.common.web.Paging
+import io.modularmonolith.common.database.PagedList
+import io.modularmonolith.common.database.Paging
 import kotlinx.serialization.Serializable
 import kotlin.time.Instant
 import kotlin.uuid.Uuid

@@ -1,6 +1,5 @@
 package io.modularmonolith.common
 
-import io.modularmonolith.common.web.TrustedProxies
 import java.net.URI
 import java.net.URLDecoder
 import kotlin.time.Duration
@@ -144,7 +143,9 @@ class AppConfig(variables: Map<String, String>) {
         permits = env.int("RateLimiting__AuthPermitLimit", default = 20),
         window = env.int("RateLimiting__AuthWindowSeconds", default = 60).seconds,
     )
-    val trustedProxies: TrustedProxies = TrustedProxies.parse(env.first("ForwardedHeaders__TrustedProxies").orEmpty())
+
+    /** Comma-separated IP addresses and CIDR ranges. */
+    val trustedProxies: String = env.first("ForwardedHeaders__TrustedProxies").orEmpty()
 
     val corsOrigins: Set<String> = (0..9).mapNotNull { env.first("Cors__AllowedOrigins__$it") }
         .ifEmpty { DEFAULT_CORS_ORIGINS }.toSet()

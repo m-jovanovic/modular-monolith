@@ -12,8 +12,8 @@ import java.lang.foreign.ValueLayout.JAVA_LONG
 import java.lang.invoke.MethodHandle
 
 /**
- * Argon2id through libsodium, which the container image installs. It is about twice as fast as the JVM implementation;
- * where the library is missing, [PasswordHasher] uses that one and the hashes are the same.
+ * Argon2id through libsodium, which the container image installs, because it is faster than the JVM implementation.
+ * Where the library is missing, [PasswordHasher] uses that one; the hashes are the same.
  */
 internal object NativeArgon2id {
     private const val SALT_BYTES = 16 // crypto_pwhash_SALTBYTES
