@@ -534,8 +534,8 @@ bench_runtime() {
   $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
 }
 
-# Combines the rounds of one runtime into $RUN_DIR/<runtime>/result.json. The round with the median settled capacity
-# rate is reported whole, so its numbers stay consistent with each other, and repeats lists every round's headline
+# Combines the rounds of one runtime into $RUN_DIR/<runtime>/result.json. The round with the median capacity
+# throughput is reported whole, so its numbers stay consistent with each other, and repeats lists every round's headline
 # numbers to show the spread. The compile times come from the first round.
 combine_rounds() {
   local runtime="$1" files
@@ -546,7 +546,7 @@ combine_rounds() {
     def spread(f): (map(f) | map(select(. != null))) as $v
       | {values: $v, min: ($v | min), max: ($v | max)};
     (map(select(.compile != null)) | first | .compile // null) as $compile
-    | (sort_by(.capacity.settledRps // -1)) as $sorted
+    | (sort_by(.capacity.rps // -1)) as $sorted
     | $sorted[(($sorted | length) - 1) / 2 | floor]
     + { compile: $compile,
         repeats: { count: length,
@@ -643,12 +643,12 @@ jq -s \
     host: $host,
     profile: { steadyRate: ($rate | tonumber), capacityVus: ($vus | tonumber), phaseDuration: $duration, warmup: $warmup,
                repeats: ($repeats | tonumber), signinVus: ($signinVus | tonumber), signinDuration: $signinDuration,
-               capacityExcludes: ["login", "register"], rankedBy: "capacity.settledRps",
+               capacityExcludes: ["login", "register"], rankedBy: "capacity.rps",
                apiCpus: ($apiCpus | tonumber), dbCpus: ($dbCpus | tonumber), apiMemory: $apiMem, dbMemory: $dbMem,
                k6: $k6, postgres: "18", weightOverrides: (if $weights == "" then null else ($weights | fromjson) end),
                sustained: (if $sustained == 1 then { duration: $sustainedDuration, probeDuration: $sustainedProbe,
                  p99LimitMs: $sustainedP99, droppedLimitPercent: $sustainedDropped, backlogDrainLimitSeconds: $sustainedDrain } else null end) },
-    runtimes: (. | sort_by(-(.capacity.settledRps // 0))) }' $result_files > "$RUN_DIR/results.json"
+    runtimes: (. | sort_by(-(.capacity.rps // 0))) }' $result_files > "$RUN_DIR/results.json"
 
 log "results: $RUN_DIR/results.json"
 if [ "$SUSTAINED" -eq 1 ]; then
@@ -656,11 +656,11 @@ if [ "$SUSTAINED" -eq 1 ]; then
       (.steady.latencyMs.p99*100|floor/100), (.steady.api.memoryMiBAvg|floor)] | @tsv' "$RUN_DIR/results.json" \
     | awk 'BEGIN{printf "%-12s %12s %16s %16s %12s\n","runtime","max req/s","sustained req/s","p99 @steady ms","memory MiB"} {printf "%-12s %12s %16s %16s %12s\n",$1,$2,$3,$4,$5}'
 else
-  jq -r '.runtimes[] | [.id, (.capacity.settledRps|floor),
-      "\(.repeats.capacitySettledRps.min|floor)-\(.repeats.capacitySettledRps.max|floor)",
-      (.capacity.rps|floor), (.signin.rps*10|floor/10), (.steady.latencyMs.p99*100|floor/100), (.steady.api.memoryMiBAvg|floor),
+  jq -r '.runtimes[] | [.id, (.capacity.rps|floor),
+      "\(.repeats.capacityRps.min|floor)-\(.repeats.capacityRps.max|floor)",
+      (if .capacity.settledRps == null then "-" else (.capacity.settledRps|floor) end), (.signin.rps*10|floor/10), (.steady.latencyMs.p99*100|floor/100), (.steady.api.memoryMiBAvg|floor),
       (.compile.cleanSeconds // "-")] | @tsv' "$RUN_DIR/results.json" \
-    | awk 'BEGIN{printf "%-12s %12s %15s %12s %12s %16s %12s %15s\n","runtime","settled r/s","range","max req/s","sign-ins/s","p99 @steady ms","memory MiB","clean build s"}
+    | awk 'BEGIN{printf "%-12s %12s %15s %12s %12s %16s %12s %15s\n","runtime","max req/s","range","settled r/s","sign-ins/s","p99 @steady ms","memory MiB","clean build s"}
            {printf "%-12s %12s %15s %12s %12s %16s %12s %15s\n",$1,$2,$3,$4,$5,$6,$7,$8}'
 fi
 

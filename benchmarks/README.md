@@ -13,7 +13,7 @@ It needs Docker with Compose v2, `curl` and `jq`, and runs on Linux and macOS. U
 
 ## What one run does
 
-A run measures every runtime three times (`--repeats`), in rounds: each round measures every runtime once, and each round starts one runtime further down the list, so no runtime is always measured first or last. The image is built and the compile times are measured in the first round only. Each runtime reports the round with its median settled rate (below) whole, so its numbers stay consistent with each other, and `repeats` lists every round's headline numbers to show the spread.
+A run measures every runtime three times (`--repeats`), in rounds: each round measures every runtime once, and each round starts one runtime further down the list, so no runtime is always measured first or last. The image is built and the compile times are measured in the first round only. Each runtime reports the round with its median throughput in the capacity phase (below) whole, so its numbers stay consistent with each other, and `repeats` lists every round's headline numbers to show the spread.
 
 In each round, for each runtime the script:
 
@@ -27,9 +27,11 @@ In each round, for each runtime the script:
 8. After each phase, measures how long the asynchronous backlog (outbox rows and orders still in `PendingStock`) takes to drain.
 9. **Sign-in phase**: 32 virtual users (`--signin-vus`) do nothing but sign in for 30 seconds (`--signin-duration`). Every sign-in verifies an Argon2id hash, so this measures the password hashing path on its own.
 
-## What is ranked: the settled rate
+## What is ranked: requests per second
 
-The ranking is by **settled requests per second**: the requests of the capacity phase divided by the phase's duration plus the time the saga then needs to finish the work they started (`capacity.settledRps` = requests / (duration + backlog drain seconds)). Under a closed loop with no think time, a runtime can answer faster by leaving orders in `PendingStock` and outbox rows unprocessed: that also leaves fewer shipments to dispatch and deliver, so each counted request is cheaper. The settled rate counts that deferred work against the runtime. It is the same correction the sustained search below applies to a hold that falls behind.
+The ranking is by **requests per second in the capacity phase** (`capacity.rps`): what the runtime answers when it is run flat out.
+
+Under a closed loop with no think time, a runtime can answer faster by leaving orders in `PendingStock` and outbox rows unprocessed: that also leaves fewer shipments to dispatch and deliver, so each counted request is cheaper. So the results also carry the **settled rate** next to it, which counts that deferred work: the requests of the capacity phase divided by the phase's duration plus the time the saga then needs to finish the work they started (`capacity.settledRps` = requests / (duration + backlog drain seconds)). It does not decide the order. Read it with `backlogRowsAtEnd` when two runtimes are close, because the one that lets its backlog grow faster has done less work per request.
 
 The capacity phase leaves sign-in and registration out, and the sign-in phase measures them on their own (`signin.rps`, sign-ins per second). Each is one Argon2id hash with the same parameters in every runtime (19 MiB, 2 passes, 1 lane), a fixed cost that is 0.7% of user actions but in a closed loop decides the whole throughput: requests queue behind the hashes, so the max would mostly measure the hashing library. Every runtime hashes in native or compiled code: libsodium in .NET, Java and Kotlin, `node:crypto` in TypeScript, argon2-cffi in Python, the `argon2` crate in Rust and `x/crypto/argon2` in Go. The steady phase keeps sign-in and registration in its mix.
 
@@ -86,12 +88,14 @@ benchmarks/run.sh --k6-host me@load-box.local --api-address 192.168.1.20 \
   --api-cpuset 0-1 --db-cpuset 2-3
 ```
 
-The published run uses a Beelink SER (Ryzen 7 255, 8 cores and 16 threads, 14 GiB) for the runtime and PostgreSQL, and a Mac mini on the same wired network for k6. Every runtime is database-bound at an even split, so the database gets more of the machine: 6 threads (3 cores) for the runtime and 10 threads (5 cores) for PostgreSQL, keeping each core's two threads together:
+The published run uses a Beelink SER (Ryzen 7 255, 8 cores and 16 threads, 14 GiB) for the runtime and PostgreSQL, and a Mac mini on the same wired network for k6. The runtime gets 2 threads (1 core) and PostgreSQL 10 threads (5 cores), keeping each core's two threads together, so that the runtime is what runs out first:
 
 ```sh
 benchmarks/run.sh --k6-host mac-k6 --api-address 192.168.0.42 --vus 256 \
-  --api-cpuset 0-2,8-10 --api-cpus 6 --db-cpuset 3-7,11-15 --db-cpus 10 --label beelink --publish
+  --api-cpuset 0,8 --api-cpus 2 --db-cpuset 3-7,11-15 --db-cpus 10 --label beelink --publish
 ```
+
+Check `db.cpuCoresAvg` of the capacity phase against `--db-cpus` before you read a ranking. When PostgreSQL uses all of its cores, the max measures the database work behind each request and not the runtime: runs up to December 2026 gave the runtime 6 threads, and the most efficient one (Rust) then kept PostgreSQL at 96% while more than 2 of its own 6 threads sat idle, so it could not show its lead.
 
 k6 on the Mac stays under 2 of its 10 cores, so the load generator is never the limit.
 
@@ -121,9 +125,9 @@ The mix is balanced: a warehouse action handles a customer's whole queue, so shi
 
 | Field | Meaning |
 | --- | --- |
-| `rps`, `requests`, `failedRate` | Throughput and the share of requests with an unexpected status. `capacity.rps` is the max, `signin.rps` the sign-ins per second |
-| `settledRps` | Requests per second counting the time the saga needed to catch up after the phase (requests / (duration + `backlogDrainSeconds`)); `capacity.settledRps` is what the runtimes are ranked by |
-| `repeats` | The number of rounds and each round's `capacitySettledRps`, `capacityRps`, `signinRps` and `steadyP99Ms`, with their minimum and maximum |
+| `rps`, `requests`, `failedRate` | Throughput and the share of requests with an unexpected status. `capacity.rps` is the max and what the runtimes are ranked by, `signin.rps` the sign-ins per second |
+| `settledRps` | Requests per second counting the time the saga needed to catch up after the phase (requests / (duration + `backlogDrainSeconds`)); `null` when the backlog did not drain |
+| `repeats` | The number of rounds and each round's `capacityRps`, `capacitySettledRps`, `signinRps` and `steadyP99Ms`, with their minimum and maximum |
 | `latencyMs` | `avg`, `p50`, `p90`, `p95`, `p99`, `max` over all requests; `endpoints` has the same per endpoint with its request count |
 | `api.cpuCoresAvg`, `api.cpuCoresPeak`, `cpuMsPerRequest` | Runtime CPU from the container's cumulative CPU counter |
 | `api.memoryMiBAvg`, `api.memoryMiBPeak` | Runtime working set (usage minus inactive file cache, as `docker stats` reports it) |
@@ -137,7 +141,7 @@ The mix is balanced: a warehouse action handles a customer's whole queue, so shi
 
 - No runtime records telemetry during the run: without `OTEL_EXPORTER_OTLP_ENDPOINT` the .NET runtime does not register the OpenTelemetry SDK, and the other six neither build spans nor record metrics (they keep a trace context per request only so `traceparent` reaches the outbox). Rust, TypeScript and Python used to record request metrics even with nothing to export them to.
 - Every runtime runs its production image with its shipped defaults and its own logging. All seven cap their database connections at 64, so they offer PostgreSQL the same concurrency (earlier their pools ranged from 20 to 100).
-- TypeScript and Python run one worker process per API core (`Server__Workers`, set from `--api-cpus`), as Node and Python services do in production; each worker gets its share of the 64 connections. A single process would use one or two of the six cores. The other five runtimes are multi-threaded in one process.
+- TypeScript and Python run one worker process per API core (`Server__Workers`, set from `--api-cpus`), as Node and Python services do in production; each worker gets its share of the 64 connections. A single process would leave cores idle when the runtime gets more than one or two. The other five runtimes are multi-threaded in one process.
 - Every runtime writes with hand-written SQL on its driver (Npgsql with Dapper, SQLx, pgx, JdbcTemplate, JDBC, pg, psycopg) inside explicit transactions, with the same row locks and the same outbox and inbox writes. Every driver prepares statements (TypeScript names its parameterized statements, up to 256, as the others cap their caches), every list endpoint reads its count and its page in one round trip, and only the filters a request sets go into its statement.
 - Argon2id has the same parameters everywhere and runs off the request path on up to one thread per API core. The capacity phase leaves it out; the sign-in phase measures it.
 - Each runtime is measured three times in rotating order, and the median is reported with the spread, so a difference smaller than the spread is not a ranking.

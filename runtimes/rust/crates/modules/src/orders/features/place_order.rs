@@ -125,20 +125,18 @@ impl PlaceOrderHandler {
         }
         v.finish()?;
 
+        let (known_customer, replayed_order_id) = db
+            .get_customer_and_replayed_order(cmd.customer_id, idempotency_key)
+            .await?;
         // A retried request with the same key gets the order the first attempt placed.
-        if let Some(key) = idempotency_key {
-            if let Some(existing) = db
-                .find_order_id_by_idempotency_key(cmd.customer_id, key)
-                .await?
-            {
-                return Ok(existing);
-            }
+        if let Some(existing) = replayed_order_id {
+            return Ok(existing);
         }
 
         let utc_now = clock.utc_now();
 
         let mut new_customer_to_insert: Option<Customer> = None;
-        let customer = match db.get_customer_by_id(cmd.customer_id).await? {
+        let customer = match known_customer {
             Some(existing) => existing,
             None => {
                 let fallback_email = cmd

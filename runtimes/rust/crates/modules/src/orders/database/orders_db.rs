@@ -21,35 +21,35 @@ pub struct OrdersDb {
 }
 
 impl OrdersDb {
-    pub async fn get_customer_by_id(&self, id: Uuid) -> AppResult<Option<Customer>> {
-        let sql =
-            "SELECT id, email, first_name, last_name, created_at_utc FROM orders.customers WHERE id = $1";
+    /// The customer, and the order they already placed with `idempotency_key` when the request carries
+    /// one. Both in one statement: one pooled connection and one round trip. Either can be missing
+    /// without the other.
+    pub async fn get_customer_and_replayed_order(
+        &self,
+        customer_id: Uuid,
+        idempotency_key: Option<&str>,
+    ) -> AppResult<(Option<Customer>, Option<Uuid>)> {
+        let row = sqlx::query(
+            r#"SELECT c.id, c.email, c.first_name, c.last_name, c.created_at_utc,
+                      (SELECT o.id FROM orders.orders o
+                       WHERE o.customer_id = $1 AND o.idempotency_key = $2) AS replayed_order_id
+               FROM (SELECT $1::uuid AS id) AS requested
+               LEFT JOIN orders.customers c ON c.id = requested.id"#,
+        )
+        .bind(customer_id)
+        .bind(idempotency_key)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| AppError::failure("Orders.DbError", e.to_string()))?;
 
-        let row_opt = if let Some(shared) = try_active_module_tx("orders") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Orders.TxClosed", "Active tx missing"))?;
-            sqlx::query(sql)
-                .bind(id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(|e| AppError::failure("Orders.DbError", e.to_string()))?
-        } else {
-            sqlx::query(sql)
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| AppError::failure("Orders.DbError", e.to_string()))?
-        };
-
-        Ok(row_opt.map(|r| Customer {
-            id: r.get("id"),
-            email: r.get("email"),
-            first_name: r.get("first_name"),
-            last_name: r.get("last_name"),
-            created_at_utc: r.get("created_at_utc"),
-        }))
+        let customer = row.get::<Option<Uuid>, _>("id").map(|id| Customer {
+            id,
+            email: row.get("email"),
+            first_name: row.get("first_name"),
+            last_name: row.get("last_name"),
+            created_at_utc: row.get("created_at_utc"),
+        });
+        Ok((customer, row.get("replayed_order_id")))
     }
 
     /// Writes the customer projection from a Users event. The newest profile wins: an event older
@@ -303,15 +303,25 @@ async fn write_order_insert(
         .map_err(|e| AppError::failure("Orders.CustomerInsertFailed", e.to_string()))?;
     }
 
+    // The order and its lines in one statement: one round trip whatever the size of the order. The
+    // foreign key of the lines is checked when the statement ends, so both rows are there by then.
+    let items = &order.items;
     sqlx::query(
-        r#"INSERT INTO orders.orders (
-            id, order_number, customer_id, customer_name, customer_email,
-            shipping_street, shipping_city, shipping_country, shipping_postal_code,
-            currency, total_amount, status, carrier, tracking_code,
-            rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
-            created_at_utc, updated_at_utc
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-                  $19, $20)"#,
+        r#"WITH new_order AS (
+            INSERT INTO orders.orders (
+                id, order_number, customer_id, customer_name, customer_email,
+                shipping_street, shipping_city, shipping_country, shipping_postal_code,
+                currency, total_amount, status, carrier, tracking_code,
+                rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
+                created_at_utc, updated_at_utc
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+                      $19, $20)
+        )
+        INSERT INTO orders.order_items (
+            id, order_id, product_id, sku, product_name, quantity, unit_price, line_total
+        )
+        SELECT unnest($21::uuid[]), $1, unnest($22::uuid[]), unnest($23::text[]),
+               unnest($24::text[]), unnest($25::int4[]), unnest($26::numeric[]), unnest($27::numeric[])"#,
     )
     .bind(order.id)
     .bind(&order.order_number)
@@ -333,6 +343,13 @@ async fn write_order_insert(
     .bind(order.fulfilment_started_at_utc)
     .bind(order.created_at_utc)
     .bind(order.updated_at_utc)
+    .bind(items.iter().map(|i| i.id).collect::<Vec<_>>())
+    .bind(items.iter().map(|i| i.product_id).collect::<Vec<_>>())
+    .bind(items.iter().map(|i| i.sku.as_str()).collect::<Vec<_>>())
+    .bind(items.iter().map(|i| i.product_name.as_str()).collect::<Vec<_>>())
+    .bind(items.iter().map(|i| i.quantity).collect::<Vec<_>>())
+    .bind(items.iter().map(|i| i.unit_price).collect::<Vec<_>>())
+    .bind(items.iter().map(|i| i.line_total).collect::<Vec<_>>())
     .execute(&mut **tx)
     .await
     .map_err(|e| {
@@ -342,27 +359,6 @@ async fn write_order_insert(
             AppError::failure("Orders.InsertFailed", e.to_string())
         }
     })?;
-
-    // All lines in one statement: one round trip whatever the size of the order.
-    let items = &order.items;
-    sqlx::query(
-        r#"INSERT INTO orders.order_items (
-            id, order_id, product_id, sku, product_name, quantity, unit_price, line_total
-        )
-        SELECT unnest($1::uuid[]), unnest($2::uuid[]), unnest($3::uuid[]), unnest($4::text[]),
-               unnest($5::text[]), unnest($6::int4[]), unnest($7::numeric[]), unnest($8::numeric[])"#,
-    )
-    .bind(items.iter().map(|i| i.id).collect::<Vec<_>>())
-    .bind(items.iter().map(|i| i.order_id).collect::<Vec<_>>())
-    .bind(items.iter().map(|i| i.product_id).collect::<Vec<_>>())
-    .bind(items.iter().map(|i| i.sku.clone()).collect::<Vec<_>>())
-    .bind(items.iter().map(|i| i.product_name.clone()).collect::<Vec<_>>())
-    .bind(items.iter().map(|i| i.quantity).collect::<Vec<_>>())
-    .bind(items.iter().map(|i| i.unit_price).collect::<Vec<_>>())
-    .bind(items.iter().map(|i| i.line_total).collect::<Vec<_>>())
-    .execute(&mut **tx)
-    .await
-    .map_err(|e| AppError::failure("Orders.ItemInsertFailed", e.to_string()))?;
     Ok(())
 }
 
