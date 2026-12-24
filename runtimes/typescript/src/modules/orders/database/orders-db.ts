@@ -1,6 +1,6 @@
 import { Money } from "../../../common/domain/index.js";
 import { isUniqueViolation, type PgPool, type SchemaTransactionContext, runInSchemaTransaction } from "../../../common/database.js";
-import { Customer, Order, type OrderItem, type OrderStatus } from "../domain/index.js";
+import { Customer, Order, type OrderStatus } from "../domain/index.js";
 import { type OutboxWakeupSignal, insertOutboxMessages } from "../../../common/outbox/outbox.js";
 import { ORDERS_SCHEMA } from "./schema.js";
 
@@ -94,6 +94,10 @@ export class OrdersTransaction {
     );
   }
 
+  /**
+   * The order locked for a state change, without its lines: no state change reads or writes them, so they are
+   * not loaded (the read side loads them for the API).
+   */
   public async getOrder(id: string): Promise<Order | null> {
     const headRes = await this.tx.client.query<{
       id: string;
@@ -132,34 +136,6 @@ export class OrdersTransaction {
       return null;
     }
 
-    const itemRes = await this.tx.client.query<{
-      id: string;
-      order_id: string;
-      product_id: string;
-      sku: string;
-      product_name: string;
-      quantity: number | string;
-      unit_price: string | number;
-      line_total: string | number;
-    }>(
-      `SELECT id, order_id, product_id, sku, product_name, quantity, unit_price, line_total
-       FROM orders.order_items
-       WHERE order_id = $1::uuid
-       ORDER BY sku ASC`,
-      [id],
-    );
-
-    const items: OrderItem[] = itemRes.rows.map((r) => ({
-      id: r.id,
-      orderId: r.order_id,
-      productId: r.product_id,
-      sku: r.sku,
-      productName: r.product_name,
-      quantity: Number(r.quantity),
-      unitPrice: Money.of(r.unit_price),
-      lineTotal: Money.of(r.line_total),
-    }));
-
     return Order.rehydrate({
       id: head.id,
       orderNumber: head.order_number,
@@ -181,7 +157,7 @@ export class OrdersTransaction {
       fulfilmentStartedAtUtc: head.fulfilment_started_at_utc === null ? null : new Date(head.fulfilment_started_at_utc),
       createdAtUtc: new Date(head.created_at_utc),
       updatedAtUtc: new Date(head.updated_at_utc),
-      items,
+      items: [],
     });
   }
 

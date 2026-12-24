@@ -61,7 +61,7 @@ public final class UpdateUserProfile {
                 if (updated.isFailure()) {
                     return updated;
                 }
-                uow.update(user);
+                uow.updateProfile(user);
                 return Result.success();
             });
         }

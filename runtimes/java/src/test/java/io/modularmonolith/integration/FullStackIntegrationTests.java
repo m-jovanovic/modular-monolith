@@ -2179,16 +2179,15 @@ class FullStackIntegrationTests {
                         "SELECT id FROM shipments.shipments WHERE (CAST(? AS uuid) IS NULL OR customer_id = ?) "
                                 + "AND (CAST(? AS text) IS NULL OR status = ?)",
                         UUID.class, customer, customer, status, status);
-                List<ShipmentRow> found = shipmentsQueries.findShipments(status, customer, 100, 0);
-                assertSamePage(expected, shipmentsQueries.countShipments(status, customer),
-                        found.stream().map(ShipmentRow::id).toList());
+                PagedList<ShipmentRow> found = shipmentsQueries.findShipments(status, customer, 1, 100);
+                assertSamePage(expected, found.totalCount(), found.items().stream().map(ShipmentRow::id).toList());
                 assertTrue(expected.contains(shipmentId));
-                assertTrue(found.stream().allMatch(s -> status == null || status.equals(s.status())));
+                assertTrue(found.items().stream().allMatch(s -> status == null || status.equals(s.status())));
             }
             assertEquals(shipmentId, shipmentsQueries.findShipmentById(shipmentId, customer).orElseThrow().id());
         }
-        assertEquals(0, shipmentsQueries.countShipments(null, stranger));
-        assertTrue(shipmentsQueries.findShipments(null, stranger, 100, 0).isEmpty());
+        assertEquals(0, shipmentsQueries.findShipments(null, stranger, 1, 100).totalCount());
+        assertTrue(shipmentsQueries.findShipments(null, stranger, 1, 100).items().isEmpty());
         assertTrue(shipmentsQueries.findShipmentById(shipmentId, stranger).isEmpty());
         assertTrue(shipmentsQueries.findShipmentById(UUID.randomUUID(), null).isEmpty());
 

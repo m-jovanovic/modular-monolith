@@ -6,6 +6,7 @@ import io.modularmonolith.common.auth.IPermissionService;
 import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.web.ApiResults;
+import io.modularmonolith.modules.shipments.database.ShipmentRow;
 import io.modularmonolith.modules.shipments.database.ShipmentsReadQueries;
 import io.modularmonolith.modules.shipments.features.GetShipmentById.ShipmentResponse;
 import jakarta.servlet.http.HttpServletRequest;
@@ -35,13 +36,10 @@ public final class GetShipments {
         public Result<PagedList<ShipmentResponse>> handle(GetShipmentsQuery query) {
             String clean = (query.status() == null || query.status().isBlank()) ? null : query.status().trim();
             PagedList.Paging paging = PagedList.normalize(query.page(), query.pageSize());
-            int total = readQueries.countShipments(clean, query.customerId());
+            PagedList<ShipmentRow> found =
+                    readQueries.findShipments(clean, query.customerId(), paging.page(), paging.pageSize());
             return Result.success(PagedList.of(
-                    readQueries.findShipments(clean, query.customerId(), paging.pageSize(), paging.offset()).stream()
-                            .map(ShipmentResponse::fromRow)
-                            .toList(),
-                    paging,
-                    total));
+                    found.items().stream().map(ShipmentResponse::fromRow).toList(), paging, found.totalCount()));
         }
     }
 
