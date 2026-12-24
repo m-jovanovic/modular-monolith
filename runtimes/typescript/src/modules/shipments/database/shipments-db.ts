@@ -1,7 +1,7 @@
 import { type OutboxWakeupSignal, insertOutboxMessages } from "../../../common/outbox/outbox.js";
 import { type PgPool, type SchemaTransactionContext, runInSchemaTransaction } from "../../../common/database.js";
 import { Result } from "../../../common/domain/index.js";
-import { type OrderCancellation, Shipment, type ShipmentItem, ShipmentErrors, type ShipmentStatus } from "../domain/index.js";
+import { type OrderCancellation, Shipment, ShipmentErrors, type ShipmentStatus } from "../domain/index.js";
 import { SHIPMENTS_SCHEMA } from "./schema.js";
 
 
@@ -61,18 +61,13 @@ type ShipmentHeadDbRow = {
   delivered_at_utc: Date | string | null;
 };
 
-type ShipmentItemDbRow = {
-  id: string;
-  shipment_id: string;
-  product_id: string;
-  sku: string;
-  product_name: string;
-  quantity: number | string;
-};
-
 /** Anything that runs a query: the pool for an unlocked read, a transaction's client for a locked one. */
 type QueryRunner = Pick<PgPool, "query">;
 
+/**
+ * The shipment for a state change, without its lines: no state change reads or writes them, so they are not
+ * loaded (the read side loads them for the API).
+ */
 async function findShipment(db: QueryRunner, whereClause: string, params: readonly unknown[]): Promise<Shipment | null> {
   const headRes = await db.query<ShipmentHeadDbRow>(
     `SELECT id, shipment_number, order_id, order_number, recipient_name,
@@ -88,23 +83,6 @@ async function findShipment(db: QueryRunner, whereClause: string, params: readon
   if (!head) {
     return null;
   }
-
-  const itemRes = await db.query<ShipmentItemDbRow>(
-    `SELECT id, shipment_id, product_id, sku, product_name, quantity
-     FROM shipments.shipment_items
-     WHERE shipment_id = $1::uuid
-     ORDER BY sku ASC`,
-    [head.id],
-  );
-
-  const items: ShipmentItem[] = itemRes.rows.map((r) => ({
-    id: r.id,
-    shipmentId: r.shipment_id,
-    productId: r.product_id,
-    sku: r.sku,
-    productName: r.product_name,
-    quantity: Number(r.quantity),
-  }));
 
   return Shipment.rehydrate({
     id: head.id,
@@ -123,7 +101,7 @@ async function findShipment(db: QueryRunner, whereClause: string, params: readon
     updatedAtUtc: new Date(head.updated_at_utc),
     dispatchedAtUtc: head.dispatched_at_utc ? new Date(head.dispatched_at_utc) : null,
     deliveredAtUtc: head.delivered_at_utc ? new Date(head.delivered_at_utc) : null,
-    items,
+    items: [],
   });
 }
 

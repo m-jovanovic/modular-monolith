@@ -166,6 +166,18 @@ public final class UsersDb {
         }
         outbox.persistDomainEvents(List.of(user));
     }
+    /**
+     * Writes a profile change: only the name columns, as the other runtimes do. The roles and the other columns
+     * are untouched, so they are not rewritten.
+     */
+    public void updateProfile(User user) {
+        jdbc.update(
+                "UPDATE users.users SET first_name = ?, last_name = ? WHERE id = ?",
+                user.firstName(),
+                user.lastName(),
+                user.id());
+        outbox.persistDomainEvents(List.of(user));
+    }
     public Optional<UserRow> findUserById(UUID userId) {
         List<FlatUserRow> rows = queryFlat(
                 "SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name "

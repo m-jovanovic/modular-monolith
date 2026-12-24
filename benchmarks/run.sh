@@ -41,6 +41,8 @@ SIGNIN_VUS=32
 SIGNIN_DURATION=30s
 K6_HOST=""
 API_ADDRESS=""
+# Outbox workers per module and consumers per subscription, in total for a runtime (see saga_concurrency).
+SAGA_CONCURRENCY=4
 export BENCH_API_CPUS="${BENCH_API_CPUS:-2}"
 export BENCH_DB_CPUS="${BENCH_DB_CPUS:-2}"
 export BENCH_API_MEMORY="${BENCH_API_MEMORY:-2g}"
@@ -57,7 +59,7 @@ usage() {
 
 Options:
   --runtimes LIST     comma-separated runtimes (default: $RUNTIMES)
-  --rate N            steady phase arrival rate, requests/s (default: $RATE)
+  --rate N            steady phase arrival rate, user actions/s (default: $RATE)
   --vus N             capacity phase virtual users (default: $VUS)
   --repeats N         measure every runtime N times, in rounds that rotate the order; the median is reported (default: $REPEATS)
   --signin-vus N      virtual users of the sign-in phase (default: $SIGNIN_VUS)
@@ -472,12 +474,25 @@ measure_sustained() {
     "$out/sustained.json" > "$out/sustained.json.tmp" && mv "$out/sustained.json.tmp" "$out/sustained.json"
 }
 
+# Every runtime runs 4 outbox workers per module and 4 consumers per subscription (the defaults) in total. The
+# settings count per process, so a runtime with several worker processes gets its share for each, like its share
+# of the 64 database connections. Left at 4 per process, two worker processes would run 6 outbox workers per
+# module (the pool guard caps a process with 32 connections at 3) and 8 consumers per subscription, and so finish
+# more background work during the capacity phase than the other runtimes are allowed to.
+saga_concurrency() {
+  local processes=1
+  case "$1" in typescript|python) processes="$BENCH_API_WORKERS" ;; esac
+  export BENCH_OUTBOX_WORKERS=$(( (SAGA_CONCURRENCY + processes - 1) / processes ))
+  export BENCH_CONSUMER_CONCURRENCY="$BENCH_OUTBOX_WORKERS"
+}
+
 # One measurement of one runtime: round $2 of $REPEATS, into $RUN_DIR/<runtime>/round-<n>/result.json. The image is
 # built and the compile times are measured in the first round only.
 bench_runtime() {
   local runtime="$1" round="$2" out="$RUN_DIR/$1/round-$2" ready_ms idle_samples arch image_bytes
   mkdir -p "$out"
   export BENCH_RUNTIME="$runtime"
+  saga_concurrency "$runtime"
 
   if [ "$round" -eq 1 ] && [ "$SKIP_BUILD" -eq 0 ]; then
     log "$runtime: building image"
@@ -508,7 +523,7 @@ bench_runtime() {
 
   seed_and_warm_up "$runtime" || return 1
 
-  log "$runtime: steady phase ($RATE req/s for $DURATION)"
+  log "$runtime: steady phase ($RATE user actions/s for $DURATION)"
   measure_phase "$runtime" steady "$out"
   log "$runtime: capacity phase ($VUS VUs for $DURATION, without sign-ins)"
   measure_phase "$runtime" capacity "$out"
@@ -633,7 +648,7 @@ jq -s \
   --argjson host "$(host_json)" \
   --arg rate "$RATE" --arg vus "$VUS" --arg duration "$DURATION" --arg warmup "$WARMUP" \
   --arg apiCpus "$BENCH_API_CPUS" --arg dbCpus "$BENCH_DB_CPUS" --arg apiMem "$BENCH_API_MEMORY" --arg dbMem "$BENCH_DB_MEMORY" \
-  --arg k6 "$BENCH_K6_VERSION" --arg weights "$WEIGHTS" \
+  --arg k6 "$BENCH_K6_VERSION" --arg weights "$WEIGHTS" --arg sagaConcurrency "$SAGA_CONCURRENCY" \
   --arg repeats "$REPEATS" --arg signinVus "$SIGNIN_VUS" --arg signinDuration "$SIGNIN_DURATION" \
   --argjson sustained "$SUSTAINED" --arg sustainedDuration "$SUSTAINED_DURATION" --arg sustainedProbe "$SUSTAINED_PROBE" \
   --argjson sustainedP99 "$SUSTAINED_P99_MS" --argjson sustainedDrain "$SUSTAINED_DRAIN" --argjson sustainedDropped "$SUSTAINED_DROPPED_PCT" '
@@ -645,6 +660,7 @@ jq -s \
                repeats: ($repeats | tonumber), signinVus: ($signinVus | tonumber), signinDuration: $signinDuration,
                capacityExcludes: ["login", "register"], rankedBy: "capacity.rps",
                apiCpus: ($apiCpus | tonumber), dbCpus: ($dbCpus | tonumber), apiMemory: $apiMem, dbMemory: $dbMem,
+               outboxWorkersPerModule: ($sagaConcurrency | tonumber), consumersPerSubscription: ($sagaConcurrency | tonumber),
                k6: $k6, postgres: "18", weightOverrides: (if $weights == "" then null else ($weights | fromjson) end),
                sustained: (if $sustained == 1 then { duration: $sustainedDuration, probeDuration: $sustainedProbe,
                  p99LimitMs: $sustainedP99, droppedLimitPercent: $sustainedDropped, backlogDrainLimitSeconds: $sustainedDrain } else null end) },

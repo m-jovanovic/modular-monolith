@@ -7,7 +7,7 @@ from uuid import UUID
 
 from modular_monolith.common.database import ModuleDatabase, is_unique_violation
 from modular_monolith.modules.orders.database.schema import ORDERS_SCHEMA
-from modular_monolith.modules.orders.domain import Customer, Order, OrderItem, OrderStatus
+from modular_monolith.modules.orders.domain import Customer, Order, OrderStatus
 
 IDEMPOTENCY_KEY_INDEX = "ix_orders_customer_id_idempotency_key"
 
@@ -115,12 +115,6 @@ class OrdersDb(ModuleDatabase):
         FOR UPDATE
     """
 
-    _ORDER_SELECT_ITEMS = """
-        SELECT id, order_id, product_id, sku, product_name, quantity, unit_price, line_total
-        FROM orders.order_items
-        WHERE order_id = %s
-    """
-
     _ORDER_INSERT_HEAD = """
         INSERT INTO orders.orders (
             id, order_number, customer_id, customer_name, customer_email,
@@ -152,28 +146,15 @@ class OrdersDb(ModuleDatabase):
     """
 
     async def get_order(self, order_id: UUID) -> Order | None:
+        """The order locked for a state change, without its lines: no state change reads or writes them,
+        so they are not loaded (the read side loads them for the API)."""
         scope = self.require_scope()
         async with scope.conn.cursor() as cur:
             await cur.execute(self._ORDER_SELECT_HEAD, (order_id,))
             head = await cur.fetchone()
             if head is None:
                 return None
-            await cur.execute(self._ORDER_SELECT_ITEMS, (order_id,))
-            item_rows = await cur.fetchall()
 
-        items = [
-            OrderItem(
-                id=ir["id"],
-                order_id=ir["order_id"],
-                product_id=ir["product_id"],
-                sku=ir["sku"],
-                product_name=ir["product_name"],
-                quantity=int(ir["quantity"]),
-                unit_price=Decimal(str(ir["unit_price"])),
-                line_total=Decimal(str(ir["line_total"])),
-            )
-            for ir in item_rows
-        ]
         order = Order(
             order_id=head["id"],
             order_number=head["order_number"],
@@ -193,7 +174,7 @@ class OrdersDb(ModuleDatabase):
             cancellation_reason=head["cancellation_reason"],
             created_at_utc=head["created_at_utc"],
             updated_at_utc=head["updated_at_utc"],
-            items=items,
+            items=[],
             idempotency_key=head["idempotency_key"],
             fulfilment_started_at_utc=head["fulfilment_started_at_utc"],
         )
