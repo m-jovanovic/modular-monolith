@@ -17,6 +17,12 @@ public sealed class SubscriptionDispatcher(
     IOptions<EventBusOptions> options,
     ILogger<SubscriptionDispatcher> logger)
 {
+    /// <summary>
+    /// How many deliveries per consumer must be dead-lettered in a row before a subscription counts as failing. Under
+    /// load that takes about 4.5 seconds with the default retries, so a short outage is still waited out.
+    /// </summary>
+    private const int FailFastAfter = 20;
+
     private readonly EventBusOptions _options = options.Value;
     private readonly ConcurrentDictionary<(Guid EventId, string Subscription), StoredDeadLetter> _deadLetters = new();
     private int _inFlight;
@@ -78,7 +84,7 @@ public sealed class SubscriptionDispatcher(
         string transportName,
         CancellationToken cancellationToken)
     {
-        int maxAttempts = Math.Max(1, _options.MaxDeliveryAttempts);
+        int maxAttempts = AttemptsFor(subscription);
         SubscriptionMetrics metrics = subscriptions.MetricsFor(subscription);
         KeyValuePair<string, object?>[] tags =
         [
@@ -150,6 +156,19 @@ public sealed class SubscriptionDispatcher(
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// How often a delivery is tried. The in-memory bus keeps the publisher, and so the event's other subscribers,
+    /// waiting while a delivery is retried. A subscription that fails every event therefore gets one attempt per
+    /// delivery until one succeeds; the outbox delivers the event again later. With RabbitMQ nobody waits for the
+    /// handler, so it always gets every attempt.
+    /// </summary>
+    private int AttemptsFor(EventBusSubscription subscription)
+    {
+        bool failing = subscriptions.MetricsFor(subscription).FailedInARow
+            >= (long)FailFastAfter * _options.EffectiveConsumerConcurrency;
+        return failing && !_options.UsesRabbitMq ? 1 : Math.Max(1, _options.MaxDeliveryAttempts);
     }
 
     private void RecordDeadLetter(

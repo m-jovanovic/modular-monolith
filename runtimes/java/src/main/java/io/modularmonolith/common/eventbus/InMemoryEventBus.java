@@ -34,6 +34,8 @@ public final class InMemoryEventBus implements IEventBus {
      */
     public static final Duration DEFAULT_DELIVERY_TIMEOUT = Duration.ofMinutes(2);
 
+    static final String TRANSPORT_NAME = "in-memory";
+
     private record Envelope(IIntegrationEvent event, String traceParent, CompletableFuture<Boolean> handled) {
     }
 
@@ -75,7 +77,7 @@ public final class InMemoryEventBus implements IEventBus {
 
     @Override
     public String transportName() {
-        return "in-memory";
+        return TRANSPORT_NAME;
     }
 
     @Override

@@ -35,6 +35,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -247,6 +251,74 @@ class OutboxWorkersAndConsumerConcurrencyTests {
         } finally {
             dispatcherLogger.setLevel(previousLevel);
         }
+    }
+
+    /** A subscription that fails every event must not make the outbox wait through its retries on each of them. */
+    @Test
+    void aFailingSubscriptionGetsOneAttemptPerDeliveryUntilItSucceeds() {
+        AtomicInteger healthy = new AtomicInteger();
+        AtomicInteger calls = new AtomicInteger();
+        AtomicBoolean failing = new AtomicBoolean(true);
+        EventBusSubscriptions registry = new EventBusSubscriptions();
+        registry.subscribe(ParallelProbeIntegrationEvent.class, "probe.healthy", "HealthyProbe",
+                probe(event -> healthy.incrementAndGet()));
+        registry.subscribe(ParallelProbeIntegrationEvent.class, "probe.failing", "FailingProbe", probe(event -> {
+            calls.incrementAndGet();
+            if (failing.get()) {
+                throw new IllegalStateException("Schema unavailable");
+            }
+        }));
+        SubscriptionDispatcher dispatcher = new SubscriptionDispatcher(new EventBusOptions(64, 3, 1, 1));
+        try (InMemoryEventBus bus = new InMemoryEventBus(registry, dispatcher, 64, 1)) {
+            bus.start();
+            IntSupplier attempts = () -> {
+                calls.set(0);
+                var event = new ParallelProbeIntegrationEvent(UUID.randomUUID(), NOW, "x");
+                if (failing.get()) {
+                    assertThrows(IllegalStateException.class, () -> bus.publish(event));
+                } else {
+                    bus.publish(event);
+                }
+                return calls.get();
+            };
+
+            // One consumer: 20 dead letters in a row make the subscription count as failing.
+            for (int i = 0; i < 20; i++) {
+                assertEquals(3, attempts.getAsInt());
+            }
+            assertEquals(1, attempts.getAsInt());
+            assertEquals(21, dispatcher.deadLetters().size());
+            assertEquals(1, dispatcher.deadLetters().stream().filter(d -> d.attempts() == 1).count());
+
+            // RabbitMQ rejects an exhausted message into a queue that only an operator empties, and nobody waits there.
+            calls.set(0);
+            assertFalse(dispatcher.deliver(registry.byName("probe.failing"),
+                    new ParallelProbeIntegrationEvent(UUID.randomUUID(), NOW, "x"), null, "rabbitmq"));
+            assertEquals(3, calls.get());
+
+            // The first success brings the retries back.
+            failing.set(false);
+            assertEquals(1, attempts.getAsInt());
+            // The publish waited for the healthy subscriber too.
+            assertEquals(22, healthy.get());
+            failing.set(true);
+            assertEquals(3, attempts.getAsInt());
+        }
+    }
+
+    private static IIntegrationEventHandler<ParallelProbeIntegrationEvent> probe(
+            Consumer<ParallelProbeIntegrationEvent> handle) {
+        return new IIntegrationEventHandler<>() {
+            @Override
+            public Class<ParallelProbeIntegrationEvent> eventType() {
+                return ParallelProbeIntegrationEvent.class;
+            }
+
+            @Override
+            public void handle(ParallelProbeIntegrationEvent event) {
+                handle.accept(event);
+            }
+        };
     }
 
     @Test

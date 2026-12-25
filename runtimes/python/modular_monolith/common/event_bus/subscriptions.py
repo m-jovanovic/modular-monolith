@@ -27,6 +27,8 @@ class Subscription:
         self.delivered = 0
         self.retried = 0
         self.dead_lettered = 0
+        # Dead-lettered deliveries since the last one that succeeded.
+        self.failed_in_a_row = 0
 
     def decode(self, data: dict[str, Any]) -> IntegrationEvent:
         return decode(self.event_type, data)

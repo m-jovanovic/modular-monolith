@@ -244,6 +244,69 @@ public sealed class InMemoryEventBusTests
         }
     }
 
+    /// <summary>A subscription that fails every event must not make the outbox wait through its retries on each of them.</summary>
+    [Fact]
+    public async Task FailingSubscriber_GetsOneAttemptPerDelivery_UntilItSucceeds()
+    {
+        SubscriberProbeState state = new() { FlakyThrowRemaining = int.MaxValue };
+        using IHost host = BuildTestHost(state, includeFlakyConsumer: true, maxDeliveryAttempts: 2, consumerConcurrency: 1);
+        await host.StartAsync();
+        try
+        {
+            IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+            EventBusDiagnostics diagnostics = host.Services.GetRequiredService<EventBusDiagnostics>();
+
+            // One consumer: 20 dead letters in a row make the subscription count as failing.
+            for (int i = 0; i < 20; i++)
+            {
+                Assert.Equal(2, await FailedAttemptsAsync());
+            }
+
+            Assert.Equal(1, await FailedAttemptsAsync());
+            Assert.Equal(21, state.AlphaConsumerOneMessages.Count);
+
+            // The first success brings the retries back.
+            state.FlakyThrowRemaining = 0;
+            await bus.PublishAsync(new AlphaTopicIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, "handled"));
+            Assert.Equal(["handled"], state.FlakyRecoveredMessages.ToArray());
+            state.FlakyThrowRemaining = int.MaxValue;
+            Assert.Equal(2, await FailedAttemptsAsync());
+
+            async Task<int> FailedAttemptsAsync()
+            {
+                AlphaTopicIntegrationEvent message = new(Guid.NewGuid(), DateTime.UtcNow, "lost");
+                int before = state.FlakyThrowRemaining;
+                await Assert.ThrowsAsync<InvalidOperationException>(() => bus.PublishAsync(message));
+                int attempts = before - state.FlakyThrowRemaining;
+                Assert.Equal(attempts, diagnostics.GetDeadLetters().Single(d => d.EventId == message.Id).Attempts);
+                return attempts;
+            }
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    /// <summary>RabbitMQ rejects an exhausted message into a queue that only an operator empties, and nobody waits there.</summary>
+    [Fact]
+    public async Task FailingSubscriber_KeepsEveryAttemptOnRabbitMq()
+    {
+        SubscriberProbeState state = new() { FlakyThrowRemaining = int.MaxValue };
+        using IHost host = BuildTestHost(
+            state, includeFlakyConsumer: true, maxDeliveryAttempts: 2, consumerConcurrency: 1, transport: "RabbitMq");
+        SubscriptionDispatcher dispatcher = host.Services.GetRequiredService<SubscriptionDispatcher>();
+        EventBusSubscription flaky =
+            host.Services.GetRequiredService<EventBusSubscriptions>().All.Single(s => s.Name == "alpha.flaky");
+
+        for (int delivery = 1; delivery <= 21; delivery++)
+        {
+            AlphaTopicIntegrationEvent message = new(Guid.NewGuid(), DateTime.UtcNow, "lost");
+            Assert.False(await dispatcher.DeliverAsync(flaky, message, default, "rabbitmq", CancellationToken.None));
+            Assert.Equal(int.MaxValue - (2 * delivery), state.FlakyThrowRemaining);
+        }
+    }
+
     [Fact]
     public async Task ConsumerConcurrency_HandlesDeliveriesOfOneSubscriptionAtTheSameTime_AndEachPublishCompletesWithItsOwnDelivery()
     {
@@ -418,12 +481,13 @@ public sealed class InMemoryEventBusTests
         bool includeFlakyConsumer,
         int maxDeliveryAttempts,
         int? consumerConcurrency = null,
-        GateState? gates = null)
+        GateState? gates = null,
+        string transport = "InMemory")
     {
         ConfigurationBuilder configBuilder = new();
         configBuilder.AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["EventBus:Transport"] = "InMemory",
+            ["EventBus:Transport"] = transport,
             ["EventBus:ChannelCapacity"] = "64",
             ["EventBus:MaxDeliveryAttempts"] = maxDeliveryAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["EventBus:InitialRetryDelayMs"] = "15",

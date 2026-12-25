@@ -18,6 +18,9 @@ import { buildTopicName, type IEventBus, type IIntegrationEvent } from "../src/c
 import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, Money, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
+import { SubscriptionDispatcher } from "../src/common/event-bus/dispatcher.js";
+import { InMemoryEventBus } from "../src/common/event-bus/in-memory-event-bus.js";
+import { EventBusSubscriptions } from "../src/common/event-bus/subscriptions.js";
 import { createSystemRouter } from "../src/api/system.js";
 import { ModuleSchemaRegistry } from "../src/common/migration.js";
 import { Argon2idPasswordHasher } from "../src/common/auth/crypto.js";
@@ -2277,6 +2280,60 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
       for (const g of release) {
         g.open();
       }
+      await bus.stop();
+    }
+  });
+
+  // A subscription that fails every event must not make the outbox wait through its retries on each of them.
+  it("a failing subscription gets one attempt per delivery until it succeeds again", async () => {
+    const subscriptions = new EventBusSubscriptions();
+    let healthy = 0;
+    let calls = 0;
+    let failing = true;
+    const subscribe = (name: string, handle: () => void): void =>
+      subscriptions.subscribe<SequencedEvent>({
+        eventTypeName: "SequencedIntegrationEvent",
+        name,
+        handler: { handlerTypeName: name, handle: async () => handle() },
+      });
+    subscribe("sequenced.healthy", () => { healthy += 1; });
+    subscribe("sequenced.failing", () => {
+      calls += 1;
+      if (failing) {
+        throw new Error("Schema unavailable");
+      }
+    });
+    const dispatcher = new SubscriptionDispatcher({ maxDeliveryAttempts: 3, initialRetryDelayMs: 0, consumerConcurrency: 1 });
+    const bus = new InMemoryEventBus(subscriptions, dispatcher);
+    bus.start();
+    const attempts = async (): Promise<number> => {
+      calls = 0;
+      const published = await bus.publish(sequenced(0)).then(() => true, () => false);
+      assert.equal(published, !failing);
+      return calls;
+    };
+
+    try {
+      // One consumer: 20 dead letters in a row make the subscription count as failing.
+      for (let i = 0; i < 20; i += 1) {
+        assert.equal(await attempts(), 3);
+      }
+      assert.equal(await attempts(), 1);
+      assert.equal(healthy, 21);
+      assert.equal(dispatcher.deadLetterList().length, 21);
+      assert.equal(dispatcher.deadLetterList().at(-1)!.attempts, 1);
+
+      // RabbitMQ rejects an exhausted message into a queue that only an operator empties, and nobody waits there.
+      calls = 0;
+      assert.equal(await dispatcher.deliver(subscriptions.byName("sequenced.failing")!, sequenced(0), null, "rabbitmq"), false);
+      assert.equal(calls, 3);
+
+      // The first success brings the retries back.
+      failing = false;
+      assert.equal(await attempts(), 1);
+      failing = true;
+      assert.equal(await attempts(), 3);
+    } finally {
       await bus.stop();
     }
   });

@@ -9,6 +9,8 @@ import (
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 )
 
+const inMemoryTransport = "in-memory"
+
 type envelope struct {
 	event       IntegrationEvent
 	traceParent string
@@ -31,7 +33,7 @@ func NewInMemoryBus(subs *Subscriptions, dispatcher *Dispatcher, tracer *common.
 	return &InMemoryBus{subs: subs, dispatcher: dispatcher, tracer: tracer}
 }
 
-func (b *InMemoryBus) TransportName() string { return "in-memory" }
+func (b *InMemoryBus) TransportName() string { return inMemoryTransport }
 
 // Start freezes routing and launches the consumer goroutines of every subscription.
 func (b *InMemoryBus) Start(ctx context.Context) {

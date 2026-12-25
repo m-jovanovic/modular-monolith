@@ -5,6 +5,8 @@ export class EventBusSubscription {
   public delivered = 0;
   public retried = 0;
   public deadLettered = 0;
+  /** Dead-lettered deliveries since the last one that succeeded. */
+  public failedInARow = 0;
 
   public constructor(
     public readonly eventTypeName: string,

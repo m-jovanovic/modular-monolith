@@ -38,7 +38,10 @@ from modular_monolith.common.config import (
 from modular_monolith.common.database import ActiveUnitOfWorkScope, WakeupSignal, qualified_table, where_clause
 from modular_monolith.common.domain import Error, ErrorType, Result, ValidationError, utc_now
 from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, RabbitMqOptions, create_event_bus
+from modular_monolith.common.event_bus.dispatcher import SubscriptionDispatcher
 from modular_monolith.common.event_bus.events import IntegrationEvent, build_topic_name
+from modular_monolith.common.event_bus.in_memory import InMemoryEventBus
+from modular_monolith.common.event_bus.subscriptions import Subscriptions
 from modular_monolith.common.kernel import AppException, PagedList, Validator, system_clock
 from modular_monolith.common.metrics import (
     EVENT_BUS_DELIVERED,
@@ -2157,6 +2160,58 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("order-stock-reserved", build_topic_name("OrderStockReservedIntegrationEvent"))
         self.assertEqual("user-registered", build_topic_name("UserRegisteredIntegrationEvent"))
         self.assertEqual("custom-event", build_topic_name("CustomEvent"))
+
+    async def test_a_failing_subscription_gets_one_attempt_per_delivery_until_it_succeeds(self) -> None:
+        """A subscription that fails every event must not make the outbox wait through its retries on each."""
+        subscriptions = Subscriptions()
+        healthy = calls = 0
+        failing = True
+
+        async def _healthy_sub(_ev: SampleOrderPlacedIntegrationEvent) -> None:
+            nonlocal healthy
+            healthy += 1
+
+        async def _failing_sub(_ev: SampleOrderPlacedIntegrationEvent) -> None:
+            nonlocal calls
+            calls += 1
+            if failing:
+                raise RuntimeError("Schema unavailable")
+
+        subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "orders.healthy", "Healthy", _healthy_sub)
+        subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "shipments.failing", "Failing", _failing_sub)
+        dispatcher = SubscriptionDispatcher(EventBusOptions(initial_retry_delay_ms=0, consumer_concurrency=1))
+        bus = InMemoryEventBus(subscriptions, dispatcher)
+        await bus.start()
+        self.addAsyncCleanup(bus.stop)
+
+        async def _attempts() -> int:
+            nonlocal calls
+            calls = 0
+            if failing:
+                with self.assertRaisesRegex(RuntimeError, "dead-lettered event"):
+                    await bus.publish(_sample_event("X"))
+            else:
+                await bus.publish(_sample_event("X"))
+            return calls
+
+        with self.assertLogs("modular_monolith.event_bus", level="WARNING"):
+            # One consumer: 20 dead letters in a row make the subscription count as failing.
+            self.assertEqual([3] * 20, [await _attempts() for _ in range(20)])
+            self.assertEqual(1, await _attempts())
+            self.assertEqual(21, healthy)
+            self.assertEqual([3] * 20 + [1], [d.attempts for d in dispatcher.dead_letters()])
+
+            # RabbitMQ rejects an exhausted message into a queue that only an operator empties, and nobody waits there.
+            calls = 0
+            sub = next(s for s in subscriptions.all() if s.name == "shipments.failing")
+            self.assertFalse(await dispatcher.deliver(sub, _sample_event("X"), None, "rabbitmq"))
+            self.assertEqual(3, calls)
+
+            # The first success brings the retries back.
+            failing = False
+            self.assertEqual(1, await _attempts())
+            failing = True
+            self.assertEqual(3, await _attempts())
 
     async def test_topic_isolation_retries_and_dead_letter_replay(self) -> None:
         runtime = _in_memory_bus()

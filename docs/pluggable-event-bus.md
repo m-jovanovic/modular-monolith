@@ -66,7 +66,7 @@ Every runtime uses the same O(1) frozen topic → subscription table with one bo
 
 Each channel is read by `EventBus__ConsumerConcurrency` consumers, and a publish still completes only after every subscriber handled that event.
 
-Settings: `EventBus__ChannelCapacity` (default `1024`), `EventBus__ConsumerConcurrency` (default `4`), `EventBus__MaxDeliveryAttempts` (default `3`), `EventBus__InitialRetryDelayMs` (default `75`, doubled per attempt). A delivery that exhausts its attempts goes to the dead-letter list at `GET /api/system/event-bus/dead-letters` (`system:read`) and can be replayed with `POST /api/system/event-bus/dead-letters/{id}/replay` (`system:manage`).
+Settings: `EventBus__ChannelCapacity` (default `1024`), `EventBus__ConsumerConcurrency` (default `4`), `EventBus__MaxDeliveryAttempts` (default `3`), `EventBus__InitialRetryDelayMs` (default `75`, doubled per attempt). A subscription that dead-lettered `20 × EventBus__ConsumerConcurrency` deliveries in a row gets one attempt per delivery until one succeeds, so it does not hold up the outbox for the other modules. A delivery that exhausts its attempts goes to the dead-letter list at `GET /api/system/event-bus/dead-letters` (`system:read`) and can be replayed with `POST /api/system/event-bus/dead-letters/{id}/replay` (`system:manage`).
 
 ## 4. RabbitMQ transport
 
