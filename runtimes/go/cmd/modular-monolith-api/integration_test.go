@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -21,7 +22,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
@@ -36,13 +37,58 @@ import (
 	usersfeatures "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/features"
 )
 
-func resetAllSchemas(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+// testDatabaseSlots limits how many tests use the server at once. An app opens up to 64 connections, so
+// PostgreSQL's default limit of 100 runs one test at a time; verify.sh raises it. Over RabbitMQ the tests share
+// the broker's queues and take turns.
+var testDatabaseSlots = sync.OnceValues(func() (chan struct{}, error) {
+	if strings.EqualFold(os.Getenv("APP_TEST_EVENT_BUS"), "rabbitmq") {
+		return make(chan struct{}, 1), nil
+	}
+	ctx := context.Background()
+	server, err := pgx.Connect(ctx, os.Getenv("APP_TEST_DATABASE_URL"))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = server.Close(ctx) }()
+	var maxConnections int
+	err = server.QueryRow(ctx, "SELECT current_setting('max_connections')::int").Scan(&maxConnections)
+	return make(chan struct{}, max(1, maxConnections/80)), err
+})
+
+// testDatabase gives a test an empty database of its own, so that the tests can run in parallel. It creates
+// "<the database of APP_TEST_DATABASE_URL>_<name>", replacing what an earlier run left there, and returns its URL.
+func testDatabase(t *testing.T, name string) string {
 	t.Helper()
-	for _, sc := range []string{"users", "catalog", "inventory", "orders", "shipments"} {
-		if _, err := pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+sc+" CASCADE"); err != nil {
-			t.Fatalf("failed to drop schema %s: %v", sc, err)
+	serverURL := os.Getenv("APP_TEST_DATABASE_URL")
+	if serverURL == "" {
+		t.Skip("APP_TEST_DATABASE_URL not set")
+	}
+	dbURL, err := url.Parse(serverURL)
+	if err != nil {
+		t.Fatalf("APP_TEST_DATABASE_URL is not a postgres:// URL: %v", err)
+	}
+	slots, err := testDatabaseSlots()
+	if err != nil {
+		t.Fatalf("connect to the test server: %v", err)
+	}
+	slots <- struct{}{}
+	t.Cleanup(func() { <-slots })
+
+	ctx := context.Background()
+	server, err := pgx.Connect(ctx, serverURL)
+	if err != nil {
+		t.Fatalf("connect to the test server: %v", err)
+	}
+	defer func() { _ = server.Close(ctx) }()
+	database := strings.TrimPrefix(dbURL.Path, "/") + "_" + name
+	quoted := pgx.Identifier{database}.Sanitize()
+	for _, statement := range []string{"DROP DATABASE IF EXISTS " + quoted + " WITH (FORCE)", "CREATE DATABASE " + quoted} {
+		if _, err := server.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
 		}
 	}
+	dbURL.Path = "/" + database
+	return dbURL.String()
 }
 
 func baseTestConfig(dbURL string) common.Config {
@@ -178,10 +224,8 @@ func TestConnectPoolWithRetryCancelAndTimeout(t *testing.T) {
 }
 
 func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
-	dbURL := os.Getenv("APP_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("APP_TEST_DATABASE_URL not set")
-	}
+	t.Parallel()
+	dbURL := testDatabase(t, "e2e")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -191,8 +235,6 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		t.Fatalf("connectPoolWithRetry failed: %v", err)
 	}
 	defer pool.Close()
-
-	resetAllSchemas(t, ctx, pool)
 
 	cfg := baseTestConfig(dbURL)
 	app, err := newApp(ctx, pool, cfg)
