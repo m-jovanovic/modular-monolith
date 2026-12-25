@@ -28,7 +28,7 @@ WAIT=0
 COOLDOWN=10
 WEIGHTS=""
 SUSTAINED=0
-COMPILE=1
+COMPILE=""
 COMPILE_RUNS=3
 SUSTAINED_DURATION=120s
 SUSTAINED_PROBE=30s
@@ -73,7 +73,9 @@ Options:
   --sustained-dropped PCT share of requests k6 may fail to start on time, in percent (default: $SUSTAINED_DROPPED_PCT)
   --sustained-drain S     seconds the saga backlog may take to clear after the hold (default: $SUSTAINED_DRAIN)
   --sustained             also search for the rate the runtime holds (off by default; 9 minutes or more per runtime)
-  --no-compile        skip the compile times (benchmarks/compile.sh; a few minutes per runtime, most for Rust)
+  --compile           measure the compile times too (benchmarks/compile.sh; a few minutes per runtime, most for Rust);
+                      --publish does this by itself
+  --no-compile        skip the compile times, also with --publish
   --compile-runs N    builds per compile time, the median is reported (default: $COMPILE_RUNS)
   --label NAME        machine label in the results (default: hostname)
   --api-cpus N        CPU quota of the runtime container (default: $BENCH_API_CPUS)
@@ -108,6 +110,7 @@ while [ $# -gt 0 ]; do
     --sustained-dropped) SUSTAINED_DROPPED_PCT="$2"; shift 2 ;;
     --sustained-drain) SUSTAINED_DRAIN="$2"; shift 2 ;;
     --sustained) SUSTAINED=1; shift ;;
+    --compile) COMPILE=1; shift ;;
     --no-compile) COMPILE=0; shift ;;
     --compile-runs) COMPILE_RUNS="$2"; shift 2 ;;
     --label) LABEL="$2"; shift 2 ;;
@@ -132,6 +135,9 @@ done
 for tool in docker curl jq; do
   command -v "$tool" >/dev/null 2>&1 || { echo "missing required tool: $tool" >&2; exit 1; }
 done
+
+# Compile times change only with the code or the toolchain, so a run that is not published leaves them out.
+COMPILE="${COMPILE:-$PUBLISH}"
 
 # Runtimes that run one process per core (TypeScript, Python) start one worker per API core, as they would in
 # production. The others are multi-threaded and ignore it. The 64 database connections are split across workers.
