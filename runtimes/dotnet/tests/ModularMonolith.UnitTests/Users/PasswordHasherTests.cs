@@ -40,4 +40,52 @@ public sealed class PasswordHasherTests
 
         Assert.True(PasswordHasher.Verify("Demo!Admin123", phc));
     }
+
+    [Fact]
+    public async Task HashAsync_AndVerifyAsync_MatchTheSynchronousPath()
+    {
+        string hash = await PasswordHasher.HashAsync("Bench!Password123", CancellationToken.None);
+
+        Assert.True(PasswordHasher.Verify("Bench!Password123", hash));
+        Assert.True(await PasswordHasher.VerifyAsync("Bench!Password123", hash, CancellationToken.None));
+        Assert.False(await PasswordHasher.VerifyAsync("Bench!Password124", hash, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task RunAsync_DoesNotUseAThreadPoolThread() =>
+        Assert.False(await PasswordHasher.RunAsync(
+            new HashingThreads(1), () => Thread.CurrentThread.IsThreadPoolThread, CancellationToken.None));
+
+    [Fact]
+    public async Task RunAsync_WhenCancelled_SkipsAWaitingHashAndFinishesARunningOne()
+    {
+        HashingThreads oneThread = new(1);
+        using CancellationTokenSource request = new();
+        using ManualResetEventSlim finish = new();
+        TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool abandonedRan = false;
+
+        Task<bool> running = PasswordHasher.RunAsync(
+            oneThread,
+            () =>
+            {
+                started.SetResult();
+                finish.Wait();
+                return true;
+            },
+            request.Token);
+        await started.Task;
+        Task<bool> abandoned = PasswordHasher.RunAsync(oneThread, () => abandonedRan = true, request.Token);
+        Task<bool> behind = PasswordHasher.RunAsync(oneThread, () => true, CancellationToken.None);
+
+        await request.CancelAsync();
+        Assert.False(running.IsCompleted);
+        Assert.False(behind.IsCompleted);
+
+        finish.Set();
+        Assert.True(await running);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned);
+        Assert.True(await behind);
+        Assert.False(abandonedRan);
+    }
 }
