@@ -61,6 +61,9 @@ func TestDatabaseFaultsBecomeOpaqueServerErrors(t *testing.T) {
 				t.Parallel()
 				w := startFaultWorkload(t, schema+"_"+kind.name)
 				installFaultFunction(t, w.ctx, w.app.Pool, schema)
+				// Every connection prepares its statements first. A table that is missing afterwards then fails while
+				// the rows are read, and not only while the query is prepared.
+				w.run("before the first fault")
 				for _, table := range tables {
 					mustExec(t, w.ctx, w.app.Pool, fmt.Sprintf(kind.inject, schema, table))
 					w.run(fmt.Sprintf(kind.step, schema, table))
