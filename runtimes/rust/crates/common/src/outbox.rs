@@ -176,13 +176,14 @@ pub async fn retry_failed(
 
 /// The attempt count of a message that failed again, and how many seconds it waits for the next attempt.
 ///
-/// A young message waits a quarter of its age, so it is handled soon after a short outage. Only the full
-/// `retry_delay_seconds` counts as another attempt, so the quick retries do not use up `max_attempts`
-/// before a longer outage ends.
+/// A young message waits a quarter of its age, so it is handled soon after a short outage. The quick
+/// retries count only once per `retry_delay_seconds` of its age, so it is parked as late as if every wait
+/// were a full `retry_delay_seconds`.
 fn next_attempt(attempts: i32, age_seconds: f64, retry_delay_seconds: i64) -> (i32, f64) {
     let delay = (age_seconds / 4.0).max(MIN_RETRY_DELAY_SECONDS);
     if delay < retry_delay_seconds as f64 {
-        (attempts.max(1), delay)
+        let full_delays = (age_seconds / retry_delay_seconds as f64) as i32;
+        (attempts.max(1).max(1 + full_delays), delay)
     } else {
         (attempts + 1, retry_delay_seconds as f64)
     }
@@ -700,8 +701,9 @@ mod tests {
             ((0, 0.0, 30), (1, 1.0)),
             ((0, -60.0, 30), (1, 1.0)), // clocks of two instances can differ
             ((1, 20.0, 30), (1, 5.0)),
-            ((1, 116.0, 30), (1, 29.0)),
-            ((1, 120.0, 30), (2, 30.0)), // from here on every attempt counts and waits the full delay
+            ((1, 44.0, 30), (2, 11.0)),
+            ((3, 116.0, 30), (4, 29.0)),
+            ((4, 120.0, 30), (5, 30.0)), // from here on every attempt counts and waits the full delay
             ((9, 3600.0, 30), (10, 30.0)),
             ((0, 0.0, 1), (1, 1.0)),
             ((1, 0.0, 1), (2, 1.0)),

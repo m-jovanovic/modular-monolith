@@ -514,11 +514,11 @@ func dispatchRecovering(ctx context.Context, h Handler, raw []byte) (err error) 
 }
 
 // nextAttempt returns the attempt count of a message that failed again and how long it waits for the next attempt.
-// A young message waits a quarter of its age, so it is handled soon after a short outage. Only the full retryDelay counts
-// as another attempt, so the quick retries do not use up MaxAttempts before a longer outage ends.
+// A young message waits a quarter of its age, so it is handled soon after a short outage. The quick
+// retries count only once per retryDelay of its age, so it is parked as late as if every wait were a full retryDelay.
 func nextAttempt(attempts int, age, retryDelay time.Duration) (int, time.Duration) {
 	if delay := max(minRetryDelay, age/4); delay < retryDelay {
-		return max(1, attempts), delay
+		return max(1, attempts, 1+int(age/retryDelay)), delay
 	}
 	return attempts + 1, retryDelay
 }
