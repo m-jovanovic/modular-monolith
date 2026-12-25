@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -25,12 +26,27 @@ public sealed class TelemetryExportTests(ModularMonolithWebAppFactory factory) :
         await using WebApplicationFactory<Program> exporting = factory.WithWebHostBuilder(builder =>
             builder.UseSetting("OTEL_EXPORTER_OTLP_ENDPOINT", collector.Urls.Single()));
         using HttpClient client = exporting.CreateClient();
-        (await client.GetAsync("/api/system/architecture")).EnsureSuccessStatusCode();
-        exporting.Services.GetRequiredService<ILogger<TelemetryExportTests>>().LogWarning("exported-log-line");
 
-        Assert.True(exporting.Services.GetRequiredService<TracerProvider>().ForceFlush(10_000));
-        Assert.True(exporting.Services.GetRequiredService<MeterProvider>().ForceFlush(10_000));
-        Assert.True(exporting.Services.GetRequiredService<LoggerProvider>().ForceFlush(10_000));
+        // The client gets its response before the server ends the request's span, so one flush can come too early.
+        for (Stopwatch elapsed = Stopwatch.StartNew(); ;)
+        {
+            (await client.GetAsync("/api/system/architecture")).EnsureSuccessStatusCode();
+            exporting.Services.GetRequiredService<ILogger<TelemetryExportTests>>().LogWarning("exported-log-line");
+
+            Assert.True(exporting.Services.GetRequiredService<TracerProvider>().ForceFlush(10_000));
+            Assert.True(exporting.Services.GetRequiredService<MeterProvider>().ForceFlush(10_000));
+            Assert.True(exporting.Services.GetRequiredService<LoggerProvider>().ForceFlush(10_000));
+
+            bool complete = Exported("trace.v1.TraceService").Contains("/api/system/architecture", StringComparison.Ordinal)
+                && Exported("metrics.v1.MetricsService").Contains("http.server.request.duration", StringComparison.Ordinal)
+                && Exported("logs.v1.LogsService").Contains("exported-log-line", StringComparison.Ordinal);
+            if (complete || elapsed.Elapsed > TimeSpan.FromSeconds(10))
+            {
+                break;
+            }
+
+            await Task.Delay(50);
+        }
 
         // The payload is protobuf, in which names stay readable.
         Assert.Contains("/api/system/architecture", Exported("trace.v1.TraceService"), StringComparison.Ordinal);

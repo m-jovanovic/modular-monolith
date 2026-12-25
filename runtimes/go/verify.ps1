@@ -93,7 +93,8 @@ try {
             -e POSTGRES_USER=modular_monolith `
             -e POSTGRES_PASSWORD=modular_monolith_test_password `
             -e POSTGRES_DB=modular_monolith_test `
-            postgres:18-alpine *> $null
+            postgres:18-alpine `
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=1000 *> $null
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
         Wait-ForPostgresReady $PgContainer
@@ -114,7 +115,7 @@ try {
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             Write-Host "==> Running local go test with coverage (unit + PostgreSQL + RabbitMQ integration)..."
-            go test -count=1 "-coverprofile=$CoverageFile" -coverpkg=./internal/... ./...
+            go test -count=1 -parallel 12 "-coverprofile=$CoverageFile" -coverpkg=./internal/... ./...
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             $CoverOutput = go tool cover "-func=$CoverageFile"
@@ -143,7 +144,7 @@ try {
         $ContainerCmd = @'
 set -eu
 go vet ./...
-go test -count=1 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
+go test -count=1 -parallel 12 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
 go tool cover -func=/tmp/coverage.out
 TOTAL=$(go tool cover -func=/tmp/coverage.out | awk '/^total:/ { gsub(/%/, "", $NF); print $NF }')
 echo "==> Go total statement coverage: ${TOTAL}%"

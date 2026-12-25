@@ -25,10 +25,7 @@ use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{
-    default_test_config, login, reset_all_schemas, spawn_http_server, test_db_url,
-    wait_for_async_drain, DB_TEST_LOCK,
-};
+use super::{default_test_config, login, spawn_http_server, wait_for_async_drain, TestDatabase};
 
 struct Harness {
     app: ModularMonolithApp,
@@ -142,16 +139,10 @@ fn is_business_number(value: &str, prefix: &str) -> bool {
 
 #[tokio::test]
 async fn review_hardening() {
-    let Some(db_url) = test_db_url() else {
+    let Some(db) = TestDatabase::create("hardening").await else {
         return;
     };
-    let _guard = DB_TEST_LOCK.lock().await;
-    let init_pool = modular_monolith_common::database::create_pg_pool(&db_url)
-        .await
-        .expect("connect test db");
-    reset_all_schemas(&init_pool).await;
-    init_pool.close().await;
-
+    let db_url = db.url.clone();
     let app = build_app(default_test_config(db_url))
         .await
         .expect("build_app");

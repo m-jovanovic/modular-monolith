@@ -106,7 +106,7 @@ if command -v go >/dev/null 2>&1; then
             -e POSTGRES_DB=modular_monolith_test \
             -p 127.0.0.1::5432 \
             postgres:18-alpine \
-            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null &
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=1000 >/dev/null &
         PG_START_PID=$!
     fi
 
@@ -128,7 +128,8 @@ if command -v go >/dev/null 2>&1; then
     fi
 
     echo "==> Running local go test with coverage (unit + PostgreSQL + RabbitMQ integration)..."
-    go test -race -count=1 -coverprofile="${COVERAGE_FILE}" -coverpkg=./internal/... ./...
+    # The integration tests mostly wait for PostgreSQL, so more of them run at once than there are cores.
+    go test -race -count=1 -parallel 12 -coverprofile="${COVERAGE_FILE}" -coverpkg=./internal/... ./...
     go tool cover -func="${COVERAGE_FILE}"
 
     TOTAL="$(go tool cover -func="${COVERAGE_FILE}" | awk '/^total:/ { gsub(/%/, "", $NF); print $NF }')"
@@ -164,7 +165,8 @@ else
             -e POSTGRES_USER=modular_monolith \
             -e POSTGRES_PASSWORD=modular_monolith_test_password \
             -e POSTGRES_DB=modular_monolith_test \
-            postgres:18-alpine >/dev/null
+            postgres:18-alpine \
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=1000 >/dev/null
 
         wait_for_pg "${PG_CONTAINER}"
 
@@ -183,7 +185,7 @@ else
         sh -c '
 set -eu
 go vet ./...
-go test -count=1 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
+go test -count=1 -parallel 12 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
 go tool cover -func=/tmp/coverage.out
 TOTAL=$(go tool cover -func=/tmp/coverage.out | awk "/^total:/ { gsub(/%/, \"\", \$NF); print \$NF }")
 echo "==> Go total statement coverage: ${TOTAL}%"

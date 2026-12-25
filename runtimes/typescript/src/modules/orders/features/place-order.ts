@@ -67,11 +67,9 @@ export class PlaceOrderCommandHandler {
 
     // A retried request with the same key gets the order the first attempt placed.
     const idempotencyKey = command.idempotencyKey?.trim() || null;
-    if (idempotencyKey !== null) {
-      const existing = await this.deps.db.findOrderIdByIdempotencyKey(command.customerId, idempotencyKey);
-      if (existing !== null) {
-        return Result.ok(existing);
-      }
+    const known = await this.deps.db.getCustomerAndReplayedOrder(command.customerId, idempotencyKey);
+    if (known.replayedOrderId !== null) {
+      return Result.ok(known.replayedOrderId);
     }
 
     const consolidatedMap = new Map<string, { productId: string; quantity: number }>();
@@ -118,7 +116,7 @@ export class PlaceOrderCommandHandler {
 
     const utcNow = this.deps.clock();
     try {
-      return await this.placeInTransaction(command, snapshots, orderCurrency, idempotencyKey, utcNow);
+      return await this.placeInTransaction(command, known.customer, snapshots, orderCurrency, idempotencyKey, utcNow);
     } catch (error) {
       if (idempotencyKey === null || !isIdempotencyKeyConflict(error)) {
         throw error;
@@ -134,13 +132,14 @@ export class PlaceOrderCommandHandler {
 
   private placeInTransaction(
     command: PlaceOrderCommand,
+    knownCustomer: Customer | null,
     snapshots: readonly OrderLineSnapshot[],
     orderCurrency: string | null,
     idempotencyKey: string | null,
     utcNow: Date,
   ): Promise<Result<string>> {
     return this.deps.db.runInTransaction(async (tx) => {
-      let customer = await tx.getCustomer(command.customerId);
+      let customer = knownCustomer;
       if (!customer) {
         if (!command.fallbackEmail || command.fallbackEmail.trim().length === 0) {
           return Result.fail<string>(OrderErrors.customerNotFound(command.customerId));
