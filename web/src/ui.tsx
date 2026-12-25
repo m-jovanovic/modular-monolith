@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { api, type Product } from './api';
 import type { Scan, Search as SearchResult } from './scan';
-import { useList, type List } from './workspace';
+import { typingPause, useList, type List } from './workspace';
 
 export type Page =
   'overview' | 'inventory' | 'purchasing' | 'orders' | 'shipments' | 'catalog' | 'users' | 'system';
@@ -370,7 +370,7 @@ export function ProductPicker({
     'products',
     0,
     (page, signal) => api.getProducts({ search: term.trim(), status: 'Active', page }, signal),
-    { key: term.trim(), delay: term ? 250 : 0 }
+    { key: term.trim(), delay: term ? typingPause : 0 }
   );
   const found = (list.loaded?.rows ?? []).filter(
     (p) => !list.stale || matches(term, p.name, p.sku)

@@ -240,7 +240,7 @@ describe('Sales orders', () => {
     fill('All statuses', 'Confirmed');
     expect(await screen.findByText('No sales orders match this view.')).toBeVisible();
     fill('Search sales orders', '');
-    clickButton('ORD-1001');
+    fireEvent.click(await screen.findByRole('button', { name: 'ORD-1001' }));
     expect(screen.getByRole('dialog')).toHaveTextContent('Tensor GPU Rack');
     fireEvent.click(screen.getByText('Cancel order'));
     fill('Cancellation reason', 'Duplicate order');
@@ -319,7 +319,7 @@ describe('Shipment fulfillment', () => {
     fill('Search shipments', 'Acme');
     expect(await screen.findByText('No shipments match this view.')).toBeVisible();
     fill('Search shipments', 'echo');
-    clickButton('SHP-5005');
+    fireEvent.click(await screen.findByRole('button', { name: 'SHP-5005' }));
     expect(screen.getByRole('dialog')).toHaveTextContent('DHL-3301');
     expect(screen.queryByRole('button', { name: 'Confirm delivery' })).not.toBeInTheDocument();
     clickButton('Close dialog');

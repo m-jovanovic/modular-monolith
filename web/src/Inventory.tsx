@@ -33,8 +33,8 @@ import {
   words,
   type ScreenProps
 } from './ui';
-import { together, useScan, useSearch } from './scan';
-import { append, isOutstanding, latest, onePage, useList } from './workspace';
+import { useScan, useSearch } from './scan';
+import { append, isOutstanding, latest, onePage, typingPause, useList } from './workspace';
 
 function stockStatus(item: StockItem) {
   if (item.isDiscontinued) return 'Discontinued';
@@ -45,37 +45,18 @@ function stockStatus(item: StockItem) {
 const lowStockFirst = (a: StockItem, b: StockItem) =>
   Number(b.isLowStock) - Number(a.isLowStock) || a.productName.localeCompare(b.productName);
 
-function usePurchaseOrders({ version, token, can }: ScreenProps) {
+function usePurchaseOrders({ version, token, can }: ScreenProps, search = '') {
   return useList(
     'purchase orders',
     version,
-    (page, signal) => api.getPurchaseOrders(token, page, signal),
-    { enabled: can('inventory:modify') }
+    (page, signal) => api.getPurchaseOrders(token, page, signal, search),
+    { key: search, delay: search ? typingPause : 0, enabled: can('inventory:modify') }
   );
 }
 
-const outstanding = (sum = { orders: 0, units: 0 }, rows: PurchaseOrder[]) =>
-  rows.filter(isOutstanding).reduce(
-    ({ orders, units }, p) => ({
-      orders: orders + 1,
-      units: units + p.orderedQuantity - p.receivedQuantity
-    }),
-    sum
-  );
-
-const stockUnits = (sum = { onHand: 0, reserved: 0, available: 0 }, rows: StockItem[]) =>
-  rows.reduce(
-    ({ onHand, reserved, available }, s) => ({
-      onHand: onHand + s.quantityOnHand,
-      reserved: reserved + s.quantityReserved,
-      available: available + s.availableQuantity
-    }),
-    sum
-  );
-
 /** A total is only shown once every row is in it. */
-const whole = (value: number | undefined, complete = true) =>
-  complete && value !== undefined ? number(value) : '–';
+const whole = (value: number | null | undefined, complete = true) =>
+  complete && value != null ? number(value) : '–';
 
 function PurchaseForm({ token, done, initial }: ScreenProps & { initial?: StockItem }) {
   return (
@@ -162,15 +143,15 @@ function StockDetail({ stock, ...props }: ScreenProps & { stock: StockItem }) {
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [movementError, setMovementError] = useState(false);
   const canRead = props.can('inventory:read');
-  const purchases = usePurchaseOrders(props);
+  // The search also finds SKUs that contain this one.
+  const purchases = usePurchaseOrders(props, stock.sku);
   const ordered = useScan(
     purchases,
     stock.productId,
-    (sum: ReturnType<typeof outstanding> | undefined, rows) =>
-      outstanding(
-        sum,
-        rows.filter((p) => p.productId === stock.productId)
-      )
+    (units: number | undefined, rows) =>
+      rows
+        .filter((p) => p.productId === stock.productId && isOutstanding(p))
+        .reduce((sum, p) => sum + p.orderedQuantity - p.receivedQuantity, units ?? 0)
   );
   useEffect(() => {
     let current = true;
@@ -265,7 +246,7 @@ function StockDetail({ stock, ...props }: ScreenProps & { stock: StockItem }) {
         <Fact label="Available">{stock.availableQuantity}</Fact>
         <Fact label="Reorder point">{stock.reorderThreshold}</Fact>
         {props.can('inventory:modify') && (
-          <Fact label="On order">{whole(ordered.result?.units, ordered.complete)}</Fact>
+          <Fact label="On order">{whole(ordered.result, ordered.complete)}</Fact>
         )}
       </dl>
       <LoadError lists={[purchases]} />
@@ -361,10 +342,10 @@ export function Overview(props: ScreenProps) {
     (page, signal) => api.getShipments(token, 'Pending', page, signal, 1),
     { enabled: can('shipments:read') }
   );
-  const purchases = usePurchaseOrders(props);
-  const units = useScan(stock, 'units', stockUnits);
-  const ordered = useScan(purchases, 'outstanding', outstanding);
-  const sums = together([units, ordered].filter((scan) => scan.result));
+  const overview = useList('stock totals', version, () =>
+    onePage(api.getInventoryOverview(token).then((totals) => [{ id: 'totals', ...totals }]))
+  );
+  const totals = overview.loaded?.rows[0];
   const ledger = append(low.loaded?.rows ?? [], stock.loaded?.rows ?? [])
     .sort(lowStockFirst)
     .slice(0, 6);
@@ -381,7 +362,7 @@ export function Overview(props: ScreenProps) {
           </button>
         )}
       </Title>
-      <LoadError lists={[stock, low, pending, purchases]} />
+      <LoadError lists={[stock, low, pending, overview]} />
       <div className="overview-grid">
         <section className="stock-summary">
           <div className="stock-summary-content">
@@ -389,25 +370,16 @@ export function Overview(props: ScreenProps) {
               <Boxes size={16} /> Stock on hand
             </div>
             <div className="hero-number">
-              {whole(units.result?.onHand, units.complete)}
+              {whole(totals?.quantityOnHand)}
               <span>units</span>
             </div>
             <dl className="summary-stats">
-              <Fact label="Available">{whole(units.result?.available, units.complete)}</Fact>
-              <Fact label="Reserved">{whole(units.result?.reserved, units.complete)}</Fact>
+              <Fact label="Available">{whole(totals?.availableQuantity)}</Fact>
+              <Fact label="Reserved">{whole(totals?.quantityReserved)}</Fact>
               {can('inventory:modify') && (
-                <Fact label="On order">{whole(ordered.result?.units, ordered.complete)}</Fact>
+                <Fact label="On order">{whole(totals?.quantityOnOrder)}</Fact>
               )}
             </dl>
-            {stock.loaded && !sums.complete && (
-              <div className="buttons">
-                <ScanControl
-                  scan={sums}
-                  total={stock.loaded.total + (purchases.loaded?.total ?? 0)}
-                  label={`Add up all ${number(stock.loaded.total)} stock items`}
-                />
-              </div>
-            )}
           </div>
         </section>
         <section className="panel queue">
@@ -429,7 +401,7 @@ export function Overview(props: ScreenProps) {
                 <PackagePlus />
               </span>
               <span>Awaiting receipt</span>
-              <b>{whole(ordered.result?.orders, ordered.complete)}</b>
+              <b>{whole(totals?.outstandingPurchaseOrderCount)}</b>
               <ChevronRight />
             </a>
           )}
@@ -487,17 +459,18 @@ export function Inventory(props: ScreenProps) {
   // The server knows only this one filter. Both other low states are part of it.
   const lowOnly = ['Needs replenishment', 'Low stock', 'Out of stock'].includes(status);
   const localStatus = status === 'Needs replenishment' ? '' : status;
+  const search = query.trim();
   const list = useList(
     'stock items',
     version,
-    (page, signal) => api.getStock(page, lowOnly, signal),
-    { key: String(lowOnly) }
+    (page, signal) => api.getStock(page, lowOnly, signal, 100, search),
+    { key: JSON.stringify([search, lowOnly]), delay: search ? typingPause : 0 }
   );
   const stock = useSearch(
     list,
-    query.trim() || localStatus ? query.trim() + '|' + localStatus : '',
+    localStatus,
     (s) =>
-      matches(query, s.sku, s.productName) &&
+      (!list.stale || matches(query, s.sku, s.productName)) &&
       (!status || (localStatus ? localStatus === stockStatus(s) : s.isLowStock))
   );
   // The server sorts by SKU, so low stock can only come first when the whole list is here.
@@ -586,17 +559,17 @@ export function Inventory(props: ScreenProps) {
 
 export function Purchasing(props: ScreenProps) {
   const { token, can } = props;
-  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
   const [filter, setFilter] = useState(props.filter === 'outstanding' ? 'Outstanding' : '');
   const [active, setActive] = useState<PurchaseOrder | 'new' | null>(null);
   const [action, setAction] = useState('');
-  const list = usePurchaseOrders(props);
+  const list = usePurchaseOrders(props, query.trim());
   const po = active && active !== 'new' ? latest(list, active) : null;
   const purchases = useSearch(
     list,
-    search.trim() || filter ? search.trim() + '|' + filter : '',
+    filter,
     (p) =>
-      matches(search, p.sku, p.supplier, p.productName, poNumber(p.id)) &&
+      (!list.stale || matches(query, p.sku, p.supplier, p.productName, poNumber(p.id))) &&
       (!filter || (filter === 'Outstanding' ? isOutstanding(p) : p.status === filter))
   );
   const finish = (message: string) => {
@@ -618,7 +591,7 @@ export function Purchasing(props: ScreenProps) {
       </Title>
       <section className="panel">
         <div className="toolbar">
-          <SearchBox value={search} change={setSearch} label="Search purchase orders" />
+          <SearchBox value={query} change={setQuery} label="Search purchase orders" />
           <Filter
             label="All statuses"
             options={['Outstanding', 'Open', 'PartiallyReceived', 'Received', 'Cancelled']}

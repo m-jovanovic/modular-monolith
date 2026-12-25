@@ -17,7 +17,7 @@ import {
   type ScreenProps
 } from './ui';
 import { useSearch } from './scan';
-import { latest, onePage, useList } from './workspace';
+import { latest, onePage, typingPause, useList } from './workspace';
 
 export default function Catalog({ version, token, can, done }: ScreenProps) {
   const [active, setActive] = useState<Product | 'category' | 'new' | null>(null);
@@ -32,7 +32,7 @@ export default function Catalog({ version, token, can, done }: ScreenProps) {
     'products',
     version,
     (page, signal) => api.getProducts({ search, status, categoryId, page }, signal),
-    { key: JSON.stringify([search, status, categoryId]), delay: search ? 250 : 0 }
+    { key: JSON.stringify([search, status, categoryId]), delay: search ? typingPause : 0 }
   );
   const products = useSearch(
     list,

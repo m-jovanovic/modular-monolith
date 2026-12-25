@@ -18,7 +18,7 @@ import {
   type ScreenProps
 } from './ui';
 import { useSearch } from './scan';
-import { latest, useList } from './workspace';
+import { latest, typingPause, useList } from './workspace';
 
 interface Line {
   key: number;
@@ -297,28 +297,31 @@ export default function Fulfillment({ shipping, ...props }: ScreenProps & { ship
   const [status, setStatus] = useState(props.filter);
   const [active, setActive] = useState<Order | Shipment | 'new' | null>(null);
   const { version, token, can } = props;
+  const search = query.trim();
+  const key = JSON.stringify([search, status]);
+  const delay = search ? typingPause : 0;
   const orderList = useList(
     'sales orders',
     version,
-    (page, signal) => api.getOrders(token, status, page, signal),
-    { key: status, enabled: !shipping }
+    (page, signal) => api.getOrders(token, status, page, signal, search),
+    { key, delay, enabled: !shipping }
   );
   const shipmentList = useList(
     'shipments',
     version,
-    (page, signal) => api.getShipments(token, status, page, signal),
-    { key: status, enabled: shipping }
+    (page, signal) => api.getShipments(token, status, page, signal, 100, search),
+    { key, delay, enabled: shipping }
   );
   const orders = useSearch(
     orderList,
-    query.trim(),
+    '',
     (o) =>
       matches(query, o.orderNumber, o.customerName, o.customerEmail) &&
       (!status || o.status === status)
   );
   const shipments = useSearch(
     shipmentList,
-    query.trim(),
+    '',
     (s) =>
       matches(query, s.orderNumber, s.shipmentNumber, s.recipientName) &&
       (!status || s.status === status)

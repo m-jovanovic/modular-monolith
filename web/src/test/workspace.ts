@@ -4,6 +4,7 @@ import type {
   AuthSession,
   Category,
   DemoPersona,
+  InventoryOverview,
   Order,
   OrdersOverview,
   Product,
@@ -185,7 +186,7 @@ export const PRODUCTS: Product[] = [
   }
 ];
 
-const STOCK_ITEMS: StockItem[] = [
+export const STOCK_ITEMS: StockItem[] = [
   {
     id: 'stk-1',
     productId: 'prod-1',
@@ -226,6 +227,14 @@ const STOCK_ITEMS: StockItem[] = [
     updatedAtUtc: '2026-01-05T00:00:00Z'
   }
 ];
+
+const INVENTORY_OVERVIEW: InventoryOverview = {
+  quantityOnHand: 31,
+  quantityReserved: 3,
+  availableQuantity: 28,
+  outstandingPurchaseOrderCount: 0,
+  quantityOnOrder: 0
+};
 
 const STOCK_MOVEMENTS: StockMovement[] = [
   {
@@ -396,7 +405,7 @@ const ORDERS_OVERVIEW: OrdersOverview = {
   confirmedRevenueByCurrency: [{ currency: 'USD', amount: 15600 }]
 };
 
-const SHIPMENTS: Shipment[] = [
+export const SHIPMENTS: Shipment[] = [
   {
     id: 'shp-1',
     shipmentNumber: 'SHP-5001',
@@ -519,9 +528,11 @@ const READINESS: ReadinessReport = {
   ]
 };
 
-/** Answers a list request the way the API does: one page of the rows, with the count of all of them. */
-export function pagedResponse<T>(url: string, rows: T[]): Response {
+/** Answers a list request the way the API does: one page of the matching rows, with the count of all of them. */
+export function pagedResponse<T extends object>(url: string, all: T[]): Response {
   const query = new URL(url, 'http://localhost').searchParams;
+  const search = (query.get('search') ?? '').toLowerCase();
+  const rows = all.filter((row) => Object.values(row).join(' ').toLowerCase().includes(search));
   const page = Number(query.get('page') ?? 1);
   const pageSize = Number(query.get('pageSize'));
   return jsonResponse({
@@ -603,6 +614,7 @@ export function installFetchMock(override?: RouteOverride) {
       return jsonResponse(null, 204);
     }
 
+    if (url === '/api/inventory/overview') return jsonResponse(INVENTORY_OVERVIEW);
     if (url.startsWith('/api/inventory/stock?')) return stockResponse(url, STOCK_ITEMS);
     if (url.match(/^\/api\/inventory\/stock\/[^/]+\/(restock|adjust)$/) && (method === 'POST' || method === 'PUT')) {
       return jsonResponse(null, 204);

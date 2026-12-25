@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { append, readPages, type List, type Loaded } from './workspace';
+import { append, readPages, typingPause, type List, type Loaded } from './workspace';
 
-// The API cannot search orders, shipments, stock, purchase orders or users, and cannot add up stock. Until it
-// can, this reads the pages after the loaded ones. A longer list is only read when the user asks for it.
+// The API cannot filter stock and purchase orders by every status, or users by role and status. Until it can,
+// this reads the pages after the loaded ones. A longer list is only read when the user asks for it.
 const pagesReadUnasked = 20;
-const typingPause = 250;
 const matchesPerRun = 200;
 
 export interface Scan<R> {
@@ -102,16 +101,6 @@ export function useScan<T, R>(
     }
   };
 }
-
-/** One control for several scans. */
-export const together = (scans: Scan<unknown>[]): Scan<unknown> => ({
-  covered: scans.reduce((rows, scan) => rows + scan.covered, 0),
-  complete: scans.every((scan) => scan.complete),
-  running: scans.some((scan) => scan.running),
-  failed: scans.some((scan) => scan.failed),
-  start: () => scans.filter((scan) => !scan.complete).forEach((scan) => scan.start()),
-  stop: () => scans.forEach((scan) => scan.stop())
-});
 
 export interface Search<T> extends Scan<T[]> {
   rows: T[];

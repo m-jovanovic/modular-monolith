@@ -26,6 +26,8 @@ export interface List<T> {
   retry: () => void;
 }
 
+/** How long a search waits for the next key before it asks the server. */
+export const typingPause = 250;
 const pagesAtOnce = 4;
 const pagesKeptOnRefresh = 10;
 

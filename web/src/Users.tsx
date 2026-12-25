@@ -15,7 +15,7 @@ import {
   type ScreenProps
 } from './ui';
 import { useSearch } from './scan';
-import { latest, useList } from './workspace';
+import { latest, typingPause, useList } from './workspace';
 
 const fullName = (user: UserProfile) => user.firstName + ' ' + user.lastName;
 const statusOf = (user: UserProfile) => (user.isActive ? 'Active' : 'Deactivated');
@@ -25,12 +25,18 @@ export default function Users({ version, token, userId, done }: ScreenProps & { 
   const [query, setQuery] = useState('');
   const [role, setRole] = useState('');
   const [status, setStatus] = useState('');
-  const list = useList('users', version, (page, signal) => api.getUsers(token, page, signal));
+  const search = query.trim();
+  const list = useList(
+    'users',
+    version,
+    (page, signal) => api.getUsers(token, page, signal, search),
+    { key: search, delay: search ? typingPause : 0 }
+  );
   const users = useSearch(
     list,
-    query.trim() || role || status ? [query.trim(), role, status].join('|') : '',
+    role || status ? role + '|' + status : '',
     (u) =>
-      matches(query, fullName(u), u.email) &&
+      (!list.stale || matches(query, fullName(u), u.email)) &&
       (!role || u.roles.includes(role)) &&
       (!status || statusOf(u) === status)
   );
