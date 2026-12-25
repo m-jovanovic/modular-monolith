@@ -69,7 +69,7 @@ func New(
 	return &Module{
 		Outbox: outbox.NewProcessor("Users", database.SchemaName, pool, signal, domainEventHandlers, tracer, outboxOpts),
 		PermissionService: features.NewPermissionService(
-			features.NewGetUserPermissionsHandler(pool),
+			pool,
 			features.NewProvisionExternalUserHandler(db, clock),
 			db,
 		),
@@ -85,7 +85,6 @@ func New(
 	}
 }
 
-// MapEndpoints registers the users HTTP endpoints.
 func (m *Module) MapEndpoints(mux *web.Router, guard *auth.Guard, authLimiter *web.RateLimiter) {
 	mux.Handle("POST /api/users/register", authLimiter.Limit(features.RegisterUserEndpoint(m.registerUser, m.authMode)))
 	mux.Handle("POST /api/users/login", authLimiter.Limit(features.LoginUserEndpoint(m.loginUser, m.authMode)))
@@ -131,7 +130,7 @@ func (m *Module) SeedDemoUsers(ctx context.Context, demoUsers []DemoUser) error 
 		if !ok {
 			return fmt.Errorf("demo user %s has unknown role %q", u.Email, u.Role)
 		}
-		_, err := m.registerUser.HandleWithRole(ctx, features.RegisterUserCommand{
+		res, err := m.registerUser.HandleWithRole(ctx, features.RegisterUserCommand{
 			Email:     u.Email,
 			Password:  u.Password,
 			FirstName: u.FirstName,
@@ -139,6 +138,9 @@ func (m *Module) SeedDemoUsers(ctx context.Context, demoUsers []DemoUser) error 
 		}, role)
 		if err != nil {
 			return err
+		}
+		if res.IsFailure() && res.Error().Code != usersdomain.ErrEmailAlreadyInUse.Code {
+			return fmt.Errorf("demo user %s was not created: %w", u.Email, res.Error())
 		}
 	}
 	return nil

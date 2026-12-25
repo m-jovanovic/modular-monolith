@@ -53,7 +53,6 @@ type dispatchShipmentRequest struct {
 	TrackingCode *string `json:"trackingCode"`
 }
 
-// DispatchShipmentEndpoint handles POST /api/shipments/{id}/dispatch.
 func DispatchShipmentEndpoint(h *DispatchShipmentHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := web.ParsePathUUID(w, r, "id")
@@ -66,15 +65,7 @@ func DispatchShipmentEndpoint(h *DispatchShipmentHandler) http.HandlerFunc {
 			return
 		}
 		res, err := h.Handle(r.Context(), DispatchShipmentCommand{ShipmentID: id, Carrier: req.Carrier, TrackingCode: req.TrackingCode})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+		web.WriteNoContent(w, res, err)
 	}
 }
 

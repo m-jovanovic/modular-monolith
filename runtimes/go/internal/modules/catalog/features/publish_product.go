@@ -28,10 +28,8 @@ func NewPublishProductHandler(db *database.DB, clock common.Clock) *PublishProdu
 }
 
 func (h *PublishProductHandler) Handle(ctx context.Context, cmd PublishProductCommand) (domain.Result[struct{}], error) {
-	if cmd.ProductID == uuid.Nil {
-		return domain.FailureUnit(domain.NewValidation(
-			domain.NewValidationFieldError("ProductId.NotEmpty", "ProductId is required."),
-		)), nil
+	if verr, failed := domain.NewValidator().NotEmptyUUID("ProductId", cmd.ProductID).Err(); failed {
+		return domain.FailureUnit(verr), nil
 	}
 	return h.db.ChangeProduct(ctx, cmd.ProductID, func(prod *catdomain.Product) domain.Result[struct{}] {
 		return prod.Publish(h.clock.NowUTC())
@@ -65,14 +63,6 @@ func PublishProductEndpoint(h *PublishProductHandler) http.HandlerFunc {
 			return
 		}
 		res, err := h.Handle(r.Context(), PublishProductCommand{ProductID: id})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+		web.WriteNoContent(w, res, err)
 	}
 }

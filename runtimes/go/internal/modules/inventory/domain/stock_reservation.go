@@ -59,11 +59,7 @@ func CreateReservedReservation(
 		Lines:              lines,
 	}
 	res.Raise(OrderStockReservedDomainEvent{
-		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.Must(uuid.NewV7()),
-			OccurredAtUTC: ts,
-			Type:          EventTypeOrderStockReserved,
-		},
+		BaseDomainEvent:    domain.NewBaseDomainEvent(EventTypeOrderStockReserved, ts),
 		OrderID:            orderID,
 		OrderNumber:        orderNumber,
 		RecipientName:      recipientName,
@@ -83,7 +79,6 @@ func CreateRejectedReservation(
 	now time.Time,
 ) *StockReservation {
 	ts := now.UTC()
-	rcopy := reason
 	res := &StockReservation{
 		ID:                 uuid.Must(uuid.NewV7()),
 		OrderID:            orderID,
@@ -94,19 +89,15 @@ func CreateRejectedReservation(
 		ShippingCountry:    country,
 		ShippingPostalCode: postal,
 		Status:             ReservationStatusRejected,
-		RejectionReason:    &rcopy,
+		RejectionReason:    &reason,
 		CreatedAtUTC:       ts,
 		UpdatedAtUTC:       ts,
 	}
 	res.Raise(OrderStockRejectedDomainEvent{
-		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.Must(uuid.NewV7()),
-			OccurredAtUTC: ts,
-			Type:          EventTypeOrderStockRejected,
-		},
-		OrderID:     orderID,
-		OrderNumber: orderNumber,
-		Reason:      reason,
+		BaseDomainEvent: domain.NewBaseDomainEvent(EventTypeOrderStockRejected, ts),
+		OrderID:         orderID,
+		OrderNumber:     orderNumber,
+		Reason:          reason,
 	})
 	return res
 }

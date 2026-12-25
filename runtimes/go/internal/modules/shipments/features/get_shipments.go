@@ -173,7 +173,10 @@ func GetShipmentsEndpoint(h *GetShipmentsHandler) http.HandlerFunc {
 			return
 		}
 		q := r.URL.Query()
-		page, pageSize := web.PagingFromQuery(q)
+		page, pageSize, ok := web.PagingFromQuery(w, q)
+		if !ok {
+			return
+		}
 		res, err := h.Handle(r.Context(), GetShipmentsQuery{Status: q.Get("status"), CustomerID: customerID, Page: page, PageSize: pageSize})
 		if err != nil {
 			web.WriteUnexpectedError(w, err)

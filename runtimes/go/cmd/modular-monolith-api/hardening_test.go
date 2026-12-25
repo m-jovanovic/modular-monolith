@@ -15,8 +15,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 	ordcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/contracts"
 	shpcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/contracts"
@@ -24,26 +26,15 @@ import (
 	shpdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/domain"
 )
 
-// TestReviewHardening covers idempotent order placement, the cancel/dispatch race, concurrent shipment
+// TestOrderShipmentRacesAndRetention covers idempotent order placement, the cancel/dispatch race, concurrent shipment
 // transitions, message retention and the customer permission set.
-func TestReviewHardening(t *testing.T) {
+func TestOrderShipmentRacesAndRetention(t *testing.T) {
 	t.Parallel()
-	dbURL := testDatabase(t, "hardening")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	pool, err := connectPoolWithRetry(ctx, dbURL, 10*time.Second)
-	if err != nil {
-		t.Fatalf("connectPoolWithRetry failed: %v", err)
-	}
-	defer pool.Close()
-	cfg := baseTestConfig(dbURL)
-	cfg.EventBusTransport = "InMemory"
-	cfg.OutboxRetentionDays = 7
-	app, err := newApp(ctx, pool, cfg)
-	if err != nil {
-		t.Fatalf("newApp failed: %v", err)
-	}
-	flushAllOutboxesAndBus(t, ctx, app)
+	ctx, _, app, _ := startTestApp(t, "hardening", func(cfg *common.Config) {
+		cfg.EventBusTransport = "InMemory"
+		cfg.OutboxRetentionDays = 7
+	})
+	pool := app.Pool
 	w := newFaultWorkload(t, ctx, app)
 
 	placeOrder := func(productID, key string, quantity int) (int, string) {
@@ -257,18 +248,10 @@ func TestReviewHardening(t *testing.T) {
 	t.Run("DispatchAfterReleaseTakesOnlyOnHandStock", func(t *testing.T) {
 		productID := w.createProduct(10)
 		now := time.Now().UTC()
-		publish := func(evt ...any) {
-			for _, e := range evt {
-				var err error
-				switch v := e.(type) {
-				case ordcontracts.OrderPlacedIntegrationEvent:
-					err = app.Bus.Publish(ctx, v)
-				case ordcontracts.OrderCancelledIntegrationEvent:
-					err = app.Bus.Publish(ctx, v)
-				case shpcontracts.ShipmentDispatchedIntegrationEvent:
-					err = app.Bus.Publish(ctx, v)
-				}
-				if err != nil {
+		publish := func(events ...eventbus.IntegrationEvent) {
+			t.Helper()
+			for _, evt := range events {
+				if err := app.Bus.Publish(ctx, evt); err != nil {
 					t.Fatal(err)
 				}
 				flushAllOutboxesAndBus(t, ctx, app)
@@ -403,21 +386,10 @@ func TestReviewHardening(t *testing.T) {
 // must answer 409, the request body limit, price and currency defaults, and stock rejections of many lines.
 func TestRowLocksUniqueRacesAndLimits(t *testing.T) {
 	t.Parallel()
-	dbURL := testDatabase(t, "row_locks")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	pool, err := connectPoolWithRetry(ctx, dbURL, 10*time.Second)
-	if err != nil {
-		t.Fatalf("connectPoolWithRetry failed: %v", err)
-	}
-	defer pool.Close()
-	cfg := baseTestConfig(dbURL)
-	cfg.EventBusTransport = "InMemory"
-	app, err := newApp(ctx, pool, cfg)
-	if err != nil {
-		t.Fatalf("newApp failed: %v", err)
-	}
-	flushAllOutboxesAndBus(t, ctx, app)
+	ctx, cancel, app, _ := startTestApp(t, "row_locks", func(cfg *common.Config) {
+		cfg.EventBusTransport = "InMemory"
+	})
+	pool := app.Pool
 	w := newFaultWorkload(t, ctx, app)
 
 	productStatus := func(id string) (string, string, string) {
@@ -642,15 +614,11 @@ func TestRowLocksUniqueRacesAndLimits(t *testing.T) {
 
 	t.Run("WorkersStopBeforeThePoolCloses", func(t *testing.T) {
 		cancel()
-		stopped := make(chan struct{})
-		go func() {
-			app.waitForWorkers(5 * time.Second)
-			close(stopped)
-		}()
-		select {
-		case <-stopped:
-		case <-time.After(15 * time.Second):
-			t.Fatal("the outbox workers and telemetry did not stop after the application context was cancelled")
+		const timeout = 10 * time.Second
+		started := time.Now()
+		app.waitForWorkers(timeout)
+		if time.Since(started) >= timeout {
+			t.Fatal("the outbox workers or the telemetry did not stop after the application context was cancelled")
 		}
 	})
 }

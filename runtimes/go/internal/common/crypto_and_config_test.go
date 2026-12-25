@@ -111,6 +111,17 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 		t.Fatalf("unexpected minimal ADO URL: %s", minimalADO)
 	}
 
+	for value, want := range map[string]string{"VerifyFull": "verify-full", "VerifyCA": "verify-ca", "verify-full": "verify-full", "Prefer": "prefer"} {
+		if got, err := common.ParseDatabaseURL("Host=db;SSL Mode=" + value); err != nil || !strings.HasSuffix(got, "?sslmode="+want) {
+			t.Fatalf("SSL Mode=%s: got %q, %v", value, got, err)
+		}
+	}
+	for _, bad := range []string{"Host=db;SSL Mode=sometimes", "postgres://db/app?sslmode=sometimes"} {
+		if _, err := common.ParseDatabaseURL(bad); err == nil {
+			t.Fatalf("%q must be refused", bad)
+		}
+	}
+
 	// Default env loading
 	t.Setenv("PORT", "8085;8086")
 	t.Setenv("DATABASE_URL", "")
@@ -118,9 +129,9 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 	t.Setenv("ASPNETCORE_ENVIRONMENT", "Production")
 	t.Setenv("Authentication__Mode", "LocalJwt")
 	t.Setenv("Jwt__SecretKey", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-prod")
-	t.Setenv("Database__ApplyMigrationsOnStartup", "notabool")
+	t.Setenv("Database__ApplyMigrationsOnStartup", "")
 	t.Setenv("DATABASE_APPLY_MIGRATIONS", "false")
-	t.Setenv("EventBus__ChannelCapacity", "notanint")
+	t.Setenv("EventBus__ChannelCapacity", " ")
 	t.Setenv("EVENTBUS_CHANNEL_CAPACITY", "256")
 	t.Setenv("Cors__AllowedOrigins__0", "https://ops.example.com")
 
@@ -133,6 +144,21 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 	}
 	if len(cfg.CorsAllowedOrigins) != 1 || cfg.CorsAllowedOrigins[0] != "https://ops.example.com" {
 		t.Fatalf("unexpected CORS origins: %+v", cfg.CorsAllowedOrigins)
+	}
+
+	// A value that cannot be read stops startup and names the setting.
+	for key, bad := range map[string]string{"Database__ApplyMigrationsOnStartup": "notabool", "EventBus__ChannelCapacity": "1.5"} {
+		t.Setenv(key, bad)
+		if _, err := common.LoadConfigFromEnv(); err == nil || !strings.Contains(err.Error(), key) {
+			t.Fatalf("expected %s=%s to be refused by name, got %v", key, bad, err)
+		}
+		t.Setenv(key, "")
+	}
+	for value, want := range map[string]bool{"no": false, "OFF": false, "0": false, "Yes": true, "on": true, "1": true} {
+		t.Setenv("Authentication__Oidc__AutoProvisionUsers", value)
+		if cfg, err := common.LoadConfigFromEnv(); err != nil || cfg.OidcAutoProvisionUsers != want {
+			t.Fatalf("AutoProvisionUsers=%s: got %t, %v", value, cfg.OidcAutoProvisionUsers, err)
+		}
 	}
 
 	// Placeholder secret outside Development should fail fast

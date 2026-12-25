@@ -3,7 +3,6 @@ package features
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -82,8 +81,14 @@ func (h *GetStockItemsHandler) Handle(ctx context.Context, query GetStockItemsQu
 func GetStockItemsEndpoint(h *GetStockItemsHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		lowStockOnly, _ := strconv.ParseBool(q.Get("lowStockOnly"))
-		page, pageSize := web.PagingFromQuery(q)
+		lowStockOnly, ok := web.FlagFromQuery(w, q, "lowStockOnly")
+		if !ok {
+			return
+		}
+		page, pageSize, ok := web.PagingFromQuery(w, q)
+		if !ok {
+			return
+		}
 		res, err := h.Handle(r.Context(), GetStockItemsQuery{LowStockOnly: lowStockOnly, Page: page, PageSize: pageSize})
 		if err != nil {
 			web.WriteUnexpectedError(w, err)

@@ -82,10 +82,6 @@ const outboxModuleCount = 5
 type App struct {
 	Handler     http.Handler
 	Pool        *pgxpool.Pool
-	Config      common.Config
-	Cache       *auth.Cache
-	Hasher      *auth.Argon2idPasswordHasher
-	JWTMgr      *auth.JWTManager
 	Tracer      *common.Telemetry
 	Bus         eventbus.Bus
 	Diagnostics *eventbus.Diagnostics
@@ -173,8 +169,7 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 	if err != nil {
 		return nil, err
 	}
-	authLimiter := web.NewRateLimiter(cfg.AuthRateLimitPermits, time.Duration(cfg.AuthRateLimitWindowSeconds)*time.Second).
-		WithTrustedProxies(trustedProxies)
+	authLimiter := web.NewRateLimiter(cfg.AuthRateLimitPermits, time.Duration(cfg.AuthRateLimitWindowSeconds)*time.Second, trustedProxies)
 	usersMod.MapEndpoints(router, guard, authLimiter)
 	catMod.MapEndpoints(router, guard)
 	invMod.MapEndpoints(router, guard)
@@ -190,10 +185,6 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 	return &App{
 		Handler:     handler,
 		Pool:        pool,
-		Config:      cfg,
-		Cache:       cache,
-		Hasher:      hasher,
-		JWTMgr:      jwtMgr,
 		Tracer:      tracer,
 		Bus:         bus,
 		Diagnostics: diagnostics,
@@ -470,7 +461,7 @@ func mapSystemEndpoints(
 		found, err := diagnostics.ReplayDeadLetter(r.Context(), id)
 		switch {
 		case !found:
-			w.WriteHeader(http.StatusNotFound)
+			web.WriteProblem(w, domain.NewNotFound("General.NotFound", "There is no dead letter with this id."))
 		case err != nil:
 			web.WriteProblem(w, domain.NewConflict("EventBus.ReplayFailed", "The handler failed again: "+err.Error()))
 		default:

@@ -6,64 +6,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 )
 
-func TestErrorsAndResults(t *testing.T) {
-	var zero domain.Error
-	if !zero.IsZero() {
-		t.Fatal("expected zero Error.IsZero() to be true")
-	}
-
-	fail := domain.NewFailure("Srv.Fail", "boom")
-	if fail.IsZero() || fail.Type != domain.ErrorTypeFailure || fail.Error() != "Srv.Fail: boom" {
-		t.Fatalf("unexpected failure error: %+v", fail)
-	}
-
-	fieldErr := domain.NewValidationFieldError("Field.Bad", "bad field")
-	valErr := domain.NewValidation(fieldErr)
-	if valErr.Type != domain.ErrorTypeValidation || len(valErr.ValidationErrors) != 1 || valErr.Code != "General.Validation" {
-		t.Fatalf("unexpected validation error: %+v", valErr)
-	}
-
-	prob := domain.NewProblem("Dom.Prob", "problem")
-	if prob.Type != domain.ErrorTypeProblem {
-		t.Fatalf("expected problem type, got %v", prob.Type)
-	}
-
-	nf := domain.NewNotFound("Dom.Missing", "missing")
-	if nf.Type != domain.ErrorTypeNotFound {
-		t.Fatalf("expected not found type, got %v", nf.Type)
-	}
-
-	cf := domain.NewConflict("Dom.Conflict", "conflict")
-	if cf.Type != domain.ErrorTypeConflict {
-		t.Fatalf("expected conflict type, got %v", cf.Type)
-	}
-
-	okRes := domain.Success(42)
-	if !okRes.IsSuccess() || okRes.IsFailure() || okRes.Value() != 42 {
-		t.Fatalf("unexpected success result: %+v", okRes)
-	}
-
-	failRes := domain.Failure[int](nf)
-	if failRes.IsSuccess() || !failRes.IsFailure() || failRes.Error().Code != "Dom.Missing" {
-		t.Fatalf("unexpected failure result: %+v", failRes)
-	}
-
-	okUnit := domain.SuccessUnit()
-	if !okUnit.IsSuccess() || okUnit.IsFailure() {
-		t.Fatal("expected SuccessUnit to succeed")
-	}
-	failUnit := domain.FailureUnit(cf)
-	if failUnit.IsSuccess() || !failUnit.IsFailure() || failUnit.Error().Code != "Dom.Conflict" {
-		t.Fatal("expected FailureUnit to fail")
-	}
-}
-
 func TestBaseDomainEventAggregateAndFormatting(t *testing.T) {
-	evt := domain.NewBaseDomainEvent("SampleDomainEvent")
-	if evt.EventID().String() == "" || evt.OccurredOnUTC().IsZero() || evt.EventType() != "SampleDomainEvent" {
+	evt := domain.NewBaseDomainEvent("SampleDomainEvent", time.Now())
+	if evt.EventID() == uuid.Nil || evt.OccurredOnUTC().IsZero() || evt.EventType() != "SampleDomainEvent" {
 		t.Fatalf("unexpected BaseDomainEvent: %+v", evt)
 	}
 

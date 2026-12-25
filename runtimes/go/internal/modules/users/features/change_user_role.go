@@ -39,37 +39,10 @@ func (h *ChangeUserRoleHandler) Handle(ctx context.Context, cmd ChangeUserRoleCo
 		return domain.FailureUnit(usersdomain.ErrInvalidRole(cmd.RoleName)), nil
 	}
 
-	// The user's row stays locked until commit, so a concurrent profile update cannot interleave, and only the
-	// roles are written.
-	var user *usersdomain.User
-	var lastAdministrator bool
-	err := h.db.ExecuteInTx(ctx, func(txCtx context.Context) error {
-		otherAdministrators, err := h.db.LockOtherAdministrators(txCtx, cmd.UserID)
-		if err != nil {
-			return err
-		}
-		if user, err = h.db.GetByID(txCtx, cmd.UserID); err != nil || user == nil {
-			return err
-		}
-		if role != usersdomain.RoleAdmin && user.IsActiveAdministrator() && !otherAdministrators {
-			lastAdministrator = true
-			return nil
-		}
+	return changeAccess(ctx, h.db, h.cache, cmd.UserID, role != usersdomain.RoleAdmin, func(txCtx context.Context, user *usersdomain.User) error {
 		user.SetSingleRole(role)
 		return h.db.ReplaceRoles(txCtx, user)
 	})
-	if err != nil {
-		return domain.Result[struct{}]{}, err
-	}
-	if user == nil {
-		return domain.FailureUnit(usersdomain.ErrUserNotFound(cmd.UserID)), nil
-	}
-	if lastAdministrator {
-		return domain.FailureUnit(usersdomain.ErrLastAdministrator), nil
-	}
-
-	h.cache.Remove("auth:permissions:" + user.IdentityID)
-	return domain.SuccessUnit(), nil
 }
 
 type changeRoleRequest struct {
@@ -93,14 +66,6 @@ func ChangeUserRoleEndpoint(h *ChangeUserRoleHandler) http.HandlerFunc {
 			UserID:   id,
 			RoleName: req.RoleName,
 		})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+		web.WriteNoContent(w, res, err)
 	}
 }

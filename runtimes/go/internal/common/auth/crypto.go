@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -278,11 +279,16 @@ func (m *JWTManager) verifyOIDCToken(tokenString string) (TokenClaims, error) {
 
 	verifier, err := m.getOIDCVerifier(ctx)
 	if err != nil {
+		slog.Warn("the identity provider is unavailable; the token is refused", "error", err)
 		return TokenClaims{}, err
 	}
 
 	idToken, err := verifier.Verify(ctx, tokenString)
 	if err != nil {
+		// go-oidc has no error type for a failed key download.
+		if strings.Contains(err.Error(), "fetching keys") {
+			slog.Warn("the identity provider is unavailable; the token is refused", "error", err)
+		}
 		return TokenClaims{}, fmt.Errorf("invalid oidc bearer token: %w", err)
 	}
 

@@ -28,17 +28,14 @@ func NewConfirmShipmentDeliveryHandler(db *database.DB, clock common.Clock) *Con
 }
 
 func (h *ConfirmShipmentDeliveryHandler) Handle(ctx context.Context, cmd ConfirmShipmentDeliveryCommand) (domain.Result[struct{}], error) {
-	if cmd.ShipmentID == uuid.Nil {
-		return domain.FailureUnit(domain.NewValidation(
-			domain.NewValidationFieldError("ShipmentId.NotEmpty", "ShipmentId is required."),
-		)), nil
+	if verr, failed := domain.NewValidator().NotEmptyUUID("ShipmentId", cmd.ShipmentID).Err(); failed {
+		return domain.FailureUnit(verr), nil
 	}
 	return h.db.ChangeShipment(ctx, cmd.ShipmentID, func(sh *shpdomain.Shipment) domain.Result[struct{}] {
 		return sh.ConfirmDelivery(h.clock.NowUTC())
 	})
 }
 
-// ConfirmShipmentDeliveryEndpoint handles POST /api/shipments/{id}/deliver.
 func ConfirmShipmentDeliveryEndpoint(h *ConfirmShipmentDeliveryHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := web.ParsePathUUID(w, r, "id")
@@ -46,15 +43,7 @@ func ConfirmShipmentDeliveryEndpoint(h *ConfirmShipmentDeliveryHandler) http.Han
 			return
 		}
 		res, err := h.Handle(r.Context(), ConfirmShipmentDeliveryCommand{ShipmentID: id})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+		web.WriteNoContent(w, res, err)
 	}
 }
 

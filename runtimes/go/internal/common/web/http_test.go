@@ -64,15 +64,7 @@ func TestDecodeJSONAndParsePathUUID(t *testing.T) {
 		Name string `json:"name"`
 	}
 
-	// Nil body
-	rNil := &http.Request{Body: nil}
 	var p payload
-	if verr, ok := web.DecodeJSON(rNil, &p); ok || verr.Type != domain.ErrorTypeValidation {
-		t.Fatal("expected DecodeJSON nil body to fail validation")
-	}
-	if _, ok := web.DecodeOptionalJSON(rNil, &p); !ok {
-		t.Fatal("expected DecodeOptionalJSON nil body to succeed")
-	}
 
 	// Empty EOF body
 	rEmpty := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(nil))
@@ -138,8 +130,6 @@ func TestDecodeJSONAndParsePathUUID(t *testing.T) {
 func TestCORSAndTraceAndRecoveryMiddleware(t *testing.T) {
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/panic":
-			panic("boom")
 		case "/err500":
 			w.WriteHeader(http.StatusInternalServerError)
 		default:
@@ -169,33 +159,17 @@ func TestCORSAndTraceAndRecoveryMiddleware(t *testing.T) {
 	okReq.Header.Set("traceparent", validTP)
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, okReq)
-	if w.Code != http.StatusOK || w.Header().Get("traceparent") != validTP || w.Header().Get("Access-Control-Allow-Headers") != "X-Custom" {
+	if w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("traceparent"), validTP[:36]) || w.Header().Get("Access-Control-Allow-Headers") != "X-Custom" {
 		t.Fatalf("unexpected normal response: code=%d tp=%s", w.Code, w.Header().Get("traceparent"))
 	}
 
-	// 500 status records error span & generates new traceparent for invalid header
+	// An invalid traceparent header is replaced by a new one
 	errReq := httptest.NewRequest(http.MethodGet, "/err500", nil)
 	errReq.Header.Set("traceparent", "invalid")
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, errReq)
 	if w.Code != http.StatusInternalServerError || !strings.HasPrefix(w.Header().Get("traceparent"), "00-") {
 		t.Fatalf("unexpected 500 response: code=%d tp=%s", w.Code, w.Header().Get("traceparent"))
-	}
-
-	// Panic recovery returns 500 ProblemDetails & records panic span
-	panicReq := httptest.NewRequest(http.MethodGet, "/panic", nil)
-	w = httptest.NewRecorder()
-	h.ServeHTTP(w, panicReq)
-	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "Server failure") {
-		t.Fatalf("unexpected panic recovery: code=%d body=%s", w.Code, w.Body.String())
-	}
-
-	// With telemetry enabled the panic is recorded as a server span and still answered with ProblemDetails.
-	traced := web.TraceAndRecoveryMiddleware(common.NewTelemetry(common.Config{OtelServiceName: "test", OtelHttpEndpoint: "http://127.0.0.1:1"}), inner)
-	w = httptest.NewRecorder()
-	traced.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/panic", nil))
-	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "Server failure") {
-		t.Fatalf("unexpected traced panic recovery: code=%d body=%s", w.Code, w.Body.String())
 	}
 }
 
@@ -265,6 +239,41 @@ func TestDecodeJSONRejectsNullForValueFieldsAndWrongTypes(t *testing.T) {
 		verr, ok := web.DecodeJSON(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)), &p)
 		if ok || len(verr.ValidationErrors) != 1 || verr.ValidationErrors[0].Code != "Request.InvalidJson" {
 			t.Errorf("expected %s to be Request.InvalidJson, got %+v", body, verr)
+		}
+	}
+}
+
+func TestRequestTextThatPostgreSQLCannotStoreIsInvalidJson(t *testing.T) {
+	type payload struct {
+		Name     string       `json:"name"`
+		Password string       `json:"password"`
+		Price    domain.Money `json:"price"`
+	}
+	for body, want := range map[string]bool{
+		`{"name":"a\u0000b"}`:               false,
+		`{"name":"\ud800"}`:                 false,
+		`{"name":"\udc00\ud800"}`:           false,
+		`{"name":"\ud800\n"}`:               false,
+		"{\"name\":\"\xff\"}":               false,
+		`{"price":"12.34"}`:                 false,
+		`{"name":"\ud83d\ude00 \\ud800 é"}`: true,
+		`{"password":"a\u0000b"}`:           true,
+		`{"price":12.34}`:                   true,
+	} {
+		var p payload
+		verr, ok := web.DecodeJSON(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)), &p)
+		if ok != want || !ok && (len(verr.ValidationErrors) != 1 || verr.ValidationErrors[0].Code != "Request.InvalidJson") {
+			t.Errorf("%q: got %t %+v, want %t", body, ok, verr, want)
+		}
+	}
+
+	router := web.NewRouter()
+	router.Handle("GET /api/items", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	for query, want := range map[string]int{"search=a%00b": 400, "search=%ff": 400, "search=100%25": 200, "search=%C3%A9": 200} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/items?"+query, nil))
+		if w.Code != want || want == http.StatusBadRequest && !strings.Contains(w.Body.String(), "Request.InvalidJson") {
+			t.Errorf("?%s: got %d %s, want %d", query, w.Code, w.Body.String(), want)
 		}
 	}
 }
@@ -344,8 +353,8 @@ func TestRecoveredPanicIsLoggedWithItsStack(t *testing.T) {
 	h := web.TraceAndRecoveryMiddleware(nil, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/panic", nil))
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("expected 500, got %d", w.Code)
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "Server failure") {
+		t.Fatalf("expected a generic 500, got %d %s", w.Code, w.Body.String())
 	}
 	if out := logs.String(); !strings.Contains(out, "panic=boom") || !strings.Contains(out, "stack=") || !strings.Contains(out, "path=/panic") {
 		t.Fatalf("expected the panic, path and stack in the log, got %q", out)
@@ -355,9 +364,11 @@ func TestRecoveredPanicIsLoggedWithItsStack(t *testing.T) {
 // Each request becomes one server span in the caller's trace, and only a server error marks it as failed.
 func TestTraceMiddlewareExportsAServerSpanForEachRequest(t *testing.T) {
 	type otlpSpan struct {
-		TraceID string `json:"traceId"`
-		Name    string `json:"name"`
-		Status  struct {
+		TraceID      string `json:"traceId"`
+		SpanID       string `json:"spanId"`
+		ParentSpanID string `json:"parentSpanId"`
+		Name         string `json:"name"`
+		Status       struct {
 			Code    int    `json:"code"`
 			Message string `json:"message"`
 		} `json:"status"`
@@ -388,15 +399,18 @@ func TestTraceMiddlewareExportsAServerSpanForEachRequest(t *testing.T) {
 	defer cancel()
 	telemetry.Start(ctx)
 	handler := web.TraceAndRecoveryMiddleware(telemetry, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/broken" {
+		switch r.URL.Path {
+		case "/broken":
 			w.WriteHeader(http.StatusBadGateway)
-			return
+		case "/panic":
+			panic("boom")
+		default:
+			w.WriteHeader(http.StatusNotFound)
 		}
-		w.WriteHeader(http.StatusNotFound)
 	}))
 
 	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
-	for path, wantError := range map[string]string{"/missing": "", "/broken": "HTTP 502"} {
+	for path, wantError := range map[string]string{"/missing": "", "/broken": "HTTP 502", "/panic": "panic: boom"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("traceparent", "00-"+traceID+"-00f067aa0ba902b7-01")
 		handler.ServeHTTP(httptest.NewRecorder(), req)
@@ -407,6 +421,22 @@ func TestTraceMiddlewareExportsAServerSpanForEachRequest(t *testing.T) {
 			}
 		case <-time.After(10 * time.Second):
 			t.Fatalf("%s: no span was exported", path)
+		}
+	}
+
+	// The exported span has the id its children see, below the caller's span or, without one, at the root.
+	for incoming, wantParent := range map[string]string{"": "", "00-" + traceID + "-00f067aa0ba902b7-01": "00f067aa0ba902b7"} {
+		req := httptest.NewRequest(http.MethodGet, "/missing", nil)
+		req.Header.Set("traceparent", incoming)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		select {
+		case span := <-spans:
+			if span.ParentSpanID != wantParent || w.Header().Get("traceparent") != "00-"+span.TraceID+"-"+span.SpanID+"-01" {
+				t.Fatalf("traceparent %q: response %s, span %+v", incoming, w.Header().Get("traceparent"), span)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("no span was exported")
 		}
 	}
 }

@@ -107,8 +107,6 @@ func (h *GetOrderByIDHandler) Handle(ctx context.Context, query GetOrderByIDQuer
 			}
 			it.ID = iid.String()
 			it.ProductID = pid.String()
-			it.UnitPrice = domain.RoundMoney(it.UnitPrice)
-			it.LineTotal = domain.RoundMoney(it.LineTotal)
 			items = append(items, it)
 		}
 		return nil
@@ -122,14 +120,12 @@ func (h *GetOrderByIDHandler) Handle(ctx context.Context, query GetOrderByIDQuer
 	}
 	r.ID = oid.String()
 	r.CustomerID = cid.String()
-	r.TotalAmount = domain.RoundMoney(r.TotalAmount)
 	r.CreatedAtUTC = domain.FormatUTC(createdAt)
 	r.UpdatedAtUTC = domain.FormatUTC(updatedAt)
 	r.Items = items
 	return domain.Success(r), nil
 }
 
-// GetOrderByIDEndpoint handles GET /api/orders/{id}.
 func GetOrderByIDEndpoint(h *GetOrderByIDHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := web.ParsePathUUID(w, r, "id")
@@ -141,14 +137,6 @@ func GetOrderByIDEndpoint(h *GetOrderByIDHandler) http.HandlerFunc {
 			return
 		}
 		res, err := h.Handle(r.Context(), GetOrderByIDQuery{OrderID: id, CustomerID: customerID})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		web.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteOK(w, res, err)
 	}
 }
