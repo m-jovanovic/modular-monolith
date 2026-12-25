@@ -96,7 +96,7 @@ public final class InventoryModule {
     }
 
     public PagedList<PurchaseOrderResponse> listPurchaseOrders(Integer page, Integer pageSize) {
-        return listPurchaseOrdersHandler.handle(null, page, pageSize);
+        return listPurchaseOrdersHandler.handle(null, null, page, pageSize);
     }
 
     /** Gives the demo catalog its opening stock when it is provisioned; called only when seeding. */

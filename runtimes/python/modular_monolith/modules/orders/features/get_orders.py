@@ -72,7 +72,9 @@ class GetOrdersQueryHandler:
             {where}
         ) t
     """
-    _SEARCH_FILTER = "(o.order_number || ' ' || o.customer_name || ' ' || o.customer_email) ILIKE %s::text"
+    _SEARCH_FILTER = (
+        "(o.order_number || ' ' || o.customer_name || ' ' || o.customer_email) COLLATE pg_c_utf8 ILIKE %s::text"
+    )
     _ITEMS_SQL = """
         SELECT
             oi.order_id,
@@ -104,7 +106,7 @@ class GetOrdersQueryHandler:
         if search is not None:
             filters.append((self._SEARCH_FILTER, (f"%{search}%",)))
         where, filter_params = where_clause(filters)
-        async with self._db.session():
+        async with self._db.table_scan(search is not None and query.customer_id is None), self._db.session():
             if search is None:
                 total, heads = await self._db.fetch_page(
                     (self._COUNT_SQL + where, filter_params),

@@ -2217,15 +2217,27 @@ class FullStackIntegrationTests {
                     "SELECT id FROM inventory.stock_items WHERE NOT ? "
                             + "OR ((quantity_on_hand - quantity_reserved) <= reorder_threshold AND NOT is_discontinued)",
                     UUID.class, lowStockOnly);
-            PagedList<StockItemRow> page = inventoryQueries.findStockItems(lowStockOnly, null, PagedList.normalize(1, 100));
+            PagedList<StockItemRow> page = inventoryQueries.findStockItems(
+                    lowStockOnly, null, null, false, PagedList.normalize(1, 100));
             assertSamePage(expected, page.totalCount(), page.items().stream().map(StockItemRow::id).toList());
             assertTrue(page.items().stream().allMatch(item -> !lowStockOnly || item.isLowStock()));
         }
-        assertTrue(inventoryQueries.findStockItems(true, null, PagedList.normalize(1, 1)).totalCount() >= 1);
+        assertTrue(inventoryQueries.findStockItems(true, null, null, true, PagedList.normalize(1, 1)).totalCount() >= 1);
         assertEquals(List.of(productId), inventoryQueries
-                .findStockItems(false, sku.toLowerCase(java.util.Locale.ROOT), PagedList.normalize(1, 100)).items().stream()
+                .findStockItems(false, null, sku.toLowerCase(java.util.Locale.ROOT), false, PagedList.normalize(1, 100))
+                .items().stream()
                 .map(StockItemRow::productId)
                 .toList());
+        PagedList.Paging page = PagedList.normalize(1, 100);
+        assertEquals(inventoryQueries.findStockItems(false, null, null, false, page).totalCount(),
+                java.util.stream.Stream.of("Discontinued", "OutOfStock", "LowStock", "InStock")
+                        .mapToInt(status -> inventoryQueries.findStockItems(false, status, null, false, page).totalCount())
+                        .sum());
+        List<Boolean> low = inventoryQueries.findStockItems(false, null, null, true, page).items().stream()
+                .map(StockItemRow::isLowStock)
+                .toList();
+        assertEquals(low.stream().sorted(java.util.Comparator.reverseOrder()).toList(), low);
+        assertTrue(low.getFirst());
     }
 
     private static <T> List<T> unsetAnd(T value) {

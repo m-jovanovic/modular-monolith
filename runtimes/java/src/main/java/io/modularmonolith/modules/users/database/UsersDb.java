@@ -197,23 +197,29 @@ public final class UsersDb {
         return Optional.of(new UserRow(
                 first.id(), first.email(), first.firstName(), first.lastName(), first.active(), first.createdAtUtc(), roles));
     }
-    private static SqlFilters userFilters(String search) {
+    private static SqlFilters userFilters(String search, String role, String status) {
         SqlFilters filters = new SqlFilters();
         if (search != null) {
-            filters.and("(first_name || ' ' || last_name || ' ' || email) ILIKE ?", "%" + search + "%");
+            filters.and("(first_name || ' ' || last_name || ' ' || email) COLLATE pg_c_utf8 ILIKE ?", "%" + search + "%");
+        }
+        if (role != null) {
+            filters.and("id IN (SELECT r.user_id FROM users.user_roles r WHERE r.role_name = ?)", role);
+        }
+        if (status != null) {
+            filters.and("(CASE WHEN is_active THEN 'Active' ELSE 'Deactivated' END) = ?", status);
         }
         return filters;
     }
 
-    public int countUsers(String search) {
-        SqlFilters filters = userFilters(search);
+    public int countUsers(String search, String role, String status) {
+        SqlFilters filters = userFilters(search, role, status);
         Integer total = jdbc.queryForObject(
                 "SELECT COUNT(*)::int FROM users.users" + filters.where(), Integer.class, filters.args());
         return total == null ? 0 : total;
     }
 
-    public List<UserRow> findUsersPage(String search, int limit, long offset) {
-        SqlFilters filters = userFilters(search);
+    public List<UserRow> findUsersPage(String search, String role, String status, int limit, long offset) {
+        SqlFilters filters = userFilters(search, role, status);
         List<FlatUserRow> rows = queryFlat(
                 "SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name "
                         + "FROM (SELECT * FROM users.users" + filters.where() + " ORDER BY created_at_utc DESC, id DESC LIMIT ? OFFSET ?) u "

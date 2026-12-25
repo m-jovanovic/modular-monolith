@@ -14,11 +14,12 @@ public final class ListPurchaseOrders {
     }
 
     public static record ListPurchaseOrdersHandler(InventoryReadQueries queries) {
-        public PagedList<PurchaseOrderResponse> handle(String search, Integer page, Integer pageSize) {
+        public PagedList<PurchaseOrderResponse> handle(String status, String search, Integer page, Integer pageSize) {
             PagedList.Paging paging = PagedList.normalize(page, pageSize);
             String term = (search == null || search.isBlank()) ? null : search.trim();
-            int total = queries.countPurchaseOrders(term);
-            return PagedList.of(queries.findPurchaseOrders(term, paging.pageSize(), paging.offset()), paging, total);
+            String wanted = (status == null || status.isBlank()) ? null : status.trim();
+            int total = queries.countPurchaseOrders(wanted, term);
+            return PagedList.of(queries.findPurchaseOrders(wanted, term, paging.pageSize(), paging.offset()), paging, total);
         }
     }
 
@@ -33,10 +34,11 @@ public final class ListPurchaseOrders {
         @GetMapping("/api/inventory/purchase-orders")
         @RequirePermission("inventory:modify")
         public PagedList<PurchaseOrderResponse> list(
+                @RequestParam(required = false) String status,
                 @RequestParam(required = false) String search,
                 @RequestParam(required = false) Integer page,
                 @RequestParam(required = false) Integer pageSize) {
-            return listPurchaseOrders.handle(search, page, pageSize);
+            return listPurchaseOrders.handle(status, search, page, pageSize);
         }
     }
 }

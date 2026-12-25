@@ -1,5 +1,5 @@
 import { createPagedList, isValidUuid, normalizePaging, type PagedList, pagingFromQuery } from "../../../common/kernel.js";
-import { type DbQueryExecutor } from "../../../common/database.js";
+import { type DbQueryExecutor, runTableScan } from "../../../common/database.js";
 import { Result } from "../../../common/domain/index.js";
 import { mapOrderRow, orderItemsJson, type OrderSqlRow } from "./order-row.js";
 import type { OrderResponse } from "./get-order-by-id.js";
@@ -32,7 +32,7 @@ export class GetOrdersQueryHandler {
           AND ($2::varchar IS NULL OR o.status = $2::varchar)`;
     if (search !== "") {
       params.push(`%${search}%`);
-      where += " AND (o.order_number || ' ' || o.customer_name || ' ' || o.customer_email) ILIKE $5";
+      where += " AND (o.order_number || ' ' || o.customer_name || ' ' || o.customer_email) COLLATE pg_c_utf8 ILIKE $5";
     }
 
     // No index serves a search, so it reads every row that the other filters leave. It does that once, for the
@@ -81,7 +81,8 @@ export class GetOrdersQueryHandler {
       ) p ON true
       ORDER BY p.created_at_utc DESC, p.id DESC
     `;
-    const rows = await this.db.query<OrderSqlRow & { total_count: number }>(sql, params);
+    const read = () => this.db.query<OrderSqlRow & { total_count: number }>(sql, params);
+    const rows = await (search !== "" && !customerId ? runTableScan(read) : read());
     const totalCount = Number(rows[0]?.total_count ?? 0);
     const items = rows.filter((r) => r.id !== null).map(mapOrderRow);
     return Result.ok(createPagedList(items, page, pageSize, totalCount));

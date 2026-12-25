@@ -2265,9 +2265,23 @@ describe(
       for (const list of ["orders", "shipments", "inventory/stock", "inventory/purchase-orders", "users"]) {
         assert.deepEqual(await searched(`/api/${list}?search=no-such-row`, adminToken), []);
       }
-
       const totals = async (token: string | undefined) =>
         (await reqJson<Record<string, number | null>>(runtime, "GET", "/api/inventory/overview", { token })).data;
+      for (const filter of ["inventory/stock?status", "inventory/purchase-orders?status", "users?status", "users?role"]) {
+        assert.deepEqual(await searched(`/api/${filter}=Unknown`, adminToken), []);
+      }
+      const total = async (path: string) =>
+        (await reqJson<{ totalCount: number }>(runtime, "GET", path, { token: adminToken })).data.totalCount;
+      const byStatus = ["Discontinued", "OutOfStock", "LowStock", "InStock"].map((s) => total(`/api/inventory/stock?status=${s}`));
+      assert.equal((await Promise.all(byStatus)).reduce((sum, n) => sum + n), await total("/api/inventory/stock"));
+      assert.equal(await total("/api/inventory/purchase-orders?status=Outstanding"), (await totals(adminToken))["outstandingPurchaseOrderCount"]);
+      assert.ok((await total("/api/users?role=Admin&status=Active")) >= 1);
+      const lowFirst = await reqJson<{ items: Array<{ isLowStock: boolean }> }>(
+        runtime, "GET", "/api/inventory/stock?lowStockFirst=true&pageSize=100",
+      );
+      const low = lowFirst.data.items.map((item) => Number(item.isLowStock));
+      assert.deepEqual(low, low.toSorted((a, b) => b - a));
+
       const staffTotals = await totals(adminToken);
       assert.equal(staffTotals["availableQuantity"], staffTotals["quantityOnHand"]! - staffTotals["quantityReserved"]!);
       assert.equal(typeof staffTotals["quantityOnOrder"], "number");

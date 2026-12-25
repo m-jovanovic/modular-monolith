@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common;
+using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using Npgsql;
@@ -14,7 +15,9 @@ public sealed record GetStockItemsQuery(
     bool LowStockOnly = false,
     int Page = 1,
     int PageSize = Paging.DefaultPageSize,
-    string? SearchTerm = null);
+    string? SearchTerm = null,
+    string? Status = null,
+    bool LowStockFirst = false);
 
 public sealed record StockItemResponse(
     Guid Id,
@@ -39,23 +42,40 @@ internal sealed class GetStockItemsQueryHandler(NpgsqlDataSource dataSource)
         string? searchPattern = string.IsNullOrWhiteSpace(query.SearchTerm)
             ? null
             : $"%{query.SearchTerm.Trim()}%";
+        string? status = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim();
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
         await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(new CommandDefinition(
-            Sql(searchPattern is null ? string.Empty : "AND (s.sku || ' ' || s.product_name) ILIKE @SearchPattern"),
-            new { query.LowStockOnly, SearchPattern = searchPattern, PageSize = pageSize, Offset = offset },
+            Sql(
+                SqlFilters.Where(
+                    query.LowStockOnly ? IsLowStock : null,
+                    status is null ? null : $"{StockStatus} = @Status",
+                    searchPattern is null ? null : "(s.sku || ' ' || s.product_name) COLLATE pg_c_utf8 ILIKE @SearchPattern"),
+                query.LowStockFirst ? $"{IsLowStock} DESC, s.product_name ASC, s.sku ASC" : "s.sku ASC"),
+            new { Status = status, SearchPattern = searchPattern, PageSize = pageSize, Offset = offset },
             cancellationToken: cancellationToken));
         int totalCount = await multi.ReadSingleAsync<int>();
         StockItemResponse[] items = (await multi.ReadAsync<StockItemResponse>()).ToArray();
         return new PagedList<StockItemResponse>(items, page, pageSize, totalCount);
     }
 
-    private static string Sql(string search) =>
+    private const string IsLowStock =
+        "((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued)";
+
+    /// <summary>Each item has one status. <see cref="IsLowStock"/> also covers what is out of stock.</summary>
+    private const string StockStatus =
+        """
+        (CASE WHEN s.is_discontinued THEN 'Discontinued'
+              WHEN s.quantity_on_hand = s.quantity_reserved THEN 'OutOfStock'
+              WHEN s.quantity_on_hand - s.quantity_reserved <= s.reorder_threshold THEN 'LowStock'
+              ELSE 'InStock' END)
+        """;
+
+    private static string Sql(string where, string orderBy) =>
         $"""
         SELECT COUNT(*)::int
         FROM inventory.stock_items s
-        WHERE (NOT @LowStockOnly OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
-        {search};
+        {where};
 
         SELECT
             s.id AS Id,
@@ -66,13 +86,12 @@ internal sealed class GetStockItemsQueryHandler(NpgsqlDataSource dataSource)
             s.quantity_reserved AS QuantityReserved,
             (s.quantity_on_hand - s.quantity_reserved) AS AvailableQuantity,
             s.reorder_threshold AS ReorderThreshold,
-            ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued) AS IsLowStock,
+            {IsLowStock} AS IsLowStock,
             s.is_discontinued AS IsDiscontinued,
             s.updated_at_utc AS UpdatedAtUtc
         FROM inventory.stock_items s
-        WHERE (NOT @LowStockOnly OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
-        {search}
-        ORDER BY s.sku ASC
+        {where}
+        ORDER BY {orderBy}
         LIMIT @PageSize OFFSET @Offset
         """;
 }
@@ -83,14 +102,16 @@ internal static class GetStockItemsEndpoint
     {
         app.MapGet("api/inventory/stock", async (
             bool? lowStockOnly,
+            string? status,
             string? search,
+            bool? lowStockFirst,
             int? page,
             int? pageSize,
             GetStockItemsQueryHandler handler,
             CancellationToken cancellationToken) =>
         {
             Result<PagedList<StockItemResponse>> result = await handler.Handle(
-                new GetStockItemsQuery(lowStockOnly ?? false, page ?? 1, pageSize ?? Paging.DefaultPageSize, search),
+                new GetStockItemsQuery(lowStockOnly ?? false, page ?? 1, pageSize ?? Paging.DefaultPageSize, search, status, lowStockFirst ?? false),
                 cancellationToken);
 
             return result.Match(Results.Ok, ApiResults.Problem);

@@ -1020,11 +1020,35 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         for path in ("orders", "shipments", "inventory/stock", "inventory/purchase-orders", "users"):
             none = self.client.get(f"/api/{path}", headers=self.admin_headers, params={"search": "no-such-row"})
             self.assertEqual((200, 0, []), (none.status_code, none.json()["totalCount"], none.json()["items"]))
+        totals = {}
+        for query in (
+            "inventory/stock?status=Unknown",
+            "inventory/purchase-orders?status=Unknown",
+            "users?status=Unknown",
+            "users?role=Unknown",
+            "inventory/stock?status=Discontinued",
+            "inventory/stock?status=OutOfStock",
+            "inventory/stock?status=LowStock",
+            "inventory/stock?status=InStock",
+            "inventory/stock?status=",
+            "inventory/purchase-orders?status=Outstanding",
+            "users?role=Admin&status=Active",
+        ):
+            totals[query] = self.client.get(f"/api/{query}", headers=self.admin_headers).json()["totalCount"]
+        self.assertEqual([0, 0, 0, 0], list(totals.values())[:4])
+        self.assertEqual(totals["inventory/stock?status="], sum(list(totals.values())[4:8]))
+        self.assertGreaterEqual(totals["users?role=Admin&status=Active"], 1)
+        low_first = self.client.get("/api/inventory/stock", params={"lowStockFirst": True}).json()["items"]
+        low = [item["isLowStock"] for item in low_first]
+        self.assertEqual(sorted(low, reverse=True), low)
         staff_totals = self.client.get("/api/inventory/overview", headers=self.admin_headers).json()
         self.assertEqual(
             staff_totals["availableQuantity"], staff_totals["quantityOnHand"] - staff_totals["quantityReserved"]
         )
         self.assertIsInstance(staff_totals["quantityOnOrder"], int)
+        self.assertEqual(
+            staff_totals["outstandingPurchaseOrderCount"], totals["inventory/purchase-orders?status=Outstanding"]
+        )
         for headers in ({}, {"Authorization": "Bearer invalid"}, self.buyer_headers):
             self.assertEqual(
                 staff_totals | {"outstandingPurchaseOrderCount": None, "quantityOnOrder": None},

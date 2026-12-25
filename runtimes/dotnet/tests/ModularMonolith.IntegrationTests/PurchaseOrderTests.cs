@@ -5,6 +5,7 @@ using ModularMonolith.Common;
 using ModularMonolith.Modules.Inventory.Features.Movements;
 using ModularMonolith.Modules.Inventory.Features.PurchaseOrders;
 using ModularMonolith.Modules.Inventory.Features.Stock;
+using ModularMonolith.Modules.Users.Features.Users;
 using Npgsql;
 using Xunit;
 
@@ -38,12 +39,29 @@ public sealed class PurchaseOrderTests(ModularMonolithWebAppFactory factory) : I
         }
 
         Assert.Empty((await client.GetFromJsonAsync<PagedList<PurchaseOrderResponse>>($"{BasePath}?search=no-such-supplier"))!.Items);
+        Assert.Contains((await ListAsync<PurchaseOrderResponse>($"{BasePath}?status=Outstanding")).Items, p => p.Id == id);
+        Assert.All((await ListAsync<PurchaseOrderResponse>($"{BasePath}?status=Open")).Items, p => Assert.Equal("Open", p.Status));
+        int items = (await ListAsync<StockItemResponse>("/api/inventory/stock?lowStockFirst=false")).TotalCount;
+        foreach (string status in new[] { "Discontinued", "OutOfStock", "LowStock", "InStock" })
+        {
+            items -= (await ListAsync<StockItemResponse>($"/api/inventory/stock?lowStockFirst=true&status={status}")).TotalCount;
+        }
+
+        Assert.Equal(0, items);
+        using HttpClient admin = await factory.CreateAuthenticatedClientAsync("admin@example.com", "Demo!Admin123");
+        PagedList<UserResponse> admins = (await admin.GetFromJsonAsync<PagedList<UserResponse>>("/api/users?role=Admin&status=Active"))!;
+        Assert.Contains(admins.Items, u => u.Email == "admin@example.com");
+        Assert.All(admins.Items, u => Assert.True(u.IsActive && u.Roles.Contains("Admin")));
+        Assert.Empty((await admin.GetFromJsonAsync<PagedList<UserResponse>>("/api/users?role=Admin&status=Deactivated"))!.Items);
+
         using HttpClient anon = factory.CreateClient();
         InventoryOverviewResponse all = (await client.GetFromJsonAsync<InventoryOverviewResponse>("/api/inventory/overview"))!;
         Assert.True(all.OutstandingPurchaseOrderCount >= 1 && all.QuantityOnOrder >= 5);
         Assert.Equal(
             all with { OutstandingPurchaseOrderCount = null, QuantityOnOrder = null },
             await anon.GetFromJsonAsync<InventoryOverviewResponse>("/api/inventory/overview"));
+
+        async Task<PagedList<T>> ListAsync<T>(string path) => (await client.GetFromJsonAsync<PagedList<T>>(path))!;
 
         string receive = $"{BasePath}/{id}/receive";
         string reference = $"Dock-{Guid.NewGuid():N}";

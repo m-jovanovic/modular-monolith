@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
-use modular_monolith_common::database::where_clause;
+use modular_monolith_common::database::{run_table_scan, where_clause};
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::normalize_paging;
@@ -128,7 +128,7 @@ pub(crate) async fn query_get_orders(
     }
     if search.is_some() {
         filters
-            .push("(o.order_number || ' ' || o.customer_name || ' ' || o.customer_email) ILIKE $5");
+            .push("(o.order_number || ' ' || o.customer_name || ' ' || o.customer_email) COLLATE pg_c_utf8 ILIKE $5");
     }
     let filter = where_clause(&filters);
     // No index serves a search, so it reads every row that the other filters leave. It does that
@@ -190,15 +190,27 @@ pub(crate) async fn query_get_orders(
         lateral = lateral,
         paged = paged
     );
-    let rows = sqlx::query(AssertSqlSafe(sql))
-        .bind(customer_id)
-        .bind(status)
-        .bind(page_size as i64)
-        .bind(offset)
-        .bind(search)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| AppError::failure("Orders.QueryError", e.to_string()))?;
+    let whole_table = search.is_some() && customer_id.is_none();
+    let read = {
+        let pool = pool.clone();
+        let status = status.map(str::to_owned);
+        async move {
+            sqlx::query(AssertSqlSafe(sql))
+                .bind(customer_id)
+                .bind(status)
+                .bind(page_size as i64)
+                .bind(offset)
+                .bind(search)
+                .fetch_all(&pool)
+                .await
+        }
+    };
+    let rows = if whole_table {
+        run_table_scan(read).await
+    } else {
+        read.await
+    }
+    .map_err(|e| AppError::failure("Orders.QueryError", e.to_string()))?;
 
     let total_count: i32 = rows.first().map_or(0, |r| r.get("total_count"));
     let responses = rows

@@ -349,6 +349,7 @@ func (w *faultWorkload) run(step string) {
 		"/api/users?page=2&pageSize=1", "/api/inventory/stock?page=2&pageSize=1", "/api/inventory/purchase-orders?page=2&pageSize=1",
 		"/api/shipments?page=2&pageSize=1", "/api/inventory/overview", "/api/orders?search=a", "/api/shipments?search=a",
 		"/api/inventory/stock?search=a", "/api/inventory/purchase-orders?search=a", "/api/users?search=a",
+		"/api/inventory/stock?status=InStock&lowStockFirst=true",
 	} {
 		w.call(http.MethodGet, path, w.admin, nil)
 	}

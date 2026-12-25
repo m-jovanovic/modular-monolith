@@ -14,7 +14,9 @@ namespace ModularMonolith.Modules.Users.Features.Users;
 public sealed record GetUsersQuery(
     int Page = 1,
     int PageSize = Paging.DefaultPageSize,
-    string? SearchTerm = null);
+    string? SearchTerm = null,
+    string? Role = null,
+    string? Status = null);
 
 internal sealed class GetUsersQueryHandler(NpgsqlDataSource dataSource)
 {
@@ -26,15 +28,18 @@ internal sealed class GetUsersQueryHandler(NpgsqlDataSource dataSource)
         string? searchPattern = string.IsNullOrWhiteSpace(query.SearchTerm)
             ? null
             : $"%{query.SearchTerm.Trim()}%";
-        string where = SqlFilters.Where(searchPattern is null
-            ? null
-            : "(first_name || ' ' || last_name || ' ' || email) ILIKE @SearchPattern");
+        string? role = string.IsNullOrWhiteSpace(query.Role) ? null : query.Role.Trim();
+        string? status = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim();
+        string where = SqlFilters.Where(
+            searchPattern is null ? null : "(first_name || ' ' || last_name || ' ' || email) COLLATE pg_c_utf8 ILIKE @SearchPattern",
+            role is null ? null : "id IN (SELECT r.user_id FROM users.user_roles r WHERE r.role_name = @Role)",
+            status is null ? null : "(CASE WHEN is_active THEN 'Active' ELSE 'Deactivated' END) = @Status");
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
         await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(
             new CommandDefinition(
                 Sql(where),
-                new { SearchPattern = searchPattern, PageSize = pageSize, Offset = offset },
+                new { SearchPattern = searchPattern, Role = role, Status = status, PageSize = pageSize, Offset = offset },
                 cancellationToken: cancellationToken));
         int totalCount = await multi.ReadSingleAsync<int>();
         IEnumerable<UserFlatRow> rows = await multi.ReadAsync<UserFlatRow>();
@@ -106,13 +111,15 @@ internal static class GetUsersEndpoint
     {
         app.MapGet("api/users", async (
             string? search,
+            string? role,
+            string? status,
             int? page,
             int? pageSize,
             GetUsersQueryHandler handler,
             CancellationToken cancellationToken) =>
         {
             Result<PagedList<UserResponse>> result = await handler.Handle(
-                new GetUsersQuery(page ?? 1, pageSize ?? Paging.DefaultPageSize, search),
+                new GetUsersQuery(page ?? 1, pageSize ?? Paging.DefaultPageSize, search, role, status),
                 cancellationToken);
 
             return result.Match(Results.Ok, ApiResults.Problem);

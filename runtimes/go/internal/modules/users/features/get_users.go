@@ -17,6 +17,8 @@ import (
 
 type GetUsersQuery struct {
 	Search   string
+	Role     string
+	Status   string
 	Page     int
 	PageSize int
 }
@@ -33,7 +35,13 @@ func (h *GetUsersHandler) Handle(ctx context.Context, query GetUsersQuery) (doma
 	page, pageSize, offset := domain.NormalizePaging(query.Page, query.PageSize)
 	var filter common.QueryFilter
 	if term := strings.TrimSpace(query.Search); term != "" {
-		filter.AddValue("(first_name || ' ' || last_name || ' ' || email) ILIKE $?", "%"+term+"%")
+		filter.AddValue("(first_name || ' ' || last_name || ' ' || email) COLLATE pg_c_utf8 ILIKE $?", "%"+term+"%")
+	}
+	if role := strings.TrimSpace(query.Role); role != "" {
+		filter.AddValue("id IN (SELECT r.user_id FROM users.user_roles r WHERE r.role_name = $?)", role)
+	}
+	if status := strings.TrimSpace(query.Status); status != "" {
+		filter.AddValue("(CASE WHEN is_active THEN 'Active' ELSE 'Deactivated' END) = $?", status)
 	}
 	pageSQL := `
 		SELECT u.id, u.email, u.first_name, u.last_name, u.is_active, u.created_at_utc, ur.role_name
@@ -69,7 +77,7 @@ func GetUsersEndpoint(h *GetUsersHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		page, pageSize := web.PagingFromQuery(q)
-		res, err := h.Handle(r.Context(), GetUsersQuery{Search: q.Get("search"), Page: page, PageSize: pageSize})
+		res, err := h.Handle(r.Context(), GetUsersQuery{Search: q.Get("search"), Role: q.Get("role"), Status: q.Get("status"), Page: page, PageSize: pageSize})
 		if err != nil {
 			web.WriteUnexpectedError(w, err)
 			return

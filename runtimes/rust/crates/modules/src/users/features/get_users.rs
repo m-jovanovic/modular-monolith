@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
+use modular_monolith_common::database::where_clause;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::{normalize_paging, PagedList};
@@ -26,18 +27,18 @@ pub struct GetUsersHandler;
 impl GetUsersHandler {
     pub async fn handle(
         pool: &PgPool,
-        search: Option<&str>,
-        page: Option<i32>,
-        page_size: Option<i32>,
+        query: UsersQueryParams,
     ) -> AppResult<PagedList<UserResponse>> {
-        query_get_users(pool, search, page, page_size).await
+        query_get_users(pool, query).await
     }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct UsersQueryParams {
+pub struct UsersQueryParams {
     search: Option<String>,
+    role: Option<String>,
+    status: Option<String>,
     page: Option<i32>,
     page_size: Option<i32>,
 }
@@ -50,14 +51,7 @@ pub(crate) async fn get_users(
     if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), permissions::MODIFY_USER) {
         return resp;
     }
-    match GetUsersHandler::handle(
-        &module.pool,
-        params.search.as_deref(),
-        params.page,
-        params.page_size,
-    )
-    .await
-    {
+    match GetUsersHandler::handle(&module.pool, params).await {
         Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
         Err(err) => api_problem(err),
     }
@@ -65,24 +59,33 @@ pub(crate) async fn get_users(
 
 pub(crate) async fn query_get_users(
     pool: &PgPool,
-    search: Option<&str>,
-    page: Option<i32>,
-    page_size: Option<i32>,
+    query: UsersQueryParams,
 ) -> AppResult<PagedList<UserResponse>> {
-    let (page, page_size, offset) = normalize_paging(page, page_size);
-    let search = search
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| format!("%{s}%"));
-    let filter = if search.is_some() {
-        "WHERE (first_name || ' ' || last_name || ' ' || email) ILIKE $1"
-    } else {
-        ""
-    };
+    let (page, page_size, offset) = normalize_paging(query.page, query.page_size);
+    let given =
+        |value: Option<String>| value.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    let search = given(query.search).map(|s| format!("%{s}%"));
+    let role = given(query.role);
+    let status = given(query.status);
+    let mut filters = Vec::new();
+    if search.is_some() {
+        filters.push("(first_name || ' ' || last_name || ' ' || email) COLLATE pg_c_utf8 ILIKE $1");
+    }
+    if role.is_some() {
+        filters.push("id IN (SELECT r.user_id FROM users.user_roles r WHERE r.role_name = $4)");
+    }
+    if status.is_some() {
+        filters.push("(CASE WHEN is_active THEN 'Active' ELSE 'Deactivated' END) = $5");
+    }
+    let filter = where_clause(&filters);
     let total_count: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT COUNT(*) FROM users.users {filter}"
     )))
     .bind(&search)
+    .bind(i64::from(page_size))
+    .bind(offset)
+    .bind(&role)
+    .bind(&status)
     .fetch_one(pool)
     .await
     .map_err(|e| AppError::failure("Users.QueryError", e.to_string()))?;
@@ -108,6 +111,8 @@ pub(crate) async fn query_get_users(
     .bind(&search)
     .bind(i64::from(page_size))
     .bind(offset)
+    .bind(&role)
+    .bind(&status)
     .fetch_all(pool)
     .await
     .map_err(|e| AppError::failure("Users.QueryError", e.to_string()))?;

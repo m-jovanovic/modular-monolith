@@ -7,6 +7,7 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
+use modular_monolith_common::database::where_clause;
 use modular_monolith_common::domain::iso_utc;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
@@ -44,17 +45,19 @@ pub struct GetPurchaseOrdersHandler;
 impl GetPurchaseOrdersHandler {
     pub async fn handle(
         pool: &PgPool,
+        status: Option<&str>,
         search: Option<&str>,
         page: Option<i32>,
         page_size: Option<i32>,
     ) -> AppResult<PagedList<PurchaseOrderResponse>> {
-        query_get_purchase_orders(pool, search, page, page_size).await
+        query_get_purchase_orders(pool, status, search, page, page_size).await
     }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PurchaseOrdersQueryParams {
+    status: Option<String>,
     search: Option<String>,
     page: Option<i32>,
     page_size: Option<i32>,
@@ -71,6 +74,7 @@ pub(crate) async fn get_purchase_orders(
 
     match GetPurchaseOrdersHandler::handle(
         &module.pool,
+        params.status.as_deref(),
         params.search.as_deref(),
         params.page,
         params.page_size,
@@ -84,6 +88,7 @@ pub(crate) async fn get_purchase_orders(
 
 pub(crate) async fn query_get_purchase_orders(
     pool: &PgPool,
+    status: Option<&str>,
     search: Option<&str>,
     page: Option<i32>,
     page_size: Option<i32>,
@@ -93,19 +98,28 @@ pub(crate) async fn query_get_purchase_orders(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| format!("%{s}%"));
-    // The last value is the number that the console shows for a purchase order: PO- and the start of its ID.
-    let (count_join, filter) = if search.is_some() {
-        (
-            "JOIN inventory.stock_items s ON s.product_id = p.product_id",
-            "WHERE (s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8)) ILIKE $1",
-        )
+    let status = status.map(str::trim).filter(|s| !s.is_empty());
+    let mut filters = Vec::new();
+    match status {
+        Some("Outstanding") => filters.push("p.status IN ('Open', 'PartiallyReceived')"),
+        Some(_) => filters.push("p.status = $4"),
+        None => {}
+    }
+    let count_join = if search.is_some() {
+        // The last value is the number that the console shows for a purchase order: PO- and the start of its ID.
+        filters.push("(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8)) COLLATE pg_c_utf8 ILIKE $1");
+        "JOIN inventory.stock_items s ON s.product_id = p.product_id"
     } else {
-        ("", "")
+        ""
     };
+    let filter = where_clause(&filters);
     let total_count: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT COUNT(*) FROM inventory.purchase_orders p {count_join} {filter}"
     )))
     .bind(&search)
+    .bind(i64::from(page_size))
+    .bind(offset)
+    .bind(status)
     .fetch_one(pool)
     .await
     .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
@@ -121,6 +135,7 @@ pub(crate) async fn query_get_purchase_orders(
     .bind(&search)
     .bind(i64::from(page_size))
     .bind(offset)
+    .bind(status)
     .fetch_all(pool)
     .await
     .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;

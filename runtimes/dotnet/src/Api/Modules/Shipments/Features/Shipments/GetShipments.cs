@@ -99,8 +99,11 @@ internal sealed class GetShipmentsQueryHandler(NpgsqlDataSource dataSource)
             query.CustomerId is null ? null : "s.customer_id = @CustomerId",
             searchPattern is null
                 ? null
-                : "(s.order_number || ' ' || s.shipment_number || ' ' || s.recipient_name) ILIKE @SearchPattern");
+                : "(s.order_number || ' ' || s.shipment_number || ' ' || s.recipient_name) COLLATE pg_c_utf8 ILIKE @SearchPattern");
 
+        using TableScans.Place? scan = searchPattern is not null && query.CustomerId is null
+            ? await TableScans.StartAsync(cancellationToken)
+            : null;
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
         var parameters = new

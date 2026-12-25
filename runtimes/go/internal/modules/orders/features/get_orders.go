@@ -43,7 +43,15 @@ func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (do
 	}
 	term := strings.TrimSpace(query.Search)
 	if term != "" {
-		filter.AddValue("(o.order_number || ' ' || o.customer_name || ' ' || o.customer_email) ILIKE $?", "%"+term+"%")
+		filter.AddValue("(o.order_number || ' ' || o.customer_name || ' ' || o.customer_email) COLLATE pg_c_utf8 ILIKE $?", "%"+term+"%")
+	}
+
+	if term != "" && query.CustomerID == nil {
+		done, err := common.StartTableScan(ctx)
+		if err != nil {
+			return domain.Result[domain.PagedList[OrderResponse]]{}, err
+		}
+		defer done()
 	}
 
 	// The whole read uses one pooled connection: the count and the page in one batch (one round trip),

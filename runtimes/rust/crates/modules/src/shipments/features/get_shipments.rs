@@ -9,7 +9,7 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
-use modular_monolith_common::database::where_clause;
+use modular_monolith_common::database::{run_table_scan, where_clause};
 use modular_monolith_common::domain::iso_utc;
 use modular_monolith_common::domain::iso_utc_opt;
 use modular_monolith_common::domain::AppError;
@@ -133,7 +133,7 @@ impl GetShipmentsHandler {
         }
         if search.is_some() {
             filters.push(
-                "(s.order_number || ' ' || s.shipment_number || ' ' || s.recipient_name) ILIKE $5",
+                "(s.order_number || ' ' || s.shipment_number || ' ' || s.recipient_name) COLLATE pg_c_utf8 ILIKE $5",
             );
         }
         let filter = where_clause(&filters);
@@ -194,15 +194,27 @@ impl GetShipmentsHandler {
             lateral = lateral,
             paged = paged
         );
-        let rows = sqlx::query(AssertSqlSafe(sql))
-            .bind(clean_status)
-            .bind(owner)
-            .bind(i64::from(page_size))
-            .bind(offset)
-            .bind(search)
-            .fetch_all(pool)
-            .await
-            .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
+        let whole_table = search.is_some() && owner.is_none();
+        let read = {
+            let pool = pool.clone();
+            let status = clean_status.map(str::to_owned);
+            async move {
+                sqlx::query(AssertSqlSafe(sql))
+                    .bind(status)
+                    .bind(owner)
+                    .bind(i64::from(page_size))
+                    .bind(offset)
+                    .bind(search)
+                    .fetch_all(&pool)
+                    .await
+            }
+        };
+        let rows = if whole_table {
+            run_table_scan(read).await
+        } else {
+            read.await
+        }
+        .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
 
         let total_count: i32 = rows.first().map_or(0, |r| r.get("total_count"));
         let shipments = rows

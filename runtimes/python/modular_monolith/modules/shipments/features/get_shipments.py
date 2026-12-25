@@ -69,7 +69,9 @@ class GetShipmentsQueryHandler:
             {where}
         ) t
     """
-    _SEARCH_FILTER = "(s.order_number || ' ' || s.shipment_number || ' ' || s.recipient_name) ILIKE %s::text"
+    _SEARCH_FILTER = (
+        "(s.order_number || ' ' || s.shipment_number || ' ' || s.recipient_name) COLLATE pg_c_utf8 ILIKE %s::text"
+    )
     _ITEMS_SQL = """
         SELECT
             si.shipment_id,
@@ -99,7 +101,7 @@ class GetShipmentsQueryHandler:
         if search is not None:
             filters.append((self._SEARCH_FILTER, (f"%{search}%",)))
         where, filter_params = where_clause(filters)
-        async with self._db.session():
+        async with self._db.table_scan(search is not None and query.customer_id is None), self._db.session():
             if search is None:
                 total, heads = await self._db.fetch_page(
                     (self._COUNT_SQL + where, filter_params),
@@ -146,9 +148,7 @@ def register_get_shipments_endpoint(
     ) -> Response:
         customer_id = None if SHIPMENTS_MANAGE in auth.permissions else auth.user_id
         res = await handler(
-            GetShipmentsQuery(
-                status=status, customer_id=customer_id, search_term=search, page=page, page_size=pageSize
-            )
+            GetShipmentsQuery(status=status, customer_id=customer_id, search_term=search, page=page, page_size=pageSize)
         )
         if res.is_failure:
             return problem_response(res.error)

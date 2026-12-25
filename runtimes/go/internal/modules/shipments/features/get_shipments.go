@@ -68,10 +68,18 @@ func (h *GetShipmentsHandler) Handle(ctx context.Context, query GetShipmentsQuer
 	}
 	term := strings.TrimSpace(query.Search)
 	if term != "" {
-		filter.AddValue("(s.order_number || ' ' || s.shipment_number || ' ' || s.recipient_name) ILIKE $?", "%"+term+"%")
+		filter.AddValue("(s.order_number || ' ' || s.shipment_number || ' ' || s.recipient_name) COLLATE pg_c_utf8 ILIKE $?", "%"+term+"%")
 	}
 
 	page, pageSize, offset := domain.NormalizePaging(query.Page, query.PageSize)
+	if term != "" && query.CustomerID == nil {
+		done, err := common.StartTableScan(ctx)
+		if err != nil {
+			return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
+		}
+		defer done()
+	}
+
 	// The whole read uses one pooled connection: the count and the page in one batch (one round trip),
 	// then the lines of that page.
 	conn, err := h.pool.Acquire(ctx)

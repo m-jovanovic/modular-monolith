@@ -36,8 +36,11 @@ internal sealed class GetOrdersQueryHandler(NpgsqlDataSource dataSource)
             status is null ? null : "o.status = @Status",
             searchPattern is null
                 ? null
-                : "(o.order_number || ' ' || o.customer_name || ' ' || o.customer_email) ILIKE @SearchPattern");
+                : "(o.order_number || ' ' || o.customer_name || ' ' || o.customer_email) COLLATE pg_c_utf8 ILIKE @SearchPattern");
 
+        using TableScans.Place? scan = searchPattern is not null && query.CustomerId is null
+            ? await TableScans.StartAsync(cancellationToken)
+            : null;
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
         var parameters = new

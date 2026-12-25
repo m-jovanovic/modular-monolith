@@ -16,7 +16,7 @@ public final class GetUsers {
     private GetUsers() {
     }
 
-    public static record GetUsersQuery(String search, Integer page, Integer pageSize) {
+    public static record GetUsersQuery(String search, String role, String status, Integer page, Integer pageSize) {
     }
 
     public static final class GetUsersQueryHandler {
@@ -27,14 +27,20 @@ public final class GetUsers {
         }
         public Result<PagedList<UserResponse>> handle(GetUsersQuery query) {
             PagedList.Paging paging = PagedList.normalize(query.page(), query.pageSize());
-            String search = (query.search() == null || query.search().isBlank()) ? null : query.search().trim();
-            int total = readQueries.countUsers(search);
+            String search = trimmed(query.search());
+            String role = trimmed(query.role());
+            String status = trimmed(query.status());
+            int total = readQueries.countUsers(search, role, status);
             return Result.success(PagedList.of(
-                    readQueries.findUsersPage(search, paging.pageSize(), paging.offset()).stream()
+                    readQueries.findUsersPage(search, role, status, paging.pageSize(), paging.offset()).stream()
                             .map(UserResponse::fromRow)
                             .toList(),
                     paging,
                     total));
+        }
+
+        private static String trimmed(String value) {
+            return (value == null || value.isBlank()) ? null : value.trim();
         }
     }
 
@@ -50,9 +56,11 @@ public final class GetUsers {
         @RequirePermission("users:modify")
         public ResponseEntity<Object> listAll(
                 @RequestParam(required = false) String search,
+                @RequestParam(required = false) String role,
+                @RequestParam(required = false) String status,
                 @RequestParam(required = false) Integer page,
                 @RequestParam(required = false) Integer pageSize) {
-            return ApiResults.ok(getUsersHandler.handle(new GetUsersQuery(search, page, pageSize)));
+            return ApiResults.ok(getUsersHandler.handle(new GetUsersQuery(search, role, status, page, pageSize)));
         }
     }
 }

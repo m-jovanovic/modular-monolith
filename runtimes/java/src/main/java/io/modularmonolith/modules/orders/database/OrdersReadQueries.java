@@ -2,6 +2,7 @@ package io.modularmonolith.modules.orders.database;
 
 import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.SqlFilters;
+import io.modularmonolith.common.TableScans;
 import java.math.BigDecimal;
 import java.sql.Array;
 import java.sql.ResultSet;
@@ -79,7 +80,7 @@ public final class OrdersReadQueries {
             filters.and("status = ?", status);
         }
         if (search != null) {
-            filters.and("(order_number || ' ' || customer_name || ' ' || customer_email) ILIKE ?", "%" + search + "%");
+            filters.and("(order_number || ' ' || customer_name || ' ' || customer_email) COLLATE pg_c_utf8 ILIKE ?", "%" + search + "%");
         }
         String where = filters.where();
 
@@ -112,17 +113,23 @@ public final class OrdersReadQueries {
                     ) o ON true""".formatted(HEAD_COLUMNS, where);
             args = filters.args(pageSize, (long) (page - 1) * pageSize);
         }
-        jdbc.query(
-                sql
-                        + ITEMS_LATERAL
-                        + " ORDER BY o.created_at_utc DESC, o.id DESC",
+        String statement = sql + ITEMS_LATERAL
+                + " ORDER BY o.created_at_utc DESC, o.id DESC";
+        Object[] values = args;
+        Runnable read = () -> jdbc.query(
+                statement,
                 (ResultSet rs) -> {
                     totalCount[0] = rs.getInt("total_count");
                     if (rs.getObject("id") != null) {
                         orders.add(toOrderRow(mapHead(rs), mapItems(rs)));
                     }
                 },
-                args);
+                values);
+        if (search != null && customerId == null) {
+            TableScans.run(read);
+        } else {
+            read.run();
+        }
         return PagedList.of(orders, page, pageSize, totalCount[0]);
     }
     public OrdersOverviewRow computeOverview(UUID customerId) {

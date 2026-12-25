@@ -1541,14 +1541,18 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     assert!(overview["confirmedCount"].as_i64().unwrap() >= 1);
 
     for list in [
-        "orders",
-        "shipments",
-        "inventory/stock",
-        "inventory/purchase-orders",
-        "users",
+        "orders?search",
+        "shipments?search",
+        "inventory/stock?search",
+        "inventory/stock?status",
+        "inventory/purchase-orders?search",
+        "inventory/purchase-orders?status",
+        "users?search",
+        "users?role",
+        "users?status",
     ] {
         let none: Value = client
-            .get(format!("{base}/api/{list}?search=no-such-row"))
+            .get(format!("{base}/api/{list}=no-such-row"))
             .bearer_auth(&admin_token)
             .send()
             .await
@@ -1559,6 +1563,28 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         assert_eq!(none["totalCount"], 0, "{list}: {none}");
         assert_eq!(none["items"], serde_json::json!([]), "{list}");
     }
+    let total = async |path: &str| -> i64 {
+        let page: Value = client
+            .get(format!("{base}/api/{path}"))
+            .bearer_auth(&admin_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        page["totalCount"].as_i64().unwrap()
+    };
+    let mut by_status = 0;
+    for status in ["Discontinued", "OutOfStock", "LowStock", "InStock"] {
+        by_status += total(&format!(
+            "inventory/stock?status={status}&lowStockFirst=true"
+        ))
+        .await;
+    }
+    assert_eq!(by_status, total("inventory/stock").await);
+    assert!(total("users?role=Admin&status=Active").await >= 1);
+    let outstanding = total("inventory/purchase-orders?status=Outstanding").await;
     let anonymous: Value = client
         .get(format!("{base}/api/inventory/overview"))
         .send()
@@ -1579,6 +1605,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .await
         .unwrap();
     assert!(staff["quantityOnOrder"].is_i64());
+    assert_eq!(staff["outstandingPurchaseOrderCount"], outstanding);
 
     // Wait for shipment creation & drive Picking -> Packed -> Dispatched -> Delivered
     wait_for_async_drain(&app).await;

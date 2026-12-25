@@ -10,6 +10,8 @@ import { USERS_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface GetUsersQuery {
   readonly search?: string | null;
+  readonly role?: string | null;
+  readonly status?: string | null;
   readonly page?: number;
   readonly pageSize?: number;
 }
@@ -21,13 +23,27 @@ export class GetUsersQueryHandler {
 
   public async handle(query: GetUsersQuery): Promise<Result<PagedList<UserResponse>>> {
     const { page, pageSize, offset } = normalizePaging(query.page, query.pageSize);
+    const params: unknown[] = [];
+    const filters: string[] = [];
     const search = query.search?.trim() ?? "";
-    const pattern = search === "" ? [] : [`%${search}%`];
-    const searchFilter = (placeholder: string): string =>
-      search === "" ? "" : `WHERE (first_name || ' ' || last_name || ' ' || email) ILIKE ${placeholder}`;
+    if (search !== "") {
+      params.push(`%${search}%`);
+      filters.push(`(first_name || ' ' || last_name || ' ' || email) COLLATE pg_c_utf8 ILIKE $${params.length}`);
+    }
+    const role = query.role?.trim() ?? "";
+    if (role !== "") {
+      params.push(role);
+      filters.push(`id IN (SELECT r.user_id FROM users.user_roles r WHERE r.role_name = $${params.length})`);
+    }
+    const status = query.status?.trim() ?? "";
+    if (status !== "") {
+      params.push(status);
+      filters.push(`(CASE WHEN is_active THEN 'Active' ELSE 'Deactivated' END) = $${params.length}`);
+    }
+    const where = filters.length > 0 ? `WHERE ${filters.join(" AND ")}` : "";
     const countRows = await this.db.query<{ total: number | string }>(
-      `SELECT COUNT(*)::int AS total FROM users.users ${searchFilter("$1")}`,
-      pattern,
+      `SELECT COUNT(*)::int AS total FROM users.users ${where}`,
+      params,
     );
     const totalCount = Number(countRows[0]?.total ?? 0);
     const sql = `
@@ -42,14 +58,14 @@ export class GetUsersQueryHandler {
       FROM (
         SELECT id, email, first_name, last_name, is_active, created_at_utc
         FROM users.users
-        ${searchFilter("$3")}
+        ${where}
         ORDER BY created_at_utc DESC, id DESC
-        LIMIT $1 OFFSET $2
+        LIMIT $${params.length + 1} OFFSET $${params.length + 2}
       ) u
       LEFT JOIN users.user_roles ur ON ur.user_id = u.id
       ORDER BY u.created_at_utc DESC, u.id DESC
     `;
-    const rows = await this.db.query<UserFlatSqlRow>(sql, [pageSize, offset, ...pattern]);
+    const rows = await this.db.query<UserFlatSqlRow>(sql, [...params, pageSize, offset]);
     const grouped = new Map<string, { head: UserFlatSqlRow; roles: Set<string> }>();
 
     for (const row of rows) {
@@ -86,6 +102,8 @@ export function registerGetUsersEndpoint(
   router.get("/api/users", requirePermission(USERS_MODIFY_PERMISSION), async (c) => {
     const result = await deps.getUsersHandler.handle({
       search: c.req.query("search") ?? null,
+      role: c.req.query("role") ?? null,
+      status: c.req.query("status") ?? null,
       ...pagingFromQuery((name) => c.req.query(name)),
     });
     if (result.isFailure) {

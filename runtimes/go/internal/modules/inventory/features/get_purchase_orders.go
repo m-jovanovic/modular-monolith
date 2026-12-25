@@ -35,15 +35,21 @@ func NewGetPurchaseOrdersHandler(pool *pgxpool.Pool) *GetPurchaseOrdersHandler {
 	return &GetPurchaseOrdersHandler{pool: pool}
 }
 
-func (h *GetPurchaseOrdersHandler) Handle(ctx context.Context, search string, page, pageSize int) (domain.PagedList[PurchaseOrderResponse], error) {
+func (h *GetPurchaseOrdersHandler) Handle(ctx context.Context, status, search string, page, pageSize int) (domain.PagedList[PurchaseOrderResponse], error) {
 	page, pageSize, offset := domain.NormalizePaging(page, pageSize)
 	countSQL := `SELECT COUNT(*)::int FROM inventory.purchase_orders p`
 	var filter common.QueryFilter
+	if status = strings.TrimSpace(status); status == "Outstanding" {
+		filter.Add("p.status IN ('Open', 'PartiallyReceived')")
+	} else if status != "" {
+		filter.AddValue("p.status = $?", status)
+	}
 	if term := strings.TrimSpace(search); term != "" {
 		// The console shows a purchase order as PO- and the first eight characters of its id.
-		filter.AddValue("(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8)) ILIKE $?", "%"+term+"%")
-		countSQL += ` JOIN inventory.stock_items s ON s.product_id=p.product_id ` + filter.Where()
+		filter.AddValue("(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8)) COLLATE pg_c_utf8 ILIKE $?", "%"+term+"%")
+		countSQL += ` JOIN inventory.stock_items s ON s.product_id=p.product_id`
 	}
+	countSQL += ` ` + filter.Where()
 	pageSQL := `SELECT p.id, p.product_id, s.sku, s.product_name, p.supplier, p.ordered_quantity,
         p.received_quantity, p.status, p.created_at_utc, p.updated_at_utc
         FROM inventory.purchase_orders p JOIN inventory.stock_items s ON s.product_id=p.product_id
@@ -80,7 +86,7 @@ func GetPurchaseOrdersEndpoint(h *GetPurchaseOrdersHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		page, pageSize := web.PagingFromQuery(q)
-		result, err := h.Handle(r.Context(), q.Get("search"), page, pageSize)
+		result, err := h.Handle(r.Context(), q.Get("status"), q.Get("search"), page, pageSize)
 		if err != nil {
 			web.WriteUnexpectedError(w, err)
 			return
