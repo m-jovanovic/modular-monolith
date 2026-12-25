@@ -11,6 +11,8 @@ benchmarks/run.sh --help                         # every option
 
 It needs Docker with Compose v2, `curl` and `jq`, and runs on Linux and macOS. Use a quiet machine: close other workloads, plug in laptops and keep the same machine across runs you want to compare.
 
+Only one run can use a machine at a time, whichever checkout it starts from. A second one stops with an error that names the first, or waits for it with `--wait`. `/tmp/mm-bench.lock` marks the machine as in use.
+
 ## What one run does
 
 A run measures every runtime three times (`--repeats`), in rounds: each round measures every runtime once, and each round starts one runtime further down the list, so no runtime is always measured first or last. The image is built and the compile times are measured in the first round only. Each runtime reports the round with its median throughput in the capacity phase (below) whole, so its numbers stay consistent with each other, and `repeats` lists every round's headline numbers to show the spread.
