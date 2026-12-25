@@ -1,6 +1,6 @@
 use std::sync::atomic::Ordering;
 
-use crate::orders::domain::{Customer, Order, OrderErrors, OrderItem, OrderStatus};
+use crate::orders::domain::{Customer, Order, OrderErrors, OrderStatus};
 use chrono::{DateTime, Utc};
 use modular_monolith_common::database::insert_outbox_events;
 use modular_monolith_common::database::run_in_module_tx;
@@ -97,7 +97,27 @@ impl OrdersDb {
     /// Only meaningful inside a module transaction (see [`OrdersDb::in_tx`]). The lines are not
     /// loaded: they are fixed at placement and no status change reads them.
     pub async fn get_order_by_id_for_update(&self, id: Uuid) -> AppResult<Option<Order>> {
-        self.load_order_for_update(id).await
+        let head_sql = r#"SELECT id, order_number, customer_id, customer_name, customer_email,
+                      shipping_street, shipping_city, shipping_country, shipping_postal_code,
+                      currency, total_amount, status, carrier, tracking_code,
+                      rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
+                      created_at_utc, updated_at_utc
+               FROM orders.orders
+               WHERE id = $1
+               FOR UPDATE"#;
+
+        let shared = try_active_module_tx(SCHEMA)
+            .ok_or_else(|| AppError::failure("Orders.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Orders.TxClosed", "Active tx missing"))?;
+        let head = sqlx::query(head_sql)
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|e| AppError::failure("Orders.DbError", e.to_string()))?;
+        Ok(head.map(|head| map_order(&head)))
     }
 
     /// Applies an event-driven status change under the order's row lock, writing only when the
@@ -145,42 +165,15 @@ impl OrdersDb {
         .map_err(|e| AppError::failure("Orders.DbError", e.to_string()))
     }
 
-    async fn load_order_for_update(&self, id: Uuid) -> AppResult<Option<Order>> {
-        let head_sql = r#"SELECT id, order_number, customer_id, customer_name, customer_email,
-                      shipping_street, shipping_city, shipping_country, shipping_postal_code,
-                      currency, total_amount, status, carrier, tracking_code,
-                      rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
-                      created_at_utc, updated_at_utc
-               FROM orders.orders
-               WHERE id = $1
-               FOR UPDATE"#;
-
-        let head = if let Some(shared) = try_active_module_tx("orders") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Orders.TxClosed", "Active tx missing"))?;
-            sqlx::query(head_sql)
-                .bind(id)
-                .fetch_optional(&mut **tx)
-                .await
-        } else {
-            sqlx::query(head_sql)
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await
-        }
-        .map_err(|e| AppError::failure("Orders.DbError", e.to_string()))?;
-        Ok(head.map(|head| map_order(&head, Vec::new())))
-    }
-
     pub async fn insert_order(
         &self,
         new_customer: Option<&Customer>,
         order: &Order,
         events: &[DomainEventEnvelope],
     ) -> AppResult<()> {
-        if let Some(shared) = try_active_module_tx("orders") {
+        self.in_tx(async {
+            let shared = try_active_module_tx(SCHEMA)
+                .ok_or_else(|| AppError::failure("Orders.TxClosed", "Active tx missing"))?;
             let mut guard = shared.tx.lock().await;
             let tx = guard
                 .as_mut()
@@ -189,23 +182,9 @@ impl OrdersDb {
             if insert_outbox_events(tx, SCHEMA, events).await? {
                 shared.wrote_outbox.store(true, Ordering::SeqCst);
             }
-            return Ok(());
-        }
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| AppError::failure("Orders.BeginTx", e.to_string()))?;
-        write_order_insert(&mut tx, new_customer, order).await?;
-        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::failure("Orders.CommitTx", e.to_string()))?;
-        if wrote {
-            self.wakeup.pulse();
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     pub async fn update_order(
@@ -213,73 +192,46 @@ impl OrdersDb {
         order: &Order,
         events: &[DomainEventEnvelope],
     ) -> AppResult<()> {
-        if let Some(shared) = try_active_module_tx("orders") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Orders.TxClosed", "Active tx missing"))?;
-            write_order_update(tx, order).await?;
-            if insert_outbox_events(tx, SCHEMA, events).await? {
-                shared.wrote_outbox.store(true, Ordering::SeqCst);
-            }
-            return Ok(());
-        }
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| AppError::failure("Orders.BeginTx", e.to_string()))?;
-        write_order_update(&mut tx, order).await?;
-        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::failure("Orders.CommitTx", e.to_string()))?;
-        if wrote {
-            self.wakeup.pulse();
+        let shared = try_active_module_tx(SCHEMA)
+            .ok_or_else(|| AppError::failure("Orders.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Orders.TxClosed", "Active tx missing"))?;
+        write_order_update(tx, order).await?;
+        if insert_outbox_events(tx, SCHEMA, events).await? {
+            shared.wrote_outbox.store(true, Ordering::SeqCst);
         }
         Ok(())
     }
 }
 
-fn map_order(head: &sqlx::postgres::PgRow, item_rows: Vec<sqlx::postgres::PgRow>) -> Order {
+fn map_order(head: &sqlx::postgres::PgRow) -> Order {
     let status_raw: String = head.get("status");
-    let items = item_rows
-        .into_iter()
-        .map(|ir| OrderItem {
-            id: ir.get("id"),
-            order_id: ir.get("order_id"),
-            product_id: ir.get("product_id"),
-            sku: ir.get("sku"),
-            product_name: ir.get("product_name"),
-            quantity: ir.get("quantity"),
-            unit_price: ir.get("unit_price"),
-            line_total: ir.get("line_total"),
-        })
-        .collect();
-    Order::rehydrate(
-        head.get("id"),
-        head.get("order_number"),
-        head.get("customer_id"),
-        head.get("customer_name"),
-        head.get("customer_email"),
-        head.get("shipping_street"),
-        head.get("shipping_city"),
-        head.get("shipping_country"),
-        head.get("shipping_postal_code"),
-        head.get("currency"),
-        head.get("total_amount"),
-        OrderStatus::parse(&status_raw),
-        head.get("carrier"),
-        head.get("tracking_code"),
-        head.get("rejection_reason"),
-        head.get("cancellation_reason"),
-        head.get("idempotency_key"),
-        head.get("fulfilment_started_at_utc"),
-        head.get("created_at_utc"),
-        head.get("updated_at_utc"),
-        items,
-    )
+    Order {
+        id: head.get("id"),
+        order_number: head.get("order_number"),
+        customer_id: head.get("customer_id"),
+        customer_name: head.get("customer_name"),
+        customer_email: head.get("customer_email"),
+        shipping_street: head.get("shipping_street"),
+        shipping_city: head.get("shipping_city"),
+        shipping_country: head.get("shipping_country"),
+        shipping_postal_code: head.get("shipping_postal_code"),
+        currency: head.get("currency"),
+        total_amount: head.get("total_amount"),
+        status: OrderStatus::parse(&status_raw),
+        carrier: head.get("carrier"),
+        tracking_code: head.get("tracking_code"),
+        rejection_reason: head.get("rejection_reason"),
+        cancellation_reason: head.get("cancellation_reason"),
+        idempotency_key: head.get("idempotency_key"),
+        fulfilment_started_at_utc: head.get("fulfilment_started_at_utc"),
+        created_at_utc: head.get("created_at_utc"),
+        updated_at_utc: head.get("updated_at_utc"),
+        items: Vec::new(),
+        domain_events: Vec::new(),
+    }
 }
 
 async fn write_order_insert(

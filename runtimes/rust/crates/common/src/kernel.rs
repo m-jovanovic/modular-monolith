@@ -26,12 +26,6 @@ impl Clock {
     }
 }
 
-impl Default for Clock {
-    fn default() -> Self {
-        Self::system()
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PagedList<T> {
@@ -130,17 +124,11 @@ impl Validator {
         );
     }
 
+    /// One `@` that is neither first nor last, as .NET checks it.
     pub fn email(&mut self, value: &str, field: &str) {
-        let trimmed = value.trim();
-        let valid = match trimmed.split_once('@') {
-            Some((local, domain)) => {
-                !local.is_empty()
-                    && !domain.is_empty()
-                    && !domain.contains('@')
-                    && !trimmed.contains(char::is_whitespace)
-            }
-            None => false,
-        };
+        let valid = value.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+        });
         self.check(
             valid,
             &format!("{field}.InvalidFormat"),
@@ -163,7 +151,6 @@ mod tests {
 
     #[test]
     fn clock_paged_list_and_validator_cover_all_branches() {
-        assert!(Clock::system().utc_now() <= Utc::now());
         fn epoch() -> DateTime<Utc> {
             DateTime::UNIX_EPOCH
         }
@@ -189,6 +176,7 @@ mod tests {
         ok_v.max_len("abc", 5, "Code");
         ok_v.not_nil_uuid(Uuid::now_v7(), "Id");
         ok_v.email("user@example.com", "Email");
+        ok_v.email("john doe@localhost", "Email2");
         assert!(ok_v.finish().is_ok());
 
         let mut bad_v = Validator::new();
@@ -197,7 +185,7 @@ mod tests {
         bad_v.max_len("toolong", 3, "Code");
         bad_v.not_nil_uuid(Uuid::nil(), "Id");
         bad_v.email("missing-at", "Email1");
-        bad_v.email("bad @example.com", "Email2");
+        bad_v.email("@example.com", "Email2");
         bad_v.email("bad@@example.com", "Email3");
         let err = bad_v.finish().expect_err("validation fails");
         assert_eq!(err.error_type, ErrorType::Validation);

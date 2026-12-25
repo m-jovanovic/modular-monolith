@@ -48,7 +48,6 @@ pub(crate) async fn query_get_permissions_by_identity_id(
         .map(|r| r.get::<String, _>("permission"))
         .collect();
     permissions.sort();
-    permissions.dedup();
     Ok(Some(PermissionsResponse {
         user_id,
         permissions,

@@ -22,7 +22,6 @@ use modular_monolith_common::web::routing_problem;
 use modular_monolith_common::web::service_unavailable;
 use modular_monolith_common::web::ApiRouter;
 use modular_monolith_common::web::AuthOutcome;
-use modular_monolith_common::web::RawIdPath;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -167,17 +166,17 @@ async fn dead_letters_endpoint(
 async fn replay_dead_letter_endpoint(
     State(state): State<SystemState>,
     auth: Option<Extension<AuthOutcome>>,
-    Path(raw_id): RawIdPath,
+    Path(raw_id): Path<String>,
 ) -> Response {
     if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), PERM_SYSTEM_MANAGE) {
         return resp;
     }
     // An id that is not a GUID cannot name a dead letter, so it is simply not found.
     let Ok(id) = Uuid::parse_str(raw_id.trim()) else {
-        return StatusCode::NOT_FOUND.into_response();
+        return routing_problem(StatusCode::NOT_FOUND);
     };
     match state.diagnostics.replay_dead_letter(id).await {
-        None => StatusCode::NOT_FOUND.into_response(),
+        None => routing_problem(StatusCode::NOT_FOUND),
         Some(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Some(Err(error)) => api_problem(AppError::conflict(
             "EventBus.ReplayFailed",

@@ -19,9 +19,7 @@ COPY runtimes/rust/crates ./crates
 # A checkout can have older timestamps than cached artifacts; recheck workspace crates.
 RUN find crates -type f -exec touch {} + && \
     cargo build --profile "${CARGO_PROFILE}" -p modular-monolith-api && \
-    PROFILE_DIR="${CARGO_PROFILE}" && \
-    if [ "${PROFILE_DIR}" = "dev" ]; then PROFILE_DIR="debug"; fi && \
-    cp "/src/runtimes/rust/target/${PROFILE_DIR}/modular-monolith-api" /usr/local/bin/modular-monolith-api
+    cp "/src/runtimes/rust/target/${CARGO_PROFILE}/modular-monolith-api" /usr/local/bin/modular-monolith-api
 
 FROM debian:trixie-slim AS final
 RUN apt-get update && \
@@ -33,7 +31,6 @@ WORKDIR /app
 COPY --from=build /usr/local/bin/modular-monolith-api /app/modular-monolith-api
 
 USER modular_monolith
-ENV PORT=8080
 EXPOSE 8080
 
 ENTRYPOINT ["/app/modular-monolith-api"]

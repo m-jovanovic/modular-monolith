@@ -127,11 +127,11 @@ pub(crate) struct RegisterUserRequest {
 pub(crate) async fn register_user(
     State(module): State<Arc<UsersModule>>,
     ApiJson(req): ApiJson<RegisterUserRequest>,
-) -> Response {
+) -> Result<Response, Response> {
     if module.is_oidc_mode() {
-        return api_problem(UserErrors::local_auth_disabled_register());
+        return Err(api_problem(UserErrors::local_auth_disabled_register()));
     }
-    match RegisterUserHandler::handle(
+    let id = RegisterUserHandler::handle(
         &module.db,
         &module.clock,
         RegisterUserCommand {
@@ -142,13 +142,11 @@ pub(crate) async fn register_user(
         },
     )
     .await
-    {
-        Ok(id) => (
-            StatusCode::CREATED,
-            [(header::LOCATION, format!("/api/users/{id}"))],
-            Json(serde_json::json!({ "userId": id })),
-        )
-            .into_response(),
-        Err(err) => api_problem(err),
-    }
+    .map_err(api_problem)?;
+    Ok((
+        StatusCode::CREATED,
+        [(header::LOCATION, format!("/api/users/{id}"))],
+        Json(serde_json::json!({ "userId": id })),
+    )
+        .into_response())
 }

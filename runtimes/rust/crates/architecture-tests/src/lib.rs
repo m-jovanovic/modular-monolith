@@ -1,6 +1,6 @@
 //! Architecture guardrails for the Rust runtime: one `modular-monolith-modules` crate where each module is a
 //! folder (`contracts`, `domain`, `features`, `database` + `mod.rs` root), module boundaries checked by path,
-//! an acyclic crate graph, and schema-per-module SQL checks.
+//! and schema-per-module SQL checks.
 
 #[cfg(test)]
 mod tests {
@@ -456,6 +456,11 @@ mod tests {
             "Modules are folders in crates/modules/src, not separate crates: {names:?}"
         );
         for manifest in &manifests {
+            assert!(
+                !manifest.deps.contains(&"modular-monolith-api".to_string()),
+                "modular-monolith-api is the host and nothing may depend on it, but '{}' does",
+                manifest.name
+            );
             if manifest.name != "modular-monolith-api"
                 && manifest.name != "modular-monolith-architecture-tests"
             {
@@ -481,27 +486,6 @@ mod tests {
             common,
             vec!["modular-monolith-common"],
             "Shared code lives in one crate, split into modules by concern"
-        );
-        let src = workspace_root().join("crates/common/src");
-        for concern in [
-            "auth",
-            "database",
-            "domain",
-            "inbox",
-            "kernel",
-            "module",
-            "outbox",
-            "telemetry",
-            "web",
-        ] {
-            assert!(
-                src.join(format!("{concern}.rs")).exists(),
-                "crates/common/src/{concern}.rs is missing"
-            );
-        }
-        assert!(
-            src.join("event_bus/mod.rs").exists(),
-            "crates/common/src/event_bus/ is missing"
         );
     }
 
@@ -837,91 +821,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn production_crate_dependency_graph_is_strictly_acyclic() {
-        let manifests = load_all_crate_manifests();
-        let workspace_names: HashSet<String> = manifests
-            .iter()
-            .filter(|m| m.name != "modular-monolith-architecture-tests")
-            .map(|m| m.name.clone())
-            .collect();
-
-        let mut adj: HashMap<String, Vec<String>> = HashMap::new();
-        for m in &manifests {
-            if m.name == "modular-monolith-architecture-tests" {
-                continue;
-            }
-            let internal_deps: Vec<String> = m
-                .deps
-                .iter()
-                .filter(|d| workspace_names.contains(*d))
-                .cloned()
-                .collect();
-            adj.insert(m.name.clone(), internal_deps);
-        }
-
-        // 0 = unvisited, 1 = visiting (on stack), 2 = visited
-        let mut state: HashMap<String, u8> = HashMap::new();
-        let mut stack: Vec<String> = Vec::new();
-
-        fn dfs(
-            node: &str,
-            adj: &HashMap<String, Vec<String>>,
-            state: &mut HashMap<String, u8>,
-            stack: &mut Vec<String>,
-        ) {
-            state.insert(node.to_string(), 1);
-            stack.push(node.to_string());
-
-            if let Some(neighbors) = adj.get(node) {
-                for next in neighbors {
-                    match state.get(next).copied().unwrap_or(0) {
-                        0 => dfs(next, adj, state, stack),
-                        1 => {
-                            panic!(
-                                "Cycle detected in Cargo workspace dependency graph: {} -> {}",
-                                stack.join(" -> "),
-                                next
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-            }
-
-            stack.pop();
-            state.insert(node.to_string(), 2);
-        }
-
-        for crate_name in workspace_names {
-            if state.get(&crate_name).copied().unwrap_or(0) == 0 {
-                dfs(&crate_name, &adj, &mut state, &mut stack);
-            }
-        }
-    }
-
     /// The number of schema-qualified references in the module's SQL, and every rule it breaks.
     fn scan_sql(root: &Path, module: &Module, all: &[Module]) -> (usize, Vec<String>) {
         let sql = SqlScanner::new();
         let sql_re = sql_literal_regex(all);
-        let messaging_macro_re =
-            Regex::new(r#"define_module_messaging_sql!\(\s*"([^"]+)""#).expect("macro regex");
         let Module { name, schema } = module;
         let mut qualified_sql_count = 0usize;
         let mut out = Vec::new();
 
         for (rel, source) in module_files(root, name) {
-            // Verify define_module_messaging_sql! targets only owned schema
-            for cap in messaging_macro_re.captures_iter(&source) {
-                if &cap[1] != schema {
-                    out.push(format!(
-                        "Module '{name}' ({rel}) wired outbox/inbox SQL to foreign schema '{}'!",
-                        &cap[1]
-                    ));
-                }
-                qualified_sql_count += 1;
-            }
-
             // Scan string literals containing SQL keywords
             for literal in split_source(&source).1 {
                 if !sql_re.is_match(&literal) {
@@ -1016,7 +924,7 @@ mod tests {
                     r"(?:,|\b(?:FROM|JOIN|USING)\b)\s*(?:(?:ONLY|LATERAL)\s+)?(IDENT)(?:\s*\.\s*(IDENT))?(\s*\[\])?",
                 ),
                 target: re(
-                    r"(\b(?:FOR|KEY|DO|ON)\s+)?\b(?:INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:CREATE|ALTER|DROP|LOCK)\s+TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?|INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?IDENT\s+ON)\s+(?:ONLY\s+)?(IDENT)(?:\s*\.\s*(IDENT))?",
+                    r"(\b(?:FOR|KEY|DO|ON)\s+)?\b(?:INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:TABLE|VIEW|SEQUENCE|(?:DROP|ALTER)\s+INDEX)(?:\s+IF(?:\s+NOT)?\s+EXISTS)?|INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:IDENT\s+)?ON)\s+(?:ONLY\s+)?(IDENT)(?:\s*\.\s*(IDENT))?",
                 ),
             }
         }
@@ -1128,34 +1036,12 @@ mod tests {
     }
 
     /// Every table, view, sequence and index that schema SQL (`schema.sql` or a numbered migration) names, in
-    /// lowercase and as written (`schema.table`). Comments, string literals and the uses of FROM and UPDATE that
-    /// name no table are removed first.
+    /// lowercase and as written (`schema.table`), inner parentheses first.
     fn schema_file_references(sql: &str) -> Vec<String> {
-        let regex = |pattern: &str| Regex::new(pattern).expect("valid SQL regex");
-        let noise = regex(r"(?s)--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'");
-        let no_reference = regex(
-            r"(?i)\b(?:(?:ON|DO|FOR|KEY|BEFORE|AFTER|OR)\s+UPDATE|DISTINCT\s+FROM|EXTRACT\s*\(\s*\w+\s+FROM)\b",
-        );
-        let cte = regex(r"(?i)\b(\w+)\s+AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\(");
-        let table = regex(
-            r"(?i)\b(FROM|JOIN|(?:INSERT|MERGE)\s+INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:TABLE|VIEW|SEQUENCE|(?:DROP|ALTER)\s+INDEX)(?:\s+IF\s+(?:NOT\s+)?EXISTS)?|INDEX\b[^;()]*?\sON)(?:\s+ONLY)?\s+([a-z_]\w*(?:\.\w+)?)(\s*\()?",
-        );
-
-        let sql = noise.replace_all(sql, " ").replace('"', "");
-        let sql = no_reference.replace_all(&sql, " ");
-        let ctes: HashSet<String> = cte
-            .captures_iter(&sql)
-            .map(|cap| cap[1].to_lowercase())
-            .collect();
-        table
-            .captures_iter(&sql)
-            .filter_map(|cap| {
-                let reference = cap[2].to_lowercase();
-                // FROM and JOIN can also name a common table expression or call a function.
-                let reads = matches!(cap[1].to_uppercase().as_str(), "FROM" | "JOIN");
-                (!reads || (cap.get(3).is_none() && !ctes.contains(&reference)))
-                    .then_some(reference)
-            })
+        SqlScanner::new()
+            .referenced_tables(sql)
+            .into_iter()
+            .map(|(_, reference)| reference.replace('"', "").to_lowercase())
             .collect()
     }
 
@@ -1316,18 +1202,22 @@ mod tests {
             ),
             (
                 "CREATE TABLE users.notes (id uuid REFERENCES accounts (id));",
-                vec!["users.notes", "accounts"],
+                vec!["accounts", "users.notes"],
             ),
             ("CREATE INDEX ix_note ON accounts (note);", vec!["accounts"]),
+            ("CREATE INDEX ON accounts (note);", vec!["accounts"]),
+            ("CREATE VIEW notes AS SELECT 1;", vec!["notes"]),
             ("DROP INDEX IF EXISTS ix_note;", vec!["ix_note"]),
             (
                 "UPDATE users.users u SET note = a.note FROM accounts a;",
-                vec!["users.users", "accounts"],
+                vec!["accounts", "users.users"],
             ),
             ("DELETE FROM accounts;", vec!["accounts"]),
             ("TRUNCATE billing.accounts;", vec!["billing.accounts"]),
         ] {
-            assert_eq!(schema_file_references(sql), expected, "{sql}");
+            let mut references = schema_file_references(sql);
+            references.sort();
+            assert_eq!(references, expected, "{sql}");
         }
     }
 

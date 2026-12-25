@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, Query, Request, State};
 use axum::handler::Handler;
 use axum::http::{header, StatusCode};
 use axum::middleware::Next;
@@ -29,7 +29,6 @@ pub enum AuthOutcome {
 #[derive(Debug, Clone)]
 pub struct AuthenticatedPrincipal {
     pub user_id: Uuid,
-    pub identity_id: String,
     pub email: Option<String>,
     pub permissions: HashSet<String>,
 }
@@ -72,59 +71,55 @@ pub struct ProblemDetailsPayload {
     pub errors: Option<Vec<ValidationIssue>>,
 }
 
+fn problem(
+    status: StatusCode,
+    problem_type: &'static str,
+    title: impl Into<String>,
+    detail: impl Into<String>,
+    errors: Option<Vec<ValidationIssue>>,
+) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/problem+json")],
+        Json(ProblemDetailsPayload {
+            problem_type,
+            title: title.into(),
+            status: status.as_u16(),
+            detail: detail.into(),
+            errors,
+        }),
+    )
+        .into_response()
+}
+
+/// The response for a failed use case. The cause of a 500 goes to the log, never to the caller.
 pub fn api_problem(error: AppError) -> Response {
-    let (status, problem_type, title, detail, errors) = match error.error_type {
-        ErrorType::Validation => (
+    let (status, problem_type) = match error.error_type {
+        ErrorType::Validation | ErrorType::Problem => (
             StatusCode::BAD_REQUEST,
             "https://tools.ietf.org/html/rfc7231#section-6.5.1",
-            error.code,
-            error.description,
-            Some(error.validation_errors),
-        ),
-        ErrorType::Problem => (
-            StatusCode::BAD_REQUEST,
-            "https://tools.ietf.org/html/rfc7231#section-6.5.1",
-            error.code,
-            error.description,
-            None,
         ),
         ErrorType::NotFound => (
             StatusCode::NOT_FOUND,
             "https://tools.ietf.org/html/rfc7231#section-6.5.4",
-            error.code,
-            error.description,
-            None,
         ),
         ErrorType::Conflict => (
             StatusCode::CONFLICT,
             "https://tools.ietf.org/html/rfc7231#section-6.5.8",
-            error.code,
-            error.description,
-            None,
         ),
-        ErrorType::Failure => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "https://tools.ietf.org/html/rfc7231#section-6.6.1",
-            "Server failure".to_string(),
-            "An unexpected error occurred.".to_string(),
-            None,
-        ),
+        ErrorType::Failure => {
+            tracing::error!(code = %error.code, error = %error.description, "Request failed");
+            return problem(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "https://tools.ietf.org/html/rfc7231#section-6.6.1",
+                "Server failure",
+                "An unexpected error occurred.",
+                None,
+            );
+        }
     };
-
-    let payload = ProblemDetailsPayload {
-        problem_type,
-        title,
-        status: status.as_u16(),
-        detail,
-        errors,
-    };
-
-    (
-        status,
-        [(header::CONTENT_TYPE, "application/problem+json")],
-        Json(payload),
-    )
-        .into_response()
+    let errors = (error.error_type == ErrorType::Validation).then_some(error.validation_errors);
+    problem(status, problem_type, error.code, error.description, errors)
 }
 
 /// Use the same validation response for malformed query parameters and request bodies.
@@ -141,6 +136,9 @@ where
         parts: &mut axum::http::request::Parts,
         state: &S,
     ) -> Result<Self, Self::Rejection> {
+        if !parts.uri.query().is_none_or(is_storable_query) {
+            return Err(unreadable_text());
+        }
         Query::<T>::from_request_parts(parts, state)
             .await
             .map(|Query(params)| Self(params))
@@ -153,7 +151,49 @@ where
     }
 }
 
+/// PostgreSQL cannot store U+0000 in text, so a request that carries it is as unreadable as broken JSON.
+fn unreadable_text() -> Response {
+    api_problem(AppError::single_validation(
+        "Request.InvalidJson",
+        "The request contains text that is not valid.",
+    ))
+}
+
+/// Whether the percent-encoded query decodes to UTF-8 without U+0000.
+fn is_storable_query(query: &str) -> bool {
+    let raw = query.as_bytes();
+    let mut decoded = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        let escape = (raw[i] == b'%')
+            .then(|| query.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        decoded.push(escape.unwrap_or(raw[i]));
+        i += if escape.is_some() { 3 } else { 1 };
+    }
+    !decoded.contains(&0) && std::str::from_utf8(&decoded).is_ok()
+}
+
+/// Whether any string value holds U+0000. A password is only hashed, so it may.
+fn has_nul(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(text) => text.contains('\0'),
+        serde_json::Value::Array(items) => items.iter().any(has_nul),
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .any(|(name, field)| name != "password" && has_nul(field)),
+        _ => false,
+    }
+}
+
 fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Response> {
+    // JSON can only write U+0000 as this escape, so ordinary bodies are parsed once.
+    if bytes.windows(6).any(|w| w == br"\u0000")
+        && serde_json::from_slice(bytes).is_ok_and(|value| has_nul(&value))
+    {
+        return Err(unreadable_text());
+    }
     serde_json::from_slice(bytes).map_err(|e| {
         // A serde error can quote a submitted value, including credentials.
         api_problem(AppError::single_validation(
@@ -222,30 +262,18 @@ pub fn routing_problem(status: StatusCode) -> Response {
             "https://tools.ietf.org/html/rfc9110#section-15.5.5",
         )
     };
-    let body = serde_json::json!({ "type": problem_type, "title": title, "status": status.as_u16(), "detail": detail });
-    (
-        status,
-        [(axum::http::header::CONTENT_TYPE, "application/problem+json")],
-        body.to_string(),
-    )
-        .into_response()
+    problem(status, problem_type, title, detail, None)
 }
 
 /// The 503 `General.ServiceUnavailable` body for a dependency that is unreachable right now.
 pub fn service_unavailable(detail: &str) -> Response {
-    let status = StatusCode::SERVICE_UNAVAILABLE;
-    (
-        status,
-        [(header::CONTENT_TYPE, "application/problem+json")],
-        Json(ProblemDetailsPayload {
-            problem_type: "https://tools.ietf.org/html/rfc7231#section-6.6.4",
-            title: "General.ServiceUnavailable".into(),
-            status: status.as_u16(),
-            detail: detail.into(),
-            errors: None,
-        }),
+    problem(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "https://tools.ietf.org/html/rfc7231#section-6.6.4",
+        "General.ServiceUnavailable",
+        detail,
+        None,
     )
-        .into_response()
 }
 
 /// Spec 5.1: a JSON `null` for a string field means `""`. Use with `#[serde(default, deserialize_with = ...)]`.
@@ -264,12 +292,6 @@ pub fn parse_uuid_param(raw: &str, name: &str) -> Result<Uuid, Response> {
         ))
     })
 }
-
-pub type RawIdPath = Path<String>;
-
-// ---------------------------------------------------------------------------
-// Rate limiting (anonymous login and register)
-// ---------------------------------------------------------------------------
 
 struct FixedWindow {
     start: Instant,
@@ -503,16 +525,13 @@ pub async fn rate_limit(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Routing that remembers its endpoints, so the OpenAPI document is generated, not hand-written
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiRoute {
     pub method: &'static str,
     pub path: String,
 }
 
+/// A router that remembers its endpoints, so the OpenAPI document is generated from them.
 pub struct ApiRouter<S = ()> {
     router: Router<S>,
     routes: Vec<ApiRoute>,
@@ -755,7 +774,6 @@ mod tests {
         perms.insert("orders:read".to_string());
         let principal = AuthenticatedPrincipal {
             user_id: Uuid::now_v7(),
-            identity_id: "id-1".into(),
             email: Some("a@b.io".into()),
             permissions: perms,
         };
@@ -843,6 +861,67 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["title"], "General.Validation");
         assert_eq!(json["errors"][0]["code"], "Request.InvalidQuery");
+    }
+
+    #[tokio::test]
+    async fn nul_and_invalid_utf8_in_request_text_are_unreadable() {
+        type Fields = serde_json::Value;
+        for body in [
+            r#"{"name":"a\u0000b"}"#,
+            r#"{"items":[{"sku":"\u0000"}]}"#,
+            r#"{"name":"\ud800"}"#,
+        ] {
+            let response = parse_json::<Fields>(body.as_bytes()).expect_err(body);
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(json["errors"][0]["code"], "Request.InvalidJson");
+        }
+        for body in [r#"{"name":"a\\u0000b"}"#, r#"{"password":"a\u0000b"}"#] {
+            assert!(parse_json::<Fields>(body.as_bytes()).is_ok(), "{body}");
+        }
+
+        for (query, storable) in [
+            ("search=caf%C3%A9+x&page=2", true),
+            ("search=%2500&x=%zz%", true),
+            ("search=a%00b", false),
+            ("search=%FF", false),
+        ] {
+            assert_eq!(is_storable_query(query), storable, "{query}");
+        }
+    }
+
+    #[test]
+    fn the_cause_of_a_500_is_logged() {
+        #[derive(Clone, Default)]
+        struct Output(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Output {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let output = Output::default();
+        let writer = output.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            api_problem(AppError::failure(
+                "Orders.Load",
+                "column status does not exist",
+            ));
+        });
+        let logged = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        assert!(logged.contains("ERROR"), "{logged}");
+        assert!(logged.contains("Orders.Load"), "{logged}");
+        assert!(logged.contains("column status does not exist"), "{logged}");
     }
 
     #[tokio::test]
@@ -979,14 +1058,6 @@ pub mod json_decimal {
 
     /// Parses the text of a JSON number token; `None` for anything else.
     pub fn parse(token: &str) -> Option<Decimal> {
-        let token = token.trim();
-        let is_number = token
-            .bytes()
-            .next()
-            .is_some_and(|b| b == b'-' || b.is_ascii_digit());
-        if !is_number {
-            return None;
-        }
         if token.contains(['e', 'E']) {
             Decimal::from_scientific(token).ok()
         } else {
