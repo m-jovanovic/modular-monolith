@@ -5,7 +5,6 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -13,10 +12,7 @@ import (
 
 // A new installation without demo data gets its first administrator from the configuration.
 func TestFirstAdministrator(t *testing.T) {
-	dbURL := os.Getenv("APP_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("APP_TEST_DATABASE_URL not set")
-	}
+	dbURL := testDatabase(t, "first_admin")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	pool, err := connectPoolWithRetry(ctx, dbURL, 10*time.Second)
@@ -24,7 +20,9 @@ func TestFirstAdministrator(t *testing.T) {
 		t.Fatalf("connectPoolWithRetry failed: %v", err)
 	}
 	defer pool.Close()
-	resetAllSchemas(t, ctx, pool)
+	// It reads what the process logs, so it does not run in parallel with the other tests.
+	previousLogger := slog.Default()
+	defer slog.SetDefault(previousLogger)
 
 	const email, password = "owner@example.com", "Owner!Passw0rd"
 	start := func(email, password string) (http.Handler, string) {

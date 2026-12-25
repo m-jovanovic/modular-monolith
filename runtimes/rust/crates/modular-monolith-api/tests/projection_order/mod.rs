@@ -29,14 +29,14 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{default_test_config, test_db_url, wait_for_async_drain, DB_TEST_LOCK};
+use super::{default_test_config, wait_for_async_drain, TestDatabase};
 
 #[tokio::test]
 async fn projections_end_in_the_same_state_whichever_order_their_events_are_handled_in() {
-    let Some(db_url) = test_db_url() else {
+    let Some(db) = TestDatabase::create("projection_order").await else {
         return;
     };
-    let _guard = DB_TEST_LOCK.lock().await;
+    let db_url = db.url.clone();
     let mut cfg = default_test_config(db_url);
     cfg.seed_demo_data = false;
     let app = build_app(cfg).await.expect("build app");

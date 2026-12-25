@@ -47,6 +47,11 @@ modular-monolith-modules = { path = "crates/modules" }
 lto = "fat"
 codegen-units = 1
 
+# Backtraces keep file and line numbers. Full debug info costs far more CPU, memory and disk in every build; when a
+# debugger has to show variables, build with CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
 # Keep Argon2id hashing fast in debug/test & CI conformance builds without weakening parameters.
 [profile.dev.package.argon2]
 opt-level = 3
