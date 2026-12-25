@@ -86,3 +86,4 @@ public partial class Program
     {
     }
 }
+// CI timing measurement: this line only invalidates the build caches.

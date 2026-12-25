@@ -6,3 +6,4 @@ pub mod inventory;
 pub mod orders;
 pub mod shipments;
 pub mod users;
+// CI timing measurement: this line only invalidates the build caches.
