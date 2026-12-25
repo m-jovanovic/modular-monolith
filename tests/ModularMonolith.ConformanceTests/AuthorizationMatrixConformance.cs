@@ -66,6 +66,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
             (HttpMethod.Post, $"/api/catalog/products/{id}/publish", "catalog:modify", null),
             (HttpMethod.Post, $"/api/catalog/products/{id}/discontinue", "catalog:modify", null),
 
+            (HttpMethod.Get, "/api/inventory/overview", null, null),
             (HttpMethod.Get, "/api/inventory/stock", null, null),
             (HttpMethod.Get, $"/api/inventory/stock/{id}", null, null),
             (HttpMethod.Get, "/api/inventory/movements", "inventory:read", null),
