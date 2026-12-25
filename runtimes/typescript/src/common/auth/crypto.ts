@@ -4,12 +4,12 @@ import { argon2, type Argon2Parameters, randomBytes, timingSafeEqual } from "nod
 
 const runArgon2 = promisify(argon2);
 
-// Node runs a hash on a libuv pool thread, for tens of milliseconds. The WebCrypto calls that sign and verify every JWT,
-// DNS lookups and file access need the same threads, so one stays free of hashes; the rest wait here. libuv has 4 threads
-// unless told otherwise before their first use, so ask for a fifth: 4 hashes at once is what Node did without a limit.
-process.env["UV_THREADPOOL_SIZE"] ??= "5";
-const LIBUV_THREADS = Number(process.env["UV_THREADPOOL_SIZE"]) || 1;
-const MAX_RUNNING_HASHES = Math.max(1, Math.min(availableParallelism(), LIBUV_THREADS - 1));
+// Node runs a hash on a libuv pool thread (4 by default), for tens of milliseconds. The WebCrypto calls that sign and
+// verify every JWT, DNS lookups and file access need the same threads. In libuv's queue they would wait behind every hash
+// of a burst, so only as many hashes as there are threads go there and the rest wait here: a JWT waits for one at most.
+// A thread kept free of hashes would spare it that wait too, but makes sign-ins about 20% slower.
+const LIBUV_THREADS = process.env["UV_THREADPOOL_SIZE"] === undefined ? 4 : Number(process.env["UV_THREADPOOL_SIZE"]) || 1;
+const MAX_RUNNING_HASHES = Math.max(1, Math.min(availableParallelism(), LIBUV_THREADS));
 let runningHashes = 0;
 const waitingHashes: (() => void)[] = [];
 

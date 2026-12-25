@@ -92,7 +92,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(await hasher.verify("OtherPassword", randomHashed), false);
   });
 
-  it("a burst of password hashes leaves a libuv thread for JWT verification and finishes in order", async () => {
+  it("a burst of password hashes does not hold up JWT verification and finishes in order", async () => {
     const hasher = new Argon2idPasswordHasher();
     const jwt = new HmacJwtProvider({
       issuer: "test-issuer",
