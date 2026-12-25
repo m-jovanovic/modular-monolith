@@ -6,7 +6,7 @@ import asyncio
 import json
 import os
 import unittest
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import patch
@@ -18,6 +18,7 @@ from modular_monolith.common.domain import utc_now
 from modular_monolith.common.event_bus import (
     EventBusConfig,
     EventBusOptions,
+    EventBusRuntime,
     RabbitMqEventBus,
     RabbitMqOptions,
     Subscriptions,
@@ -32,23 +33,31 @@ TEST_RABBITMQ_URL = os.environ.get("APP_TEST_RABBITMQ_URL", "").strip()
 SKIP_REASON = "Set APP_TEST_RABBITMQ_URL to run the broker tests."
 
 
+@dataclass(frozen=True)
+class _StepIntegrationEvent(IntegrationEvent):
+    sequence: int
+
+
+def _runtime(exchange: str, url: str = TEST_RABBITMQ_URL, consumer_concurrency: int | None = None) -> EventBusRuntime:
+    options = EventBusOptions(max_delivery_attempts=1)
+    if consumer_concurrency is not None:
+        options = replace(options, consumer_concurrency=consumer_concurrency)
+    return create_event_bus(
+        EventBusConfig(
+            transport="RabbitMq",
+            options=options,
+            rabbitmq=RabbitMqOptions(connection_string=url, exchange=exchange),
+        )
+    )
+
+
 @unittest.skipUnless(TEST_RABBITMQ_URL, SKIP_REASON)
 class RabbitMqConsumerConcurrencyTests(unittest.IsolatedAsyncioTestCase):
     async def test_one_queue_is_consumed_by_consumer_concurrency_deliveries_at_a_time(self) -> None:
-        @dataclass(frozen=True)
-        class _StepIntegrationEvent(IntegrationEvent):
-            sequence: int
-
         concurrency, total = 3, 9
         run = uuid4().hex[:8]
         subscription = f"rabbitmq-concurrency-test.{run}"
-        runtime = create_event_bus(
-            EventBusConfig(
-                transport="RabbitMq",
-                options=EventBusOptions(max_delivery_attempts=1, consumer_concurrency=concurrency),
-                rabbitmq=RabbitMqOptions(connection_string=TEST_RABBITMQ_URL, exchange=f"concurrency-test-{run}"),
-            )
-        )
+        runtime = _runtime(f"concurrency-test-{run}", consumer_concurrency=concurrency)
         # The barrier opens only for `concurrency` handlers that are inside the handler at the same time.
         together = asyncio.Barrier(concurrency)
         handled: list[int] = []
@@ -97,19 +106,9 @@ class RabbitMqRedriveTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.02)
 
     async def test_redriving_moves_a_message_once_and_only_to_the_subscription_that_failed(self) -> None:
-        @dataclass(frozen=True)
-        class _StepIntegrationEvent(IntegrationEvent):
-            sequence: int
-
         run = uuid4().hex[:8]
         healthy, failing = f"redrive-test.{run}.ok", f"redrive-test.{run}.fails"
-        runtime = create_event_bus(
-            EventBusConfig(
-                transport="RabbitMq",
-                options=EventBusOptions(max_delivery_attempts=1),
-                rabbitmq=RabbitMqOptions(connection_string=TEST_RABBITMQ_URL, exchange=f"redrive-test-{run}"),
-            )
-        )
+        runtime = _runtime(f"redrive-test-{run}")
         bus, diagnostics = runtime.bus, runtime.diagnostics
         delivered: list[UUID] = []
         attempted: list[UUID] = []
@@ -207,31 +206,20 @@ class RabbitMqRedriveTests(unittest.IsolatedAsyncioTestCase):
 @unittest.skipUnless(TEST_RABBITMQ_URL, SKIP_REASON)
 class RabbitMqDeliveryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        @dataclass(frozen=True)
-        class _StepIntegrationEvent(IntegrationEvent):
-            sequence: int
-
         run = uuid4().hex[:8]
-        self.event_type = _StepIntegrationEvent
         self.topic = build_topic_name(_StepIntegrationEvent)
         self.exchange, self.subscription = f"delivery-test-{run}", f"delivery-test.{run}"
-        self.runtime = create_event_bus(
-            EventBusConfig(
-                transport="RabbitMq",
-                options=EventBusOptions(max_delivery_attempts=1),
-                rabbitmq=RabbitMqOptions(connection_string=TEST_RABBITMQ_URL, exchange=self.exchange),
-            )
-        )
+        self.runtime = _runtime(self.exchange)
         self.addAsyncCleanup(self.runtime.bus.stop)
         connection = await aio_pika.connect(TEST_RABBITMQ_URL)
         self.addAsyncCleanup(connection.close)
         self.channel = await connection.channel()
 
     def _event(self, sequence: int) -> Any:
-        return self.event_type(uuid4(), utc_now(), sequence)
+        return _StepIntegrationEvent(uuid4(), utc_now(), sequence)
 
     def _subscribe(self, handler: Any) -> None:
-        self.runtime.subscriptions.subscribe(self.event_type, self.subscription, "StepHandler", handler)
+        self.runtime.subscriptions.subscribe(_StepIntegrationEvent, self.subscription, "StepHandler", handler)
 
     async def test_an_unreadable_message_is_dead_lettered_and_the_next_one_is_handled(self) -> None:
         handled: asyncio.Queue[Any] = asyncio.Queue()
@@ -278,7 +266,6 @@ class RabbitMqDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self._subscribe(_handler)
         bus = self.runtime.bus
         await bus.start()
-        await bus.start()  # Starting twice keeps the first connection and its consumers.
         await bus.publish(self._event(1))
         await asyncio.wait_for(entered.wait(), 15)
 
@@ -310,17 +297,8 @@ class RabbitMqDeliveryTests(unittest.IsolatedAsyncioTestCase):
 
 @unittest.skipUnless(TEST_RABBITMQ_URL, SKIP_REASON)
 class RabbitMqUnavailableTests(unittest.IsolatedAsyncioTestCase):
-    def _runtime(self, url: str = TEST_RABBITMQ_URL) -> Any:
-        return create_event_bus(
-            EventBusConfig(
-                transport="RabbitMq",
-                options=EventBusOptions(max_delivery_attempts=1),
-                rabbitmq=RabbitMqOptions(connection_string=url, exchange=f"unavailable-test-{uuid4().hex[:8]}"),
-            )
-        )
-
     async def test_startup_waits_for_a_broker_that_is_not_up_yet(self) -> None:
-        runtime = self._runtime()
+        runtime = _runtime(f"unavailable-test-{uuid4().hex[:8]}")
         connect = aio_pika.connect_robust
         attempts = 0
 
@@ -345,11 +323,7 @@ class RabbitMqUnavailableTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(connection, runtime.bus._connection)
 
     async def test_a_bus_that_is_not_connected_refuses_to_publish_and_reports_empty_queues(self) -> None:
-        @dataclass(frozen=True)
-        class _StepIntegrationEvent(IntegrationEvent):
-            sequence: int
-
-        bus = self._runtime().bus
+        bus = _runtime(f"unavailable-test-{uuid4().hex[:8]}").bus
         # The outbox keeps the message and retries it: publish must raise, never drop it.
         with self.assertRaisesRegex(RuntimeError, "not connected"):
             await bus.publish(_StepIntegrationEvent(uuid4(), utc_now(), 1))

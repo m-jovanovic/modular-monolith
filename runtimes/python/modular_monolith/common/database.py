@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
+import logging
 import re
 import time
 from collections import deque
@@ -12,14 +12,17 @@ from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 from modular_monolith.common.domain import DomainEvent, Entity
-from modular_monolith.common.serialization import encode
+from modular_monolith.common.serialization import encode, from_json, to_json
 from modular_monolith.common.telemetry import current_traceparent
 
 T = TypeVar("T")
 
+logger = logging.getLogger("modular_monolith.database")
+
 
 def create_async_pool(dsn: str, max_size: int = 64) -> Any:
     from psycopg.rows import dict_row
+    from psycopg.types.json import set_json_loads
     from psycopg_pool import AsyncConnectionPool
 
     async def configure(conn: Any) -> None:
@@ -27,11 +30,11 @@ def create_async_pool(dsn: str, max_size: int = 64) -> Any:
         # least recently used one beyond that. The modules issue more distinct statements than that, and a
         # dropped statement has to run five more times before it is prepared again.
         conn.prepared_max = 256
+        # Money in an outbox payload is a JSON number and must not pass through a binary float.
+        set_json_loads(from_json, conn)
 
     return AsyncConnectionPool(
         conninfo=dsn,
-        # All six runtimes cap their connections at 64 (split across worker processes), so they offer
-        # PostgreSQL the same concurrency.
         min_size=min(2, max_size),
         max_size=max_size,
         open=False,
@@ -172,6 +175,7 @@ async def check_schemas_readiness(pool: Any, schemas: Sequence[str]) -> tuple[bo
                 if not healthy:
                     err_msg = f"Schema '{schema_name}' does not exist."
         except Exception as exc:
+            logger.warning("Readiness check of schema '%s' failed: %r", schema_name, exc)
             err_msg = str(exc)
             healthy = False
 
@@ -344,9 +348,20 @@ class ModuleDatabase:
 
         return _wrapped
 
-    async def save_changes(self) -> int:
+    def write(self, sql: str, params: Sequence[Any], entity: Entity | None = None) -> None:
+        """Stages one statement for `save_changes` and tracks `entity`, whose domain events are saved with it.
+        The parameters are read now, not at `save_changes`: change the aggregate before staging it."""
         scope = self.require_scope()
-        ops_count = len(scope.staged_ops)
+        if entity is not None:
+            scope.track(entity)
+
+        async def _op(conn: Any) -> None:
+            await conn.execute(sql, params)
+
+        scope.stage(_op)
+
+    async def save_changes(self) -> None:
+        scope = self.require_scope()
         # The staged writes and the outbox rows travel in one round trip (libpq pipeline mode) instead of
         # one per statement. A staged write that reads its result back (`fetchone`) still gets it at once.
         async with scope.conn.pipeline():
@@ -372,8 +387,6 @@ class ModuleDatabase:
                         await cur.execute(
                             f"INSERT INTO {self._outbox_table} (id, type, content, trace_parent, occurred_on_utc) "
                             "VALUES (%s, %s, %s::jsonb, %s, %s)",
-                            (ev.id, wire, json.dumps(encode(ev)), trace_parent, ev.occurred_on_utc),
+                            (ev.id, wire, to_json(encode(ev)), trace_parent, ev.occurred_on_utc),
                         )
                 scope.wrote_outbox = True
-
-        return ops_count + len(domain_events)

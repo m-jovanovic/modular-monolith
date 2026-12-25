@@ -11,10 +11,11 @@ import time
 import unittest
 import urllib.request
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 from modular_monolith.common.auth import (
@@ -28,8 +29,8 @@ from modular_monolith.common.config import (
     DATABASE_POOL_SIZE,
     OUTBOX_MODULE_COUNT,
     AppSettings,
-    _parse_bool,
-    _parse_int,
+    _env_bool,
+    _env_int,
     effective_outbox_workers,
     is_known_insecure_jwt_secret,
     max_worker_processes,
@@ -48,7 +49,7 @@ from modular_monolith.common.metrics import (
     OUTBOX_DISPATCHED,
     Metrics,
 )
-from modular_monolith.common.serialization import decode, encode
+from modular_monolith.common.serialization import decode, encode, from_json, to_json
 from modular_monolith.common.telemetry import (
     OtlpHttpExporter,
     SpanRecord,
@@ -125,6 +126,7 @@ from modular_monolith.modules.orders.features.mark_order_fulfilment_started impo
     ShipmentFulfilmentStartedIntegrationEventHandler,
 )
 from modular_monolith.modules.orders.features.mark_order_shipped import ShipmentDispatchedIntegrationEventHandler
+from modular_monolith.modules.orders.features.place_order import OrderPlacedDomainEventHandler
 from modular_monolith.modules.orders.features.reject_order_stock import OrderStockRejectedIntegrationEventHandler
 from modular_monolith.modules.orders.features.update_customer_profile import UserProfileUpdatedIntegrationEventHandler
 from modular_monolith.modules.orders.features.upsert_customer import UserRegisteredIntegrationEventHandler
@@ -525,13 +527,17 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
             srv.server_close()
 
     def test_parse_helpers_dsn_and_settings_from_env(self) -> None:
-        self.assertTrue(_parse_bool(None, True))
-        self.assertFalse(_parse_bool("   ", False))
-        self.assertTrue(_parse_bool("yes", False))
-        self.assertFalse(_parse_bool("no", True))
-        self.assertEqual(42, _parse_int(None, 42))
-        self.assertEqual(42, _parse_int("not-int", 42))
-        self.assertEqual(99, _parse_int("99", 42))
+        for raw, flag, number in ((None, True, 42), ("   ", True, 42), ("NO", False, None), ("1", True, 1)):
+            with self.subTest(raw=raw), patch.dict(os.environ, {} if raw is None else {"Setting": raw}, clear=True):
+                self.assertEqual(flag, _env_bool(True, "Setting"))
+                if number is not None:
+                    self.assertEqual(number, _env_int(42, "Setting"))
+        with patch.dict(os.environ, {"Setting": "30d"}, clear=True):
+            for read in (lambda: _env_bool(True, "Setting"), lambda: _env_int(42, "Setting")):
+                with self.assertRaisesRegex(ValueError, "Setting must be"):
+                    read()
+        with self.assertRaisesRegex(ValueError, "SSL Mode"):
+            parse_database_dsn(None, "Host=pg;SSL Mode=Strict")
 
         url = "postgres://modular_monolith:pw@db:5432/modular_monolith"
         self.assertEqual(url, parse_database_dsn(url, "Host=ignored;Database=ignored"))
@@ -1218,6 +1224,7 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
             status_error="err",
         )
         disabled.enqueue(span)
+        self.assertEqual(0, len(disabled._spans))
         await disabled.start()
         await disabled.stop()
 
@@ -1251,23 +1258,23 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
                     end_time_unix_nano=3000,
                 )
             )
-            await asyncio.sleep(0.05)
             await exporter.stop()
 
-        self.assertGreaterEqual(len(posted), 1)
         payload = json.loads(posted[0].decode("utf-8"))
         self.assertEqual(
             "ModularMonolith.Test",
             payload["resourceSpans"][0]["resource"]["attributes"][0]["value"]["stringValue"],
         )
 
-        # Bounded queue + HTTP error swallow
+        # The queue is bounded, and a collector that is down loses the batch without raising.
         exporter2 = OtlpHttpExporter("ModularMonolith.Test", "http://127.0.0.1:4318/v1/traces")
         for _ in range(2050):
             exporter2.enqueue(span)
-        with patch.object(urllib.request, "urlopen", side_effect=OSError("connection refused")):
+        self.assertEqual(2048, len(exporter2._spans))
+        with patch.object(urllib.request, "urlopen", side_effect=OSError("connection refused")) as refused:
             await exporter2.flush()
-            await exporter2.flush()
+        refused.assert_called_once()
+        self.assertEqual(0, len(exporter2._spans))
 
     async def test_otlp_exporter_sends_metrics_and_trace_correlated_logs(self) -> None:
         posted: list[tuple[str, dict[str, Any]]] = []
@@ -2090,6 +2097,60 @@ class SerializationTests(unittest.TestCase):
         self.assertEqual({"id", "occurredOnUtc", "orderNumber"}, set(data))
         self.assertEqual(event, decode(SampleOrderPlacedIntegrationEvent, json.loads(json.dumps(data))))
 
+    def test_event_money_is_read_from_a_number_and_from_a_string(self) -> None:
+        for raw in ("1999.90", '"1999.90"'):
+            with self.subTest(raw=raw):
+                data = {**encode(OrderLineItemContract(uuid4(), "SKU-1", "Item", 1, Decimal("1")))}
+                data["unitPrice"] = json.loads(raw)
+                self.assertEqual(Decimal("1999.90"), decode(OrderLineItemContract, data).unit_price)
+
+
+class EventMoneyTests(unittest.TestCase):
+    def test_event_money_is_written_as_an_exact_json_number(self) -> None:
+        for amount in (Decimal("1999.90"), Decimal("9999999999999999.99")):
+            with self.subTest(amount=amount):
+                line = OrderLineItemContract(uuid4(), "SKU-1", "Item", 1, amount)
+                text = to_json(encode(line))
+                self.assertIn(f'"unitPrice":{amount}', text)
+                self.assertEqual(line, decode(OrderLineItemContract, from_json(text)))
+
+
+class UnhandledExceptionTests(unittest.TestCase):
+    def test_an_unexpected_exception_keeps_cors_and_trace_headers_and_is_counted(self) -> None:
+        from fastapi import FastAPI
+        from fastapi.middleware.cors import CORSMiddleware
+        from fastapi.testclient import TestClient
+
+        from modular_monolith.api import main as api_main
+        from modular_monolith.common.web import register_exception_handlers
+
+        app = FastAPI()
+        register_exception_handlers(app)
+        app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000"])
+        app.add_middleware(api_main.W3cTracingMiddleware)
+
+        @app.get("/boom")
+        async def _boom() -> None:
+            raise TimeoutError
+
+        spans: list[SpanRecord] = []
+        registry = Metrics()
+        set_span_sink(spans.append)
+        self.addCleanup(set_span_sink, None)
+        with (
+            patch.object(api_main, "metrics", registry),
+            self.assertLogs("modular_monolith.web", level="ERROR"),
+            TestClient(app, raise_server_exceptions=False) as client,
+        ):
+            response = client.get("/boom", headers={"Origin": "http://localhost:3000"})
+        self.assertEqual(500, response.status_code)
+        self.assertEqual("Server failure", response.json()["title"])
+        self.assertEqual("http://localhost:3000", response.headers["access-control-allow-origin"])
+        self.assertIn(spans[0].span_id, response.headers["traceparent"])
+        self.assertEqual("TimeoutError", spans[0].status_error)
+        point = registry.collect()[0]["histogram"]["dataPoints"][0]
+        self.assertIn({"key": "http.response.status_code", "value": {"stringValue": "500"}}, point["attributes"])
+
 
 class RabbitMqHeaderTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_trace_header_does_not_block_an_otherwise_valid_delivery(self) -> None:
@@ -2103,6 +2164,15 @@ class RabbitMqHeaderTests(unittest.IsolatedAsyncioTestCase):
         message = SimpleNamespace(body=json.dumps(encode(event)).encode(), headers={"traceparent": b"\xff"})
         self.assertTrue(await runtime.bus._handle(runtime.subscriptions.all()[0], message))
         handler.assert_awaited_once_with(event)
+
+    async def test_event_money_is_published_as_a_json_number(self) -> None:
+        bus = create_event_bus(EventBusConfig(transport="RabbitMq")).bus
+        bus._exchange = AsyncMock()
+        price = Decimal("90071992547409.93")
+        await bus.publish(ProductPublishedIntegrationEvent(uuid4(), utc_now(), uuid4(), "SKU-1", "Item", price, "USD"))
+        body = json.loads(bus._exchange.publish.await_args.args[0].body, parse_float=Decimal)
+        self.assertEqual(price, body["unitPrice"])
+        self.assertIsInstance(body["unitPrice"], Decimal)
 
 
 def _in_memory_bus(attempts: int = 3, consumer_concurrency: int = 4) -> Any:
@@ -2228,9 +2298,7 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
             with self.assertLogs("modular_monolith.event_bus", level="WARNING"):
                 again = await diagnostics.replay_dead_letter(dead_letters[0].id)
             self.assertEqual(
-                Error.conflict(
-                    "EventBus.ReplayFailed", "The handler failed again: Downstream schema unavailable"
-                ),
+                Error.conflict("EventBus.ReplayFailed", "The handler failed again: Downstream schema unavailable"),
                 again.error,
             )
             # A failed replay keeps the dead letter and its id.
@@ -2456,7 +2524,7 @@ class ReviewFixesTests(unittest.TestCase):
     """Exact money, column limits and the cancellation Shipments decides."""
 
     @staticmethod
-    def _order(unit_price: Decimal, quantity: int = 1) -> Result[Order]:
+    def _order(unit_price: Decimal, quantity: int = 1, recipient_name: str | None = None) -> Result[Order]:
         return Order.create(
             customer_id=uuid4(),
             customer_name="Ada Lovelace",
@@ -2468,6 +2536,7 @@ class ReviewFixesTests(unittest.TestCase):
             currency="GBP",
             line_snapshots=[OrderLineSnapshot(uuid4(), "SKU-1", "Item", quantity, unit_price)],
             utc_now=utc_now(),
+            recipient_name=recipient_name,
         )
 
     def test_exact_json_body_reads_numbers_from_their_text(self) -> None:
@@ -2506,6 +2575,59 @@ class ReviewFixesTests(unittest.TestCase):
         self.assertTrue(too_large.is_failure)
         self.assertEqual("Orders.AmountTooLarge", too_large.error.code)
         self.assertTrue(self._order(Decimal("9999999999999999.99")).is_success)
+
+    def test_the_order_placed_event_names_the_buyer_and_the_recipient(self) -> None:
+        for recipient, expected in ((" Grace Hopper ", "Grace Hopper"), ("  ", "Ada Lovelace")):
+            with self.subTest(recipient=recipient):
+                bus = _RecordingEventBus()
+                order = self._order(Decimal("10"), recipient_name=recipient).value
+                asyncio.run(OrderPlacedDomainEventHandler(bus).handle(order.domain_events[0]))  # type: ignore[arg-type]
+                event = encode(bus.events[0])
+                self.assertEqual(("Ada Lovelace", expected), (event["customerName"], event["recipientName"]))
+
+                reserve = AsyncMock(return_value=Result.success())
+                handler = InvOrderPlacedHandler(SimpleNamespace(handle=reserve))  # type: ignore[arg-type]
+                asyncio.run(handler.handle(decode(OrderPlacedIntegrationEvent, event)))
+                self.assertEqual(expected, reserve.await_args.args[0].recipient_name)
+
+                # An event written without the field still reserves, for the buyer.
+                del event["recipientName"]
+                asyncio.run(handler.handle(decode(OrderPlacedIntegrationEvent, event)))
+                self.assertEqual("Ada Lovelace", reserve.await_args.args[0].recipient_name)
+
+    def test_purchase_order_times_are_utc_and_end_in_z(self) -> None:
+        from fastapi import APIRouter, FastAPI
+        from fastapi.testclient import TestClient
+
+        from modular_monolith.modules.inventory.features.get_purchase_orders import (
+            ListPurchaseOrdersHandler,
+            register_list_purchase_orders,
+        )
+        from modular_monolith.modules.inventory.features.permissions import INVENTORY_MODIFY
+
+        created = datetime(2026, 1, 2, 5, 4, 5, tzinfo=timezone(timedelta(hours=2)))
+        row = {
+            "id": uuid4(),
+            "productId": uuid4(),
+            "sku": "SKU-1",
+            "productName": "Item",
+            "supplier": "Acme",
+            "orderedQuantity": 5,
+            "receivedQuantity": 0,
+            "status": "Pending",
+            "createdAtUtc": created,
+            "updatedAtUtc": created.astimezone(UTC),
+        }
+        router = APIRouter()
+        db = SimpleNamespace(fetch_page=AsyncMock(return_value=(1, [row])))
+        register_list_purchase_orders(router, ListPurchaseOrdersHandler(db).handle)  # type: ignore[arg-type]
+        app = FastAPI()
+        app.include_router(router)
+        auth = AuthContext(uuid4(), "id", "a@example.com", frozenset({INVENTORY_MODIFY}))
+        app.state.auth_resolver = AsyncMock(return_value=auth)
+        item = TestClient(app).get("/api/inventory/purchase-orders").json()["items"][0]
+        self.assertEqual("2026-01-02T03:04:05Z", item["createdAtUtc"])
+        self.assertEqual("2026-01-02T03:04:05Z", item["updatedAtUtc"])
 
     def test_cancel_waits_for_shipments(self) -> None:
         order = self._order(Decimal("10")).value
@@ -2550,6 +2672,69 @@ class ReviewFixesTests(unittest.TestCase):
         self.assertTrue(picking.start_picking(now).is_success)
         self.assertIsNone(OrderCancellation.decide(picking.order_id, "ORD-2", picking, now))
         self.assertEqual(ShipmentStatus.PICKING, picking.status)
+
+
+class ModuleRequestRulesTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_field_reports_its_length_before_its_format(self) -> None:
+        from modular_monolith.modules.users.features.register_user import (
+            RegisterUserCommand,
+            RegisterUserCommandHandler,
+        )
+
+        handler = RegisterUserCommandHandler(None, utc_now, None)  # type: ignore[arg-type]
+        res = await handler.handle(RegisterUserCommand("a" * 300, "LongEnough1!", "Ada", "Lovelace"))
+        assert isinstance(res.error, ValidationError)
+        self.assertEqual(["Email.MaxLength"], [e.code for e in res.error.errors])
+
+    def test_formats_are_checked_on_the_text_as_sent(self) -> None:
+        pattern = re.compile(r"^[a-z-]+$")
+        for value in (" ab ", "ab\n"):
+            self.assertIsNotNone(Validator().matches("Slug", value, pattern).build_error(), value)
+        for email, valid in (("ops@localhost", True), ("@example.com", False), ("ops@", False), ("a@b@c", False)):
+            self.assertEqual(valid, Validator().email("Email", email).build_error() is None, email)
+
+    def test_unit_price_limits_apply_after_rounding_to_cents(self) -> None:
+        from modular_monolith.modules.catalog.features.validation import check_unit_price
+
+        for price, code in (
+            ("9999999999999999.991", None),
+            ("9999999999999999.996", "UnitPrice.LessThanOrEqual"),
+            ("1e999", "UnitPrice.LessThanOrEqual"),
+            ("0.001", "UnitPrice.GreaterThan"),
+            ("-1", "UnitPrice.GreaterThan"),
+        ):
+            err = check_unit_price(Validator(), Decimal(price)).build_error()
+            self.assertEqual([code] if code else [], [e.code for e in err.errors] if err else [], price)
+
+    def test_order_placed_names_the_customer_and_the_recipient(self) -> None:
+        line = OrderLineSnapshot(uuid4(), "SKU-1", "Item", 1, Decimal("1.00"))
+        for recipient, expected in (("Warehouse Dock 4", "Warehouse Dock 4"), (None, "Ada Lovelace")):
+            order = Order.create(
+                uuid4(), "Ada Lovelace", "ada@example.com", "Street", "City", "Country", "1000", "USD", [line],
+                utc_now(), recipient_name=recipient,
+            ).value  # fmt: skip
+            event = order.domain_events[0]
+            self.assertEqual(("Ada Lovelace", expected), (event.customer_name, event.recipient_name))
+
+    def test_an_unreadable_price_from_an_anonymous_caller_is_401(self) -> None:
+        from fastapi import APIRouter, FastAPI
+        from fastapi.testclient import TestClient
+
+        from modular_monolith.common.web import register_exception_handlers
+        from modular_monolith.modules.catalog.features.update_product_price import (
+            register_update_product_price_endpoint,
+        )
+
+        async def anonymous(_request: object) -> None:
+            return None
+
+        app, router = FastAPI(), APIRouter()
+        app.state.auth_resolver = anonymous
+        register_exception_handlers(app)
+        register_update_product_price_endpoint(router, AsyncMock())
+        app.include_router(router)
+        response = TestClient(app).put(f"/api/catalog/products/{uuid4()}/price", json={"unitPrice": "x"})
+        self.assertEqual(401, response.status_code)
 
 
 if __name__ == "__main__":

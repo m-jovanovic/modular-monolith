@@ -50,9 +50,6 @@ class ReceivePurchaseOrderHandler:
         if prior is not None:
             return Result.success() if prior == cmd.quantity else Result.failure(REFERENCE_CONFLICT)
         now = self.clock()
-        result = order.receive(cmd.quantity, now)
-        if result.is_failure:
-            return result
         items = await self.db.get_by_product_ids_for_update([order.product_id])
         item = items.get(order.product_id)
         if item is None:
@@ -61,6 +58,9 @@ class ReceivePurchaseOrderHandler:
             return Result.failure(DISCONTINUED)
         if item.quantity_on_hand > 2_147_483_647 - cmd.quantity:
             return Result.failure(STOCK_LIMIT)
+        result = order.receive(cmd.quantity, now)
+        if result.is_failure:
+            return result
         movement = item.restock(cmd.quantity, reference, now)
         if movement.is_failure:
             return Result.failure(movement.error)

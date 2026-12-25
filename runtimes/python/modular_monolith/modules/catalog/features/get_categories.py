@@ -10,8 +10,7 @@ from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
 
 from modular_monolith.common.database import PostgresQueryExecutor
-from modular_monolith.common.domain import Result
-from modular_monolith.common.web import format_utc, problem_response
+from modular_monolith.common.web import format_utc
 
 
 @dataclass(frozen=True)
@@ -45,32 +44,18 @@ class GetCategoriesQueryHandler:
     def __init__(self, db: PostgresQueryExecutor) -> None:
         self._db = db
 
-    async def handle(self) -> Result[list[CategoryResponse]]:
+    async def handle(self) -> list[CategoryResponse]:
         rows = await self._db.fetch_all(self._SQL)
-        return Result.success(
-            [
-                CategoryResponse(
-                    id=r["id"],
-                    slug=r["slug"],
-                    name=r["name"],
-                    description=r["description"],
-                    product_count=int(r["product_count"]),
-                    created_at_utc=r["created_at_utc"],
-                )
-                for r in rows
-            ]
-        )
+        return [CategoryResponse(**r) for r in rows]
 
 
 def register_get_categories_endpoint(
-    router: APIRouter, handler: Callable[[], Awaitable[Result[list[CategoryResponse]]]]
+    router: APIRouter, handler: Callable[[], Awaitable[list[CategoryResponse]]]
 ) -> None:
     @router.get("/api/catalog/categories")
     async def get_categories() -> Response:
-        res = await handler()
-        if res.is_failure:
-            return problem_response(res.error)
-        return JSONResponse(status_code=200, content=[serialize_category(c) for c in res.value])
+        categories = await handler()
+        return JSONResponse(status_code=200, content=[serialize_category(c) for c in categories])
 
 
 def serialize_category(c: CategoryResponse) -> dict[str, Any]:

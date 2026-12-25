@@ -4,11 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from uuid import UUID
 
-from modular_monolith.common.domain import new_uuid
-
-
-def _round_money(val: Decimal) -> Decimal:
-    return val.quantize(Decimal("0.01"))
+from modular_monolith.common.domain import new_uuid, round_money
 
 
 @dataclass(frozen=True)
@@ -39,5 +35,5 @@ class OrderItem:
             product_name=product_name,
             quantity=quantity,
             unit_price=unit_price,
-            line_total=_round_money(unit_price * quantity),
+            line_total=round_money(unit_price * quantity),
         )
