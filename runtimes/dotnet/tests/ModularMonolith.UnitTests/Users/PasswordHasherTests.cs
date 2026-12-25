@@ -57,6 +57,17 @@ public sealed class PasswordHasherTests
             new HashingThreads(1), () => Thread.CurrentThread.IsThreadPoolThread, CancellationToken.None));
 
     [Fact]
+    public async Task RunAsync_WhenAHashThrows_ReportsItAndKeepsTheThread()
+    {
+        HashingThreads oneThread = new(1);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => PasswordHasher.RunAsync<bool>(
+            oneThread, () => throw new InvalidOperationException(), CancellationToken.None));
+
+        Assert.True(await PasswordHasher.RunAsync(oneThread, () => true, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task RunAsync_WhenCancelled_SkipsAWaitingHashAndFinishesARunningOne()
     {
         HashingThreads oneThread = new(1);

@@ -131,6 +131,16 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.ok(await hasher.verify("SuperSecret#99", await behind));
   });
 
+  it("a password hash that fails gives its slot back", async () => {
+    const hasher = new Argon2idPasswordHasher();
+    // Sixteen lanes need at least 128 KiB, so OpenSSL refuses this one.
+    const refused = `$argon2id$v=19$m=8,t=1,p=16$${"A".repeat(22)}$${"A".repeat(43)}`;
+    for (const result of await Promise.allSettled(Array.from({ length: 8 }, () => hasher.verify("SuperSecret#99", refused)))) {
+      assert.equal(result.status, "rejected");
+    }
+    assert.ok(await hasher.verify("SuperSecret#99", await hasher.hash("SuperSecret#99")));
+  });
+
   it("HS512 JWT signs and validates claims, roles, audience, issuer, nbf, and mandatory exp via jose", async () => {
     const testSecret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-unit";
     const jwt = new HmacJwtProvider({
