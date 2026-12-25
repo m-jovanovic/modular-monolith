@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -28,10 +27,8 @@ import (
 // TestReviewHardening covers idempotent order placement, the cancel/dispatch race, concurrent shipment
 // transitions, message retention and the customer permission set.
 func TestReviewHardening(t *testing.T) {
-	dbURL := os.Getenv("APP_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("APP_TEST_DATABASE_URL not set")
-	}
+	t.Parallel()
+	dbURL := testDatabase(t, "hardening")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	pool, err := connectPoolWithRetry(ctx, dbURL, 10*time.Second)
@@ -39,7 +36,6 @@ func TestReviewHardening(t *testing.T) {
 		t.Fatalf("connectPoolWithRetry failed: %v", err)
 	}
 	defer pool.Close()
-	resetAllSchemas(t, ctx, pool)
 	cfg := baseTestConfig(dbURL)
 	cfg.EventBusTransport = "InMemory"
 	cfg.OutboxRetentionDays = 7
@@ -385,10 +381,8 @@ func TestReviewHardening(t *testing.T) {
 // TestRowLocksUniqueRacesAndLimits covers the locked Catalog and role-change commands, unique-index races that
 // must answer 409, the request body limit, price and currency defaults, and stock rejections of many lines.
 func TestRowLocksUniqueRacesAndLimits(t *testing.T) {
-	dbURL := os.Getenv("APP_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("APP_TEST_DATABASE_URL not set")
-	}
+	t.Parallel()
+	dbURL := testDatabase(t, "row_locks")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	pool, err := connectPoolWithRetry(ctx, dbURL, 10*time.Second)
@@ -396,7 +390,6 @@ func TestRowLocksUniqueRacesAndLimits(t *testing.T) {
 		t.Fatalf("connectPoolWithRetry failed: %v", err)
 	}
 	defer pool.Close()
-	resetAllSchemas(t, ctx, pool)
 	cfg := baseTestConfig(dbURL)
 	cfg.EventBusTransport = "InMemory"
 	app, err := newApp(ctx, pool, cfg)
