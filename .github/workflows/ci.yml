@@ -721,7 +721,10 @@ jobs:
           file: runtimes/${{ matrix.runtime }}/Dockerfile
           tags: modular-monolith-api-${{ matrix.runtime }}:conformance-${{ steps.tag.outputs.hash }}
           load: true
-          build-args: ${{ matrix.runtime == 'rust' && 'CARGO_PROFILE=ci' || (matrix.runtime == 'dotnet' && 'RUN_ANALYZERS=false' || '') }}
+          build-args: |
+            ${{ matrix.runtime == 'rust' && 'CARGO_PROFILE=ci' || '' }}
+            ${{ matrix.runtime == 'dotnet' && 'RUN_ANALYZERS=false' || '' }}
+            ${{ matrix.runtime == 'dotnet' && 'READY_TO_RUN=false' || '' }}
           cache-from: type=gha,scope=modular-monolith-docker-${{ matrix.runtime }}
           # Only main saves the cache. A pull request's copy is readable by its own reruns alone, takes 10 to 15 s to
           # export and evicts caches that every branch reads.
