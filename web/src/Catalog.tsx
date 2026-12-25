@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { api, type Product } from './api';
 import {
@@ -17,6 +17,33 @@ import {
   type ScreenProps
 } from './ui';
 import { latest, onePage, shown, typingPause, useList } from './workspace';
+
+const ProductRow = memo(function ProductRow({
+  product: p,
+  open
+}: {
+  product: Product;
+  open: (p: Product) => void;
+}) {
+  return (
+    <tr>
+      <td>
+        <button className="product-cell" onClick={() => open(p)}>
+          <ProductMark sku={p.sku} />
+          <span>
+            <strong>{p.name}</strong>
+            <small className="mono">{p.sku}</small>
+          </span>
+        </button>
+      </td>
+      <td>{p.categoryName}</td>
+      <td className="numeric">{money(p.unitPrice, p.currency)}</td>
+      <td>
+        <Badge status={p.status} />
+      </td>
+    </tr>
+  );
+});
 
 export default function Catalog({ version, token, can, done }: ScreenProps) {
   const [active, setActive] = useState<Product | 'category' | 'new' | null>(null);
@@ -113,22 +140,7 @@ export default function Catalog({ version, token, can, done }: ScreenProps) {
             </thead>
             <tbody>
               {products.map((p) => (
-                <tr key={p.id}>
-                  <td>
-                    <button className="product-cell" onClick={() => setActive(p)}>
-                      <ProductMark sku={p.sku} />
-                      <span>
-                        <strong>{p.name}</strong>
-                        <small className="mono">{p.sku}</small>
-                      </span>
-                    </button>
-                  </td>
-                  <td>{p.categoryName}</td>
-                  <td className="numeric">{money(p.unitPrice, p.currency)}</td>
-                  <td>
-                    <Badge status={p.status} />
-                  </td>
-                </tr>
+                <ProductRow key={p.id} product={p} open={setActive} />
               ))}
             </tbody>
           </table>

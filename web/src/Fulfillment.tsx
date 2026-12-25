@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { api, type Order, type Product, type Shipment } from './api';
 import {
@@ -291,6 +291,52 @@ function ShipmentDetail({ shipment: s, token, can, done }: ScreenProps & { shipm
   );
 }
 
+const ShipmentRow = memo(function ShipmentRow({
+  shipment: s,
+  open
+}: {
+  shipment: Shipment;
+  open: (s: Shipment) => void;
+}) {
+  return (
+    <tr>
+      <td>
+        <RowLink onClick={() => open(s)}>{s.shipmentNumber}</RowLink>
+        <small>{s.orderNumber}</small>
+      </td>
+      <td>{s.recipientName}</td>
+      <td>
+        {s.shippingCity}, {s.shippingCountry}
+      </td>
+      <td>
+        <Badge status={s.status} />
+      </td>
+    </tr>
+  );
+});
+
+const OrderRow = memo(function OrderRow({
+  order: o,
+  open
+}: {
+  order: Order;
+  open: (o: Order) => void;
+}) {
+  return (
+    <tr>
+      <td>
+        <RowLink onClick={() => open(o)}>{o.orderNumber}</RowLink>
+        <small>{date(o.createdAtUtc)}</small>
+      </td>
+      <td>{o.customerName}</td>
+      <td>{money(o.totalAmount, o.currency)}</td>
+      <td>
+        <Badge status={o.status} />
+      </td>
+    </tr>
+  );
+});
+
 export default function Fulfillment({ shipping, ...props }: ScreenProps & { shipping: boolean }) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState(props.filter);
@@ -390,32 +436,10 @@ export default function Fulfillment({ shipping, ...props }: ScreenProps & { ship
             <tbody>
               {shipping
                 ? shipments.map((s) => (
-                    <tr key={s.id}>
-                      <td>
-                        <RowLink onClick={() => setActive(s)}>{s.shipmentNumber}</RowLink>
-                        <small>{s.orderNumber}</small>
-                      </td>
-                      <td>{s.recipientName}</td>
-                      <td>
-                        {s.shippingCity}, {s.shippingCountry}
-                      </td>
-                      <td>
-                        <Badge status={s.status} />
-                      </td>
-                    </tr>
+                    <ShipmentRow key={s.id} shipment={s} open={setActive} />
                   ))
                 : orders.map((o) => (
-                    <tr key={o.id}>
-                      <td>
-                        <RowLink onClick={() => setActive(o)}>{o.orderNumber}</RowLink>
-                        <small>{date(o.createdAtUtc)}</small>
-                      </td>
-                      <td>{o.customerName}</td>
-                      <td>{money(o.totalAmount, o.currency)}</td>
-                      <td>
-                        <Badge status={o.status} />
-                      </td>
-                    </tr>
+                    <OrderRow key={o.id} order={o} open={setActive} />
                   ))}
             </tbody>
           </table>
