@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -29,24 +28,14 @@ public sealed class TelemetryExportTests(ModularMonolithWebAppFactory factory) :
         (await client.GetAsync("/api/system/architecture")).EnsureSuccessStatusCode();
         exporting.Services.GetRequiredService<ILogger<TelemetryExportTests>>().LogWarning("exported-log-line");
 
-        // The server ends the request's span and records its duration just after the client has the whole response.
-        long started = Stopwatch.GetTimestamp();
-        do
-        {
-            Assert.True(exporting.Services.GetRequiredService<TracerProvider>().ForceFlush(10_000));
-            Assert.True(exporting.Services.GetRequiredService<MeterProvider>().ForceFlush(10_000));
-        }
-        while (!RequestExported() && Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(10));
+        Assert.True(exporting.Services.GetRequiredService<TracerProvider>().ForceFlush(10_000));
+        Assert.True(exporting.Services.GetRequiredService<MeterProvider>().ForceFlush(10_000));
         Assert.True(exporting.Services.GetRequiredService<LoggerProvider>().ForceFlush(10_000));
 
         // The payload is protobuf, in which names stay readable.
         Assert.Contains("/api/system/architecture", Exported("trace.v1.TraceService"), StringComparison.Ordinal);
         Assert.Contains("http.server.request.duration", Exported("metrics.v1.MetricsService"), StringComparison.Ordinal);
         Assert.Contains("exported-log-line", Exported("logs.v1.LogsService"), StringComparison.Ordinal);
-
-        bool RequestExported() =>
-            Exported("trace.v1.TraceService").Contains("/api/system/architecture", StringComparison.Ordinal)
-            && Exported("metrics.v1.MetricsService").Contains("http.server.request.duration", StringComparison.Ordinal);
 
         string Exported(string service) => received.GetValueOrDefault($"/opentelemetry.proto.collector.{service}/Export", string.Empty);
     }
