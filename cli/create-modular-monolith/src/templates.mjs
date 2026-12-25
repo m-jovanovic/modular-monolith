@@ -227,10 +227,14 @@ services:
     volumes:
       - ${safeSlug}-postgres-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \${POSTGRES_USER:-modular_monolith} -d \${POSTGRES_DB:-modular_monolith}"]
+      # Docker waits a whole interval before the first check. The server that creates the database only answers on the
+      # socket, so the check asks over TCP.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \${POSTGRES_USER:-modular_monolith} -d \${POSTGRES_DB:-modular_monolith}"]
       interval: 3s
       timeout: 3s
       retries: 20
+      start_period: 60s
+      start_interval: 200ms
 
   otel-lgtm:
     image: grafana/otel-lgtm:latest
@@ -312,6 +316,8 @@ ${upstreamNames(mode).map((name) => `      ${name}: \${${name}:-http://api:8080}
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 60s
+      start_interval: 200ms
 ${webBlock}
 volumes:
   ${safeSlug}-postgres-data:
