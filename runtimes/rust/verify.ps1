@@ -52,7 +52,8 @@ if (Get-Command cargo -ErrorAction SilentlyContinue) {
                     -e POSTGRES_USER=modular_monolith `
                     -e POSTGRES_PASSWORD=modular_monolith_test_pw `
                     -e POSTGRES_DB=modular_monolith_test `
-                    postgres:18-alpine | Out-Null
+                    postgres:18-alpine `
+                    postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=1000 | Out-Null
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
                 Wait-ForPostgres -ContainerName $PgContainer
@@ -76,6 +77,7 @@ if (Get-Command cargo -ErrorAction SilentlyContinue) {
             }
 
             Write-Host "==> [Rust] Running cargo llvm-cov --workspace (threshold >= ${MinLineCoverage}% lines)..."
+            $env:RUST_TEST_THREADS = "16"
             cargo llvm-cov --workspace --ignore-filename-regex $CovIgnoreRegex --fail-under-lines $MinLineCoverage
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
@@ -130,7 +132,8 @@ else {
                     -e POSTGRES_USER=modular_monolith `
                     -e POSTGRES_PASSWORD=modular_monolith_test_pw `
                     -e POSTGRES_DB=modular_monolith_test `
-                    postgres:18-alpine | Out-Null
+                    postgres:18-alpine `
+                    postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=1000 | Out-Null
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
                 Wait-ForPostgres -ContainerName $PgContainer
@@ -159,7 +162,7 @@ fi
 echo "==> [Rust] Running cargo clippy --workspace --all-targets -- -D warnings..."
 cargo clippy --workspace --all-targets -- -D warnings
 echo "==> [Rust] Running cargo llvm-cov --workspace (threshold >= ${MIN_LINE_COVERAGE}% lines)..."
-cargo llvm-cov --workspace --ignore-filename-regex '(architecture-tests|/tests/|/main\.rs$)' --fail-under-lines "$MIN_LINE_COVERAGE"
+RUST_TEST_THREADS=16 cargo llvm-cov --workspace --ignore-filename-regex '(architecture-tests|/tests/|/main\.rs$)' --fail-under-lines "$MIN_LINE_COVERAGE"
 '@
             $ContainerCmd = $ContainerCmd.Replace("`r`n", "`n")
 
