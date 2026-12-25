@@ -66,6 +66,12 @@ describe('Product catalog', () => {
       '/api/catalog/products?search=net-4&page=1&pageSize=50',
       expect.anything()
     );
+    fill('Search the catalog', 'compute');
+    fireEvent.click(screen.getByRole('button', { name: 'Compute Nodes' }));
+    expect(screen.getByLabelText('Search the catalog')).toHaveValue('');
+    expect(screen.getByLabelText('All categories')).toHaveValue('Compute Nodes');
+    expect(await screen.findByText('3 of 3 products')).toBeVisible();
+    fill('All categories', '');
     fill('Search the catalog', '');
     fill('All categories', 'Networking');
     expect(await screen.findByText('1 of 1 products')).toBeVisible();

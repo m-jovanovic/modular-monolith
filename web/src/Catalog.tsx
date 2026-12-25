@@ -42,6 +42,10 @@ export default function Catalog({ version, token, can, done }: ScreenProps) {
       (!status || p.status === status) &&
       (!category || p.categoryName === category)
   );
+  // The API searches names and SKUs. A term that names a category leads to its filter.
+  const named = search
+    ? categoryRows.filter((c) => c.name !== category && matches(search, c.name)).slice(0, 5)
+    : [];
   const selected = active && typeof active === 'object' ? latest(list, active) : null;
   const finish = (message: string) => {
     setActive(null);
@@ -82,6 +86,23 @@ export default function Catalog({ version, token, can, done }: ScreenProps) {
             options={categoryRows.map((c) => c.name)}
           />
         </div>
+        {named.length > 0 && (
+          <div className="toolbar suggestions">
+            Categories
+            {named.map((c) => (
+              <button
+                key={c.id}
+                className="secondary"
+                onClick={() => {
+                  setCategory(c.name);
+                  setQuery('');
+                }}
+              >
+                {c.name}
+              </button>
+            ))}
+          </div>
+        )}
         <Listing list={list} search={products} empty="No products match this view.">
           <table>
             <thead>
