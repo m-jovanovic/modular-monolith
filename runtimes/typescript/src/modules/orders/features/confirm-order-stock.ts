@@ -17,15 +17,8 @@ export class ConfirmOrderStockCommandHandler {
   ) {}
 
   public async handle(command: ConfirmOrderStockCommand): Promise<Result<void>> {
-    return this.deps.db.runInTransaction(async (tx) => {
-      const order = await tx.getOrder(command.orderId);
-      if (!order) {
-        return Result.ok();
-      }
-      order.confirmStock(this.deps.clock());
-      await tx.updateOrder(order);
-      return Result.ok();
-    });
+    await this.deps.db.applySagaChange(command.orderId, (order) => order.confirmStock(this.deps.clock()));
+    return Result.ok();
   }
 }
 

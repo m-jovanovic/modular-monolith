@@ -1,9 +1,9 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, isValidUuid, Validator } from "../../../common/kernel.js";
+import { type Clock, Validator } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { InventoryErrors } from "../domain/index.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, noContent, parseJsonBody, requirePermission, resultProblemResponse, uuidParam } from "../../../common/web/api-results.js";
 import { INVENTORY_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface RestockItemCommand {
@@ -62,12 +62,9 @@ export function registerRestockItemEndpoint(
   router.post(
     "/api/inventory/stock/:productId/restock",
     requirePermission(INVENTORY_MODIFY_PERMISSION),
+    uuidParam("productId"),
     async (c) => {
       const productId = c.req.param("productId");
-      if (!isValidUuid(productId)) {
-        return c.body(null, 404);
-      }
-
       const bodyResult = await parseJsonBody<{
         quantity?: number;
         reference?: string | null;
@@ -82,10 +79,7 @@ export function registerRestockItemEndpoint(
         reference: bodyResult.value.reference ?? "",
       });
 
-      if (result.isFailure) {
-        return resultProblemResponse(c, result);
-      }
-      return c.body(null, 204);
+      return noContent(c, result);
     },
   );
 }

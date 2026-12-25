@@ -1,11 +1,11 @@
 import { CatalogDb } from "../database/catalog-db.js";
-import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
-import { type IEventBus } from "../../../common/event-bus/events.js";
+import { type Clock, type DomainEventHandler, Validator } from "../../../common/kernel.js";
+import { type IEventBus, publishAs } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Money, Result } from "../../../common/domain/index.js";
-import { CatalogErrors, type ProductPriceUpdatedDomainEvent } from "../domain/index.js";
+import { type ProductPriceUpdatedDomainEvent } from "../domain/index.js";
 import { createProductPriceUpdatedIntegrationEvent } from "../contracts/product-price-updated-integration-event.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, noContent, parseJsonBody, requirePermission, resultProblemResponse, uuidParam } from "../../../common/web/api-results.js";
 import { CATALOG_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface UpdateProductPriceCommand {
@@ -36,43 +36,24 @@ export class UpdateProductPriceCommandHandler {
       return Result.fail<void>(Errors.validation(failures));
     }
 
-    return this.deps.db.runInTransaction(async (tx) => {
-      const product = await tx.getProduct(command.productId);
-      if (!product) {
-        return Result.fail(CatalogErrors.productNotFound(command.productId));
-      }
-
-      const res = product.updatePrice(command.unitPrice, this.deps.clock());
-      if (res.isFailure) {
-        return res;
-      }
-
-      await tx.updateProduct(product);
-      return Result.ok();
-    });
+    return this.deps.db.changeProduct(command.productId, (product) =>
+      product.updatePrice(command.unitPrice, this.deps.clock()),
+    );
   }
 }
 
-export function createProductPriceUpdatedDomainEventHandler(deps: {
-  eventBus: IEventBus;
-}): DomainEventHandler<ProductPriceUpdatedDomainEvent> {
-  return {
-    handlerName: "Catalog.ProductPriceUpdatedDomainEventHandler",
-    eventType: "Catalog.ProductPriceUpdatedDomainEvent",
-    async handle(domainEvent: ProductPriceUpdatedDomainEvent): Promise<void> {
-      await deps.eventBus.publish(
-        createProductPriceUpdatedIntegrationEvent({
-          id: domainEvent.id,
-          occurredOnUtc: domainEvent.occurredOnUtc,
-          productId: domainEvent.productId,
-          sku: domainEvent.sku,
-          previousUnitPrice: domainEvent.previousUnitPrice,
-          newUnitPrice: domainEvent.newUnitPrice,
-          currency: domainEvent.currency,
-        }),
-      );
-    },
-  };
+export function createProductPriceUpdatedDomainEventHandler(deps: { eventBus: IEventBus }): DomainEventHandler<ProductPriceUpdatedDomainEvent> {
+  return publishAs(deps.eventBus, "Catalog.ProductPriceUpdatedDomainEvent", (domainEvent) =>
+    createProductPriceUpdatedIntegrationEvent({
+      id: domainEvent.id,
+      occurredOnUtc: domainEvent.occurredOnUtc,
+      productId: domainEvent.productId,
+      sku: domainEvent.sku,
+      previousUnitPrice: domainEvent.previousUnitPrice,
+      newUnitPrice: domainEvent.newUnitPrice,
+      currency: domainEvent.currency,
+    }),
+  );
 }
 
 export function registerUpdateProductPriceEndpoint(
@@ -84,12 +65,9 @@ export function registerUpdateProductPriceEndpoint(
   router.put(
     "/api/catalog/products/:id/price",
     requirePermission(CATALOG_MODIFY_PERMISSION),
+    uuidParam("id"),
     async (c) => {
       const id = c.req.param("id");
-      if (!isValidUuid(id)) {
-        return c.body(null, 404);
-      }
-
       const bodyResult = await parseJsonBody<{ unitPrice?: Money }>(c, { unitPrice: "money" });
       if (bodyResult.isFailure) {
         return resultProblemResponse(c, bodyResult);
@@ -100,10 +78,7 @@ export function registerUpdateProductPriceEndpoint(
         unitPrice: bodyResult.value.unitPrice ?? Money.zero,
       });
 
-      if (result.isFailure) {
-        return resultProblemResponse(c, result);
-      }
-      return c.body(null, 204);
+      return noContent(c, result);
     },
   );
 }

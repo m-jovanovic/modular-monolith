@@ -37,7 +37,7 @@ export class ProvisionExternalUserCommandHandler {
     }
 
     const { db } = this.deps;
-    const becomesAdmin = command.firstAdmin === true && !(await db.runInTransaction((tx) => tx.adminExists()));
+    const becomesAdmin = command.firstAdmin === true && !(await db.adminExists());
     const known = becomesAdmin ? await db.findUserIdByIdentity(command.identityId.trim()) : null;
     if (known) {
       await db.runInTransaction((tx) => promoteToAdmin(tx, known));

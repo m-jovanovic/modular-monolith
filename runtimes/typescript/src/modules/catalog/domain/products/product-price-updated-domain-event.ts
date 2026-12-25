@@ -1,10 +1,10 @@
-import type { IDomainEvent } from "../../../../common/domain/index.js";
+import type { IDomainEvent, Money } from "../../../../common/domain/index.js";
 
 export interface ProductPriceUpdatedDomainEvent extends IDomainEvent {
   readonly eventType: "Catalog.ProductPriceUpdatedDomainEvent";
   readonly productId: string;
   readonly sku: string;
-  readonly previousUnitPrice: number;
-  readonly newUnitPrice: number;
+  readonly previousUnitPrice: Money;
+  readonly newUnitPrice: Money;
   readonly currency: string;
 }

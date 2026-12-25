@@ -1,11 +1,11 @@
 import { CatalogDb } from "../database/catalog-db.js";
-import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
-import { type IEventBus } from "../../../common/event-bus/events.js";
+import { type Clock, type DomainEventHandler, Validator } from "../../../common/kernel.js";
+import { type IEventBus, publishAs } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
-import { CatalogErrors, type ProductDiscontinuedDomainEvent } from "../domain/index.js";
+import { type ProductDiscontinuedDomainEvent } from "../domain/index.js";
 import { createProductDiscontinuedIntegrationEvent } from "../contracts/product-discontinued-integration-event.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, noContent, requirePermission, uuidParam } from "../../../common/web/api-results.js";
 import { CATALOG_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface DiscontinueProductCommand {
@@ -32,40 +32,21 @@ export class DiscontinueProductCommandHandler {
       return Result.fail<void>(Errors.validation(failures));
     }
 
-    return this.deps.db.runInTransaction(async (tx) => {
-      const product = await tx.getProduct(command.productId);
-      if (!product) {
-        return Result.fail(CatalogErrors.productNotFound(command.productId));
-      }
-
-      const res = product.discontinue(this.deps.clock());
-      if (res.isFailure) {
-        return res;
-      }
-
-      await tx.updateProduct(product);
-      return Result.ok();
-    });
+    return this.deps.db.changeProduct(command.productId, (product) =>
+      product.discontinue(this.deps.clock()),
+    );
   }
 }
 
-export function createProductDiscontinuedDomainEventHandler(deps: {
-  eventBus: IEventBus;
-}): DomainEventHandler<ProductDiscontinuedDomainEvent> {
-  return {
-    handlerName: "Catalog.ProductDiscontinuedDomainEventHandler",
-    eventType: "Catalog.ProductDiscontinuedDomainEvent",
-    async handle(domainEvent: ProductDiscontinuedDomainEvent): Promise<void> {
-      await deps.eventBus.publish(
-        createProductDiscontinuedIntegrationEvent({
-          id: domainEvent.id,
-          occurredOnUtc: domainEvent.occurredOnUtc,
-          productId: domainEvent.productId,
-          sku: domainEvent.sku,
-        }),
-      );
-    },
-  };
+export function createProductDiscontinuedDomainEventHandler(deps: { eventBus: IEventBus }): DomainEventHandler<ProductDiscontinuedDomainEvent> {
+  return publishAs(deps.eventBus, "Catalog.ProductDiscontinuedDomainEvent", (domainEvent) =>
+    createProductDiscontinuedIntegrationEvent({
+      id: domainEvent.id,
+      occurredOnUtc: domainEvent.occurredOnUtc,
+      productId: domainEvent.productId,
+      sku: domainEvent.sku,
+    }),
+  );
 }
 
 export function registerDiscontinueProductEndpoint(
@@ -77,17 +58,11 @@ export function registerDiscontinueProductEndpoint(
   router.post(
     "/api/catalog/products/:id/discontinue",
     requirePermission(CATALOG_MODIFY_PERMISSION),
+    uuidParam("id"),
     async (c) => {
       const id = c.req.param("id");
-      if (!isValidUuid(id)) {
-        return c.body(null, 404);
-      }
-
       const result = await deps.discontinueProductHandler.handle({ productId: id });
-      if (result.isFailure) {
-        return resultProblemResponse(c, result);
-      }
-      return c.body(null, 204);
+      return noContent(c, result);
     },
   );
 }

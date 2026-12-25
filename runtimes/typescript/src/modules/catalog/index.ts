@@ -1,11 +1,11 @@
+import { Money } from "../../common/domain/index.js";
 import { CatalogDb } from "./database/catalog-db.js";
 import { Hono } from "hono";
 import type { Clock, DomainEventHandler } from "../../common/kernel.js";
-import type { DbQueryExecutor } from "../../common/database.js";
+import type { DbQueryExecutor, PgPool } from "../../common/database.js";
 import type { IEventBus } from "../../common/event-bus/events.js";
 import { ModuleOutboxProcessor, type OutboxActivityTracker, type OutboxOptions, OutboxSerializerRegistry, OutboxWakeupSignal } from "../../common/outbox/outbox.js";
 import { type ModuleSchemaRegistry } from "../../common/migration.js";
-import { type PgPool } from "../../common/database.js";
 import type { AppHttpEnv } from "../../common/web/api-results.js";
 import { GetCategoriesQueryHandler, registerGetCategoriesEndpoint } from "./features/get-categories.js";
 import { CreateCategoryCommandHandler, registerCreateCategoryEndpoint } from "./features/create-category.js";
@@ -106,17 +106,16 @@ export function registerCatalogModule(deps: {
     options: deps.outboxOptions,
   });
 
-  const router = createCatalogRouter({
-    getCategoriesHandler,
-    createCategoryHandler,
-    searchProductsHandler,
-    getProductByIdHandler,
-    createProductHandler,
-    publishProductHandler,
-    updateProductDetailsHandler,
-    updateProductPriceHandler,
-    discontinueProductHandler,
-  });
+  const router = new Hono<AppHttpEnv>();
+  registerGetCategoriesEndpoint(router, { getCategoriesHandler });
+  registerCreateCategoryEndpoint(router, { createCategoryHandler });
+  registerSearchProductsEndpoint(router, { searchProductsHandler });
+  registerGetProductByIdEndpoint(router, { getProductByIdHandler });
+  registerCreateProductEndpoint(router, { createProductHandler });
+  registerPublishProductEndpoint(router, { publishProductHandler });
+  registerUpdateProductDetailsEndpoint(router, { updateProductDetailsHandler });
+  registerUpdateProductPriceEndpoint(router, { updateProductPriceHandler });
+  registerDiscontinueProductEndpoint(router, { discontinueProductHandler });
 
   const catalogPublicApi = new PgCatalogPublicApi(deps.pool);
 
@@ -139,7 +138,7 @@ export function createCatalogOutboxSerializer(): OutboxSerializerRegistry {
     productId: String(raw["productId"]),
     sku: String(raw["sku"]),
     name: String(raw["name"]),
-    unitPrice: Number(raw["unitPrice"]),
+    unitPrice: Money.of(String(raw["unitPrice"])),
     currency: String(raw["currency"]),
   }));
   serializer.register("Catalog.ProductPriceUpdatedDomainEvent", (raw) => ({
@@ -148,8 +147,8 @@ export function createCatalogOutboxSerializer(): OutboxSerializerRegistry {
     occurredOnUtc: new Date(String(raw["occurredOnUtc"])),
     productId: String(raw["productId"]),
     sku: String(raw["sku"]),
-    previousUnitPrice: Number(raw["previousUnitPrice"]),
-    newUnitPrice: Number(raw["newUnitPrice"]),
+    previousUnitPrice: Money.of(String(raw["previousUnitPrice"])),
+    newUnitPrice: Money.of(String(raw["newUnitPrice"])),
     currency: String(raw["currency"]),
   }));
   serializer.register("Catalog.ProductDiscontinuedDomainEvent", (raw) => ({
@@ -160,32 +159,4 @@ export function createCatalogOutboxSerializer(): OutboxSerializerRegistry {
     sku: String(raw["sku"]),
   }));
   return serializer;
-}
-
-export interface CatalogEndpointsDeps {
-  readonly getCategoriesHandler: GetCategoriesQueryHandler;
-  readonly createCategoryHandler: CreateCategoryCommandHandler;
-  readonly searchProductsHandler: SearchProductsQueryHandler;
-  readonly getProductByIdHandler: GetProductByIdQueryHandler;
-  readonly createProductHandler: CreateProductCommandHandler;
-  readonly publishProductHandler: PublishProductCommandHandler;
-  readonly updateProductDetailsHandler: UpdateProductDetailsCommandHandler;
-  readonly updateProductPriceHandler: UpdateProductPriceCommandHandler;
-  readonly discontinueProductHandler: DiscontinueProductCommandHandler;
-}
-
-export function createCatalogRouter(deps: CatalogEndpointsDeps): Hono<AppHttpEnv> {
-  const router = new Hono<AppHttpEnv>();
-
-  registerGetCategoriesEndpoint(router, deps);
-  registerCreateCategoryEndpoint(router, deps);
-  registerSearchProductsEndpoint(router, deps);
-  registerGetProductByIdEndpoint(router, deps);
-  registerCreateProductEndpoint(router, deps);
-  registerPublishProductEndpoint(router, deps);
-  registerUpdateProductDetailsEndpoint(router, deps);
-  registerUpdateProductPriceEndpoint(router, deps);
-  registerDiscontinueProductEndpoint(router, deps);
-
-  return router;
 }

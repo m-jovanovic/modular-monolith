@@ -1,6 +1,5 @@
 import { toIsoUtc } from "../../../common/timestamps.js";
 import { type DbQueryExecutor } from "../../../common/database.js";
-import { isValidUuid } from "../../../common/kernel.js";
 import { Result } from "../../../common/domain/index.js";
 import { UserErrors } from "../domain/index.js";
 import type { UserFlatSqlRow } from "./user-row.js";
@@ -47,9 +46,7 @@ export class GetUserQueryHandler {
       return Result.fail<UserResponse>(UserErrors.notFound(query.userId));
     }
 
-    const roles = Array.from(
-      new Set(rows.map((r) => r.role_name).filter((r): r is string => Boolean(r && r.trim()))),
-    ).sort();
+    const roles = rows.map((r) => r.role_name).filter((r) => r !== null).sort();
 
     return Result.ok({
       id: first.id,
@@ -71,9 +68,7 @@ export function registerGetCurrentUserEndpoint(
 ): void {
   router.get("/api/users/me", requirePermission(USERS_READ_PERMISSION), async (c) => {
     const principal = c.get("principal");
-    if (!principal || !isValidUuid(principal.userId)) {
-      return c.body(null, 401);
-    }
+    if (!principal) return c.body(null, 401);
 
     const result = await deps.getUserHandler.handle({ userId: principal.userId });
     if (result.isFailure) {

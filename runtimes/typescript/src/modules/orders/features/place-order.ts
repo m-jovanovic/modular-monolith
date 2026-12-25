@@ -1,6 +1,6 @@
 import { isIdempotencyKeyConflict, OrdersDb } from "../database/orders-db.js";
-import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
-import { type IEventBus } from "../../../common/event-bus/events.js";
+import { type Clock, type DomainEventHandler, Validator } from "../../../common/kernel.js";
+import { type IEventBus, publishAs } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import type { ICatalogPublicApi } from "../../catalog/contracts/index.js";
 import { Customer, Order, OrderErrors, type OrderLineSnapshot, type OrderPlacedDomainEvent } from "../domain/index.js";
@@ -72,31 +72,21 @@ export class PlaceOrderCommandHandler {
       return Result.ok(known.replayedOrderId);
     }
 
-    const consolidatedMap = new Map<string, { productId: string; quantity: number }>();
+    const quantities = new Map<string, number>();
     for (const item of command.items) {
-      const key = item.productId.toLowerCase();
-      const existing = consolidatedMap.get(key);
-      if (existing) {
-        consolidatedMap.set(key, {
-          productId: existing.productId,
-          quantity: existing.quantity + item.quantity,
-        });
-      } else {
-        consolidatedMap.set(key, { productId: item.productId, quantity: item.quantity });
-      }
+      const productId = item.productId.toLowerCase();
+      quantities.set(productId, (quantities.get(productId) ?? 0) + item.quantity);
     }
-    const consolidatedLines = Array.from(consolidatedMap.values());
-    const productIds = consolidatedLines.map((l) => l.productId);
 
-    const activeProducts = await this.deps.catalogPublicApi.getActiveProductsByIds(productIds);
+    const activeProducts = await this.deps.catalogPublicApi.getActiveProductsByIds([...quantities.keys()]);
 
     const snapshots: OrderLineSnapshot[] = [];
     let orderCurrency: string | null = null;
 
-    for (const requested of consolidatedLines) {
-      const product = activeProducts.get(requested.productId.toLowerCase());
+    for (const [productId, quantity] of quantities) {
+      const product = activeProducts.get(productId);
       if (!product) {
-        return Result.fail<string>(OrderErrors.productUnavailable(requested.productId));
+        return Result.fail<string>(OrderErrors.productUnavailable(productId));
       }
 
       if (orderCurrency === null) {
@@ -109,7 +99,7 @@ export class PlaceOrderCommandHandler {
         productId: product.productId,
         sku: product.sku,
         productName: product.name,
-        quantity: requested.quantity,
+        quantity,
         unitPrice: product.unitPrice,
       });
     }
@@ -185,38 +175,30 @@ export class PlaceOrderCommandHandler {
   }
 }
 
-export function createOrderPlacedDomainEventHandler(deps: {
-  eventBus: IEventBus;
-}): DomainEventHandler<OrderPlacedDomainEvent> {
-  return {
-    handlerName: "Orders.OrderPlacedDomainEventHandler",
-    eventType: "Orders.OrderPlacedDomainEvent",
-    async handle(domainEvent: OrderPlacedDomainEvent): Promise<void> {
-      await deps.eventBus.publish(
-        createOrderPlacedIntegrationEvent({
-          id: domainEvent.id,
-          occurredOnUtc: domainEvent.occurredOnUtc,
-          orderId: domainEvent.orderId,
-          orderNumber: domainEvent.orderNumber,
-          customerId: domainEvent.customerId,
-          customerName: domainEvent.customerName,
-          recipientName: domainEvent.recipientName,
-          customerEmail: domainEvent.customerEmail,
-          shippingStreet: domainEvent.shippingStreet,
-          shippingCity: domainEvent.shippingCity,
-          shippingCountry: domainEvent.shippingCountry,
-          shippingPostalCode: domainEvent.shippingPostalCode,
-          items: domainEvent.items.map((i) => ({
-            productId: i.productId,
-            sku: i.sku,
-            productName: i.productName,
-            quantity: i.quantity,
-            unitPrice: i.unitPrice.toNumber(),
-          })),
-        }),
-      );
-    },
-  };
+export function createOrderPlacedDomainEventHandler(deps: { eventBus: IEventBus }): DomainEventHandler<OrderPlacedDomainEvent> {
+  return publishAs(deps.eventBus, "Orders.OrderPlacedDomainEvent", (domainEvent) =>
+    createOrderPlacedIntegrationEvent({
+      id: domainEvent.id,
+      occurredOnUtc: domainEvent.occurredOnUtc,
+      orderId: domainEvent.orderId,
+      orderNumber: domainEvent.orderNumber,
+      customerId: domainEvent.customerId,
+      customerName: domainEvent.customerName,
+      recipientName: domainEvent.recipientName,
+      customerEmail: domainEvent.customerEmail,
+      shippingStreet: domainEvent.shippingStreet,
+      shippingCity: domainEvent.shippingCity,
+      shippingCountry: domainEvent.shippingCountry,
+      shippingPostalCode: domainEvent.shippingPostalCode,
+      items: domainEvent.items.map((i) => ({
+        productId: i.productId,
+        sku: i.sku,
+        productName: i.productName,
+        quantity: i.quantity,
+        unitPrice: i.unitPrice,
+      })),
+    }),
+  );
 }
 
 export function registerPlaceOrderEndpoint(
@@ -227,9 +209,7 @@ export function registerPlaceOrderEndpoint(
 ): void {
   router.post("/api/orders", requirePermission(ORDERS_CREATE_PERMISSION), async (c) => {
     const principal = c.get("principal");
-    if (!principal || !isValidUuid(principal.userId)) {
-      return c.body(null, 401);
-    }
+    if (!principal) return c.body(null, 401);
 
     const bodyResult = await parseJsonBody<{
       recipientName?: string | null;

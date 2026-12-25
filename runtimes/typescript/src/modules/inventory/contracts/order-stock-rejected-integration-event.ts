@@ -7,19 +7,6 @@ export interface OrderStockRejectedIntegrationEvent extends IIntegrationEvent {
   readonly reason: string;
 }
 
-export function createOrderStockRejectedIntegrationEvent(params: {
-  id: string;
-  occurredOnUtc: Date;
-  orderId: string;
-  orderNumber: string;
-  reason: string;
-}): OrderStockRejectedIntegrationEvent {
-  return {
-    id: params.id,
-    eventTypeName: "OrderStockRejectedIntegrationEvent",
-    occurredOnUtc: params.occurredOnUtc,
-    orderId: params.orderId,
-    orderNumber: params.orderNumber,
-    reason: params.reason,
-  };
+export function createOrderStockRejectedIntegrationEvent(params: Omit<OrderStockRejectedIntegrationEvent, "eventTypeName">): OrderStockRejectedIntegrationEvent {
+  return { ...params, eventTypeName: "OrderStockRejectedIntegrationEvent" };
 }

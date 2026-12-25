@@ -132,7 +132,7 @@ export function registerRegisterUserEndpoint(
       password?: string;
       firstName?: string;
       lastName?: string;
-    }>(c, { email: "string", password: "string", firstName: "string", lastName: "string" });
+    }>(c, { email: "string", password: "password", firstName: "string", lastName: "string" });
     if (bodyResult.isFailure) {
       return resultProblemResponse(c, bodyResult);
     }

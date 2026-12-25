@@ -105,7 +105,7 @@ export function registerLoginUserEndpoint(
     const bodyResult = await parseJsonBody<{
       email?: string;
       password?: string;
-    }>(c, { email: "string", password: "string" });
+    }>(c, { email: "string", password: "password" });
     if (bodyResult.isFailure) {
       return resultProblemResponse(c, bodyResult);
     }

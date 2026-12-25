@@ -63,27 +63,20 @@ export interface DomainEventHandler<TEvent extends IDomainEvent = IDomainEvent> 
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Longest email address any validator accepts; longer input is rejected before it is scanned. */
+/** Longest email address an account can have. */
 export const MAX_EMAIL_LENGTH = 256;
 
 export function isValidUuid(value: unknown): value is string {
-  return typeof value === "string" && UUID_REGEX.test(value.trim());
+  return typeof value === "string" && UUID_REGEX.test(value);
 }
 
-/** One `@` with text on both sides, no whitespace, and a dot inside the domain. Runs in linear time. */
+/** Exactly one `@`, neither first nor last: the rule of FluentValidation's EmailAddress() in the .NET reference. */
 export function isValidEmail(value: unknown): value is string {
   if (typeof value !== "string") {
     return false;
   }
-  const email = value.trim();
-  if (email.length === 0 || email.length > MAX_EMAIL_LENGTH || /\s/.test(email)) {
-    return false;
-  }
-  const at = email.indexOf("@");
-  if (at <= 0 || at !== email.lastIndexOf("@")) {
-    return false;
-  }
-  return email.slice(at + 2, -1).includes(".");
+  const at = value.indexOf("@");
+  return at > 0 && at < value.length - 1 && at === value.lastIndexOf("@");
 }
 
 /**
@@ -149,13 +142,11 @@ export class Validator {
 }
 
 export class AppError extends Error {
-  public readonly domainError: DomainError;
   public readonly operationName: string;
 
   public constructor(operationName: string, domainError: DomainError) {
     super(`Application operation '${operationName}' failed with '${domainError.code}': ${domainError.description}`);
     this.name = "AppError";
     this.operationName = operationName;
-    this.domainError = domainError;
   }
 }
