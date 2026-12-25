@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { fixedWindowRateLimit } from "../src/common/web/rate-limit.js";
 import { createHash, createSign, generateKeyPairSync } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
 import pg from "pg";
@@ -664,6 +664,38 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     } finally {
       setSpanExporter(prevExporter);
       otlpServer.close();
+    }
+  });
+
+  it("OtlpHttpExporter starts no flush per span while the collector has not answered", async () => {
+    const waiting: http.ServerResponse[] = [];
+    let slow = true;
+    const collector = http.createServer((req, res) => {
+      req.resume().on("end", () => void (slow ? waiting.push(res) : res.end()));
+    });
+    await new Promise<void>((resolve) => collector.listen(0, "127.0.0.1", resolve));
+    const exporter = new OtlpHttpExporter(`http://127.0.0.1:${(collector.address() as AddressInfo).port}`, "ModularMonolith.Test");
+    const flush = mock.method(exporter, "flush");
+    try {
+      for (let i = 0; i < 1000; i += 1) {
+        exporter.exportSpan({
+          traceId: "0123456789abcdef0123456789abcdef",
+          spanId: "0123456789abcdef",
+          parentSpanId: null,
+          name: "slow collector",
+          kind: "SERVER",
+          startTimeUnixNano: 1n,
+          endTimeUnixNano: 2n,
+          attributes: {},
+          statusCode: "OK",
+        });
+      }
+      assert.equal(flush.mock.callCount(), 1);
+    } finally {
+      slow = false;
+      waiting.forEach((res) => res.end());
+      await exporter.shutdown();
+      collector.close();
     }
   });
 

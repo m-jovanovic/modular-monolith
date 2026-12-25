@@ -43,7 +43,7 @@ export class OtlpHttpExporter implements SpanExporter {
       attributes: toOtlpAttributes({ "service.name": serviceName, "telemetry.sdk.language": "nodejs" }),
     };
     this.metrics.setRecording(true);
-    const flushTimer = setInterval(() => void this.flush(), 2000);
+    const flushTimer = setInterval(() => this.flushUnlessRunning(), 2000);
     const metricTimer = setInterval(() => void this.exportMetrics(), Math.max(100, metricIntervalMs));
     flushTimer.unref();
     metricTimer.unref();
@@ -57,7 +57,7 @@ export class OtlpHttpExporter implements SpanExporter {
     }
     this.spans.push(span);
     if (this.spans.length >= 64) {
-      void this.flush();
+      this.flushUnlessRunning();
     }
   }
 
@@ -67,7 +67,7 @@ export class OtlpHttpExporter implements SpanExporter {
     }
     this.logs.push(record);
     if (this.logs.length >= 64) {
-      void this.flush();
+      this.flushUnlessRunning();
     }
   }
 
@@ -88,6 +88,16 @@ export class OtlpHttpExporter implements SpanExporter {
     await this.post("/v1/metrics", {
       resourceMetrics: [{ resource: this.resource, scopeMetrics: [{ scope: SCOPE, metrics: collected }] }],
     });
+  }
+
+  /**
+   * A running flush also sends what is queued meanwhile. Waiting for it here would park one flush per span while
+   * the collector is slow, and they all wake each time one of them finishes, which blocks the event loop.
+   */
+  private flushUnlessRunning(): void {
+    if (this.inflight === null) {
+      void this.flush();
+    }
   }
 
   /** Sends queued spans and logs. A flush that starts while another runs waits for it, so shutdown loses nothing. */
