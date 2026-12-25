@@ -6,7 +6,7 @@ namespace ModularMonolith.ConformanceTests;
 
 /// <summary>
 /// Every route × {anonymous, customer, warehouse operator, admin}. A caller without the route's permission must
-/// get 401 (anonymous) or 403 (signed in); a caller with it must get anything but 401/403. Bodies are well-formed
+/// get 401 (anonymous) or 403 (signed in); a caller with it must get anything but 401/403/5xx. Bodies are well-formed
 /// but point at missing ids or fail validation, so allowed calls never change seeded data.
 /// </summary>
 public sealed partial class PolyglotRuntimeConformanceTests
@@ -128,12 +128,12 @@ public sealed partial class PolyglotRuntimeConformanceTests
 
                     bool ok = expectedDenial is HttpStatusCode denial
                         ? actual == denial
-                        : actual is not (HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden);
+                        : actual is not (HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden) && (int)actual < 500;
                     if (!ok)
                     {
                         string expected = expectedDenial is { } d
                             ? ((int)d).ToString(System.Globalization.CultureInfo.InvariantCulture)
-                            : "not 401/403";
+                            : "not 401/403/5xx";
                         mismatches.Add($"{method} {path} as {role}: got {(int)actual}, expected {expected}");
                     }
                 }

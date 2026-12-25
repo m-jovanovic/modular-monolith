@@ -98,18 +98,11 @@ public sealed partial class PolyglotRuntimeConformanceTests
         JsonElement byCategory = await GetJsonAsync(runtime, anonClient, $"/api/catalog/products?categoryId={categoryId}&pageSize=100");
         Assert.NotEmpty(byCategory.GetProperty("items").EnumerateArray());
         Assert.All(byCategory.GetProperty("items").EnumerateArray(), p => Assert.Equal(categoryId, p.GetProperty("categoryId").GetString()));
-        bool allOnOnePage = total <= products.Length;
-        if (allOnOnePage)
-        {
-            Assert.Equal(products.Count(p => p.GetProperty("categoryId").GetString() == categoryId), byCategory.GetProperty("totalCount").GetInt32());
-        }
+        Assert.Equal(products.Count(p => p.GetProperty("categoryId").GetString() == categoryId), byCategory.GetProperty("totalCount").GetInt32());
 
         JsonElement active = await GetJsonAsync(runtime, anonClient, "/api/catalog/products?status=Active&pageSize=100");
         Assert.All(active.GetProperty("items").EnumerateArray(), p => Assert.Equal("Active", p.GetProperty("status").GetString()));
-        if (allOnOnePage)
-        {
-            Assert.Equal(products.Count(p => p.GetProperty("status").GetString() == "Active"), active.GetProperty("totalCount").GetInt32());
-        }
+        Assert.Equal(products.Count(p => p.GetProperty("status").GetString() == "Active"), active.GetProperty("totalCount").GetInt32());
 
         string sku = sample.GetProperty("sku").GetString()!;
         string term = sku[..Math.Min(sku.Length, 4)].ToLowerInvariant();

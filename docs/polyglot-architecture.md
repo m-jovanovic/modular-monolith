@@ -53,7 +53,7 @@ flowchart TB
 | **Bounded Topic Queue** | `System.Threading.Channels` | `tokio::sync::mpsc::channel` | Buffered `chan Envelope` | `BoundedAsyncChannel<T>` | `asyncio.Queue(maxsize)` | `LinkedBlockingQueue<T>` + Virtual Threads |
 | **Architecture Guardrail** | `NetArchTest.Rules` namespace rules + `.csproj` reference graph check (56 test cases in all) | `architecture-tests` (module path + crate graph checks) | `go/parser` + `go/ast` | TypeScript Compiler API (`ts.createSourceFile`) | Python `ast` Import Scanner | `ArchUnit` (`archunit-junit5`) |
 | **Static SQL Guardrail** | `SchemaPerModuleTests` + `PolyglotCli.cs` | Rust SQL Literal Scanner + `PolyglotCli.cs` | Go AST SQL Scanner + `PolyglotCli.cs` | TS Template/Literal SQL Scanner + `PolyglotCli.cs` | Python AST SQL Scanner + `PolyglotCli.cs` | Java Source SQL Scanner + `PolyglotCli.cs` |
-| **Zero-Warning Gate** | `TreatWarningsAsErrors` + `SonarAnalyzer` | `cargo clippy -- -D warnings` | `go vet ./...` | `tsc --noEmit` (`strict: true`) | `ruff check` + `compileall` | `javac -Xlint:all -Werror` |
+| **Zero-Warning Gate** | `TreatWarningsAsErrors` + `SonarAnalyzer` | `cargo clippy -- -D warnings` | `go vet ./...` | `tsc --noEmit` (`strict: true`) | `ruff check` | `javac -Xlint:all -Werror` |
 
 ---
 
@@ -93,7 +93,7 @@ APP_RUNTIME=java docker compose up -d --build
 ### Run the Unified Black-Box Conformance Suite (`ModularMonolith.ConformanceTests`)
 `tests/ModularMonolith.ConformanceTests` boots each runtime's container image against an isolated `postgres:18-alpine` container via Testcontainers and verifies:
 1. `0` base tables in `public` and complete per-schema Outbox/Inbox/Migration isolation across `users`, `catalog`, `inventory`, `orders`, and `shipments`.
-2. `/health`, `/ready` (`5/5` schema checks), `/openapi/v1.json`, `/api/system/demo-personas`, and `/api/system/architecture` (the active transport and its `13` subscriptions).
+2. `/health`, `/ready` (`5/5` schema checks), `/openapi/v1.json`, `/api/system/demo-personas`, and `/api/system/architecture` (the active transport and its `15` subscriptions).
 3. An **authorization matrix**: every route called as every role, checking `401`/`403`/allowed.
 4. Seeded catalog and inventory balances, including stock provisioning when a draft product is published.
 5. Cross-runtime Argon2id password verification, role promotion, customer projection and validation responses.

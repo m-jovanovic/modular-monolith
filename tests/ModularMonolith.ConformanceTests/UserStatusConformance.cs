@@ -24,8 +24,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
         using (HttpResponseMessage login = await anonymous.PostAsJsonAsync("/api/users/login",
             new { email = "second@example.com", password = "Second!Passw0rd" }))
         {
-            Assert.Equal(HttpStatusCode.BadRequest, login.StatusCode);
-            Assert.Equal("Users.Deactivated", await TitleAsync(login));
+            Assert.Equal("400 Users.Deactivated", await OutcomeAsync(login));
         }
 
         Assert.Equal(HttpStatusCode.NoContent, await SetActiveAsync(owner, secondId, true));
@@ -41,8 +40,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
         })
         {
             using HttpResponseMessage refused = await owner.PutAsJsonAsync(path, body);
-            Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
-            Assert.Equal("Users.LastAdministrator", await TitleAsync(refused));
+            Assert.Equal("409 Users.LastAdministrator", await OutcomeAsync(refused));
         }
 
         Assert.Equal(HttpStatusCode.NoContent, await SetRoleAsync(owner, ownerId, "Admin"));
@@ -69,12 +67,6 @@ public sealed partial class PolyglotRuntimeConformanceTests
         {
             using JsonDocument me = JsonDocument.Parse(await client.GetStringAsync("/api/users/me"));
             return me.RootElement.GetProperty("id").GetGuid();
-        }
-
-        static async Task<string?> TitleAsync(HttpResponseMessage response)
-        {
-            using JsonDocument problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            return problem.RootElement.GetProperty("title").GetString();
         }
 
         static Task<HttpStatusCode> SetActiveAsync(HttpClient client, Guid userId, bool isActive) =>
