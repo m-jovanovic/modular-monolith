@@ -985,7 +985,15 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         }
 
         output.WriteLine($"Building Docker image {imageTag} from {dockerfileRelative}...");
-        ProcessStartInfo psi = new("docker", $"build -f \"{dockerfileRelative}\" -t \"{imageTag}\" .")
+        // The same build arguments as the conformance job in ci.yml: the suite checks behaviour, so Rust skips the
+        // link-time optimization of the release profile, and .NET skips the analyzers that verify.sh already ran.
+        string buildArgument = runtime switch
+        {
+            "rust" => "--build-arg CARGO_PROFILE=ci ",
+            "dotnet" => "--build-arg RUN_ANALYZERS=false ",
+            _ => string.Empty
+        };
+        ProcessStartInfo psi = new("docker", $"build {buildArgument}-f \"{dockerfileRelative}\" -t \"{imageTag}\" .")
         {
             WorkingDirectory = repoRoot,
             RedirectStandardOutput = true,
