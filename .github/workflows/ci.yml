@@ -710,8 +710,8 @@ jobs:
             start sql dotnet run scripts/PolyglotCli.cs -- audit-sql --runtime "$TARGET_RUNTIME"
           fi
 
-      - name: Show the image store
-        run: docker info -f '{{json .DriverStatus}} {{.Driver}}'; docker buildx ls
+      - uses: docker/setup-buildx-action@v4
+        if: matrix.runtime == 'rust' || matrix.runtime == 'dotnet' || matrix.runtime == 'java'
 
       - name: Build ${{ matrix.runtime }} Container Image (BuildKit zstd GHA Cache)
         if: matrix.runtime == 'rust' || matrix.runtime == 'dotnet' || matrix.runtime == 'java'
@@ -728,7 +728,7 @@ jobs:
           cache-from: type=gha,scope=modular-monolith-docker-${{ matrix.runtime }}
           # Only main saves the cache. A pull request's copy is readable by its own reruns alone, takes 10 to 15 s to
           # export and evicts caches that every branch reads.
-          cache-to: type=gha,mode=max,scope=measurement-docker-${{ matrix.runtime }},compression=zstd
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope=modular-monolith-docker-{0},compression=zstd', matrix.runtime) || '' }}
 
       - name: Build Image(s), Run SQL Schema Audit & Black-Box Conformance Suite
         env:
