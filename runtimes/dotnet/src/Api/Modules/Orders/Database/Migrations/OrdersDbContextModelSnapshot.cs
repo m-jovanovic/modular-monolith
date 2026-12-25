@@ -16,14 +16,14 @@ partial class OrdersDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261210151531_InitialCreate";
+    public override string LastMigrationId => "20261225182511_InitialCreate";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
 #pragma warning disable 612, 618
         modelBuilder
             .HasDefaultSchema("orders")
-            .HasAnnotation("ProductVersion", "11.0.0")
+            .HasAnnotation("ProductVersion", "11.0.1")
             .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -325,13 +325,15 @@ partial class OrdersDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("Status")
                     .HasDatabaseName("ix_orders_status");
 
-                b.HasIndex("CustomerId", "CreatedAtUtc")
-                    .HasDatabaseName("ix_orders_customer_id_created_at_utc");
-
                 b.HasIndex("CustomerId", "IdempotencyKey")
                     .IsUnique()
                     .HasDatabaseName("ix_orders_customer_id_idempotency_key")
                     .HasFilter("idempotency_key IS NOT NULL");
+
+                var index = b.HasIndex("CustomerId", "CreatedAtUtc", "Status")
+                    .HasDatabaseName("ix_orders_customer_id_created_at_utc_status");
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index, new[] { "Currency", "TotalAmount" });
 
                 b.ToTable("orders", "orders", t =>
                     {
