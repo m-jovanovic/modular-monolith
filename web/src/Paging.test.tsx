@@ -91,6 +91,29 @@ describe('long lists', () => {
     expect(screen.getAllByRole('button', { name: 'ORD-50' })).toHaveLength(1);
   });
 
+  it('misses no row when others leave the list between two pages', async () => {
+    const all = orders(170);
+    let left = 0;
+    await open('orders', (url) =>
+      url.startsWith('/api/orders?') ? pagedResponse(url, all.slice(left)) : undefined
+    );
+    // The first two orders no longer match, so the first two rows of page 2 are now at the end of page 1.
+    left = 2;
+    click('Load more');
+    expect(await screen.findByRole('button', { name: 'ORD-51' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'ORD-52' })).toBeVisible();
+    expect(screen.getAllByRole('button', { name: 'ORD-50' })).toHaveLength(1);
+  });
+
+  it('keeps the focus at the end of the table when there is nothing more to load', async () => {
+    await open('orders', (url) =>
+      url.startsWith('/api/orders?') ? pagedResponse(url, orders(70)) : undefined
+    );
+    screen.getByRole('button', { name: 'Load more' }).focus();
+    click('Load more');
+    expect(await screen.findByText('70 of 70 sales orders')).toHaveFocus();
+  });
+
   it('keeps the loaded rows when a page fails and retries that page only', async () => {
     let down = true;
     const requests = await open('orders', (url) => {
@@ -264,6 +287,19 @@ describe('overview totals', () => {
     await answers.open();
     await waitFor(() => expect(units()).toHaveTextContent('500'));
     expect(screen.getByText('750')).toBeVisible();
+  });
+
+  it('adds every row up once when rows move between the pages', async () => {
+    let all = stock(250);
+    await open('overview', (url) => {
+      if (!url.startsWith('/api/inventory/stock?')) return undefined;
+      if (url.includes('lowStockOnly=true')) return pagedResponse(url, []);
+      const answer = pagedResponse(url, all);
+      // A new first row moves one row of page 1 to page 2.
+      if (all.length === 250) all = [{ ...stock(1)[0], id: 'new' }, ...all];
+      return answer;
+    });
+    await waitFor(() => expect(units()).toHaveTextContent('500'));
   });
 
   it('adds up a large warehouse only when asked', async () => {

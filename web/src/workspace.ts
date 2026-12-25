@@ -29,10 +29,24 @@ export interface List<T> {
 const pagesAtOnce = 4;
 const pagesKeptOnRefresh = 10;
 
-/** Reads the next few pages together, up to and including `last`. */
-export function readPages<T>(read: ReadPage<T>, next: number, last: number, signal: AbortSignal) {
-  const count = Math.min(pagesAtOnce, last - next + 1);
-  return Promise.all(Array.from({ length: count }, (_, i) => read(next + i, signal)));
+/**
+ * Reads the next few pages together, up to `last`. `total` is the count that the pages before them came with. When
+ * it went down, rows left the list and the others moved up, so this reads again from where they may be now.
+ */
+export async function readPages<T>(
+  read: ReadPage<T>,
+  next: number,
+  last: number,
+  signal: AbortSignal,
+  total = 0
+) {
+  const to = Math.min(next + pagesAtOnce - 1, last);
+  const from = (first: number) =>
+    Promise.all(Array.from({ length: to - first + 1 }, (_, i) => read(first + i, signal)));
+  let pages = await from(next);
+  const gone = total - Math.min(...pages.map((page) => page.totalCount));
+  if (gone > 0) pages = await from(Math.max(1, next - Math.ceil(gone / pages[0].pageSize)));
+  return { to, end: pages[pages.length - 1], rows: pages.flatMap((page) => page.items) };
 }
 
 /** Rows move between pages while someone adds records, so a later page can repeat a row. */
@@ -85,15 +99,16 @@ export function useList<T extends { id: string }>(
     return request.current.signal;
   }
   async function load(from: number, signal: AbortSignal) {
-    let rows = from === 1 || !loaded ? [] : loaded.rows;
+    let { rows, total }: { rows: T[]; total?: number } = from === 1 || !loaded ? { rows: [] } : loaded;
     const last = wanted.current.pages;
     try {
       for (let next = from; next <= last;) {
-        const pages = await readPages(read, next, last, signal);
+        const pages = await readPages(read, next, last, signal, total);
         if (signal.aborted) return;
-        for (const page of pages) rows = append(rows, page.items);
-        next += pages.length;
-        const { pageSize, totalCount: total, hasNextPage: hasMore } = pages[pages.length - 1];
+        rows = append(rows, pages.rows);
+        next = pages.to + 1;
+        const { pageSize, totalCount, hasNextPage: hasMore } = pages.end;
+        total = totalCount;
         if (next <= last && hasMore) continue;
         const pageCount = Math.ceil(total / pageSize) || 1;
         wanted.current.pages = Math.min(next - 1, pageCount);
