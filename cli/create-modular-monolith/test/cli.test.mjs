@@ -248,7 +248,9 @@ describe("create-modular-monolith CLI", () => {
     assert.ok(paths.findIndex((p) => p.startsWith("acme/")) < paths.findIndex((p) => p.startsWith("github.com/")), paths.join());
   });
 
-  describe("skeleton runtime verification", { concurrency: true }, () => {
+  // CI sets SKIP_SKELETON_BUILDS: its "Verify Generated <runtime> Skeleton" jobs run the complete verify script of
+  // the same six projects.
+  describe("skeleton runtime verification", { concurrency: true, skip: !!process.env.SKIP_SKELETON_BUILDS }, () => {
     it("compiles and passes Architecture & Unit Guardrails on scaffolded .NET 11 skeleton project", async () => {
       const skelDotnet = path.join(TMP_ROOT, "skel-dotnet");
       await runVerifyScriptAsync(
