@@ -55,6 +55,9 @@ const ALWAYS = [
   // One runtime, promoted to the project root: nothing to choose.
   "- services.api.build.dockerfile = runtimes/${APP_RUNTIME:-dotnet}/Dockerfile",
   "+ services.api.build.dockerfile = Dockerfile",
+  // Shortcuts for working on the template's own images; a generated project keeps the Dockerfile's defaults.
+  "- services.api.build.args.CARGO_PROFILE = ${CARGO_PROFILE:-release}",
+  "- services.api.build.args.RUN_ANALYZERS = ${RUN_ANALYZERS:-false}",
   "- services.api.environment.APP_RUNTIME = ${APP_RUNTIME:-dotnet}",
   // Telemetry carries the project's own name.
   '- services.api.environment.OTEL_SERVICE_NAME = "ModularMonolith.Api"',
