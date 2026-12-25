@@ -63,6 +63,35 @@ class OrdersDb(ModuleDatabase):
         scope.track(c)
         return c
 
+    _CUSTOMER_AND_REPLAYED_ORDER_SELECT = """
+        SELECT c.id, c.email, c.first_name, c.last_name, c.created_at_utc,
+               (SELECT o.id FROM orders.orders o
+                WHERE o.customer_id = %s AND o.idempotency_key = %s) AS replayed_order_id
+        FROM (SELECT %s::uuid AS id) AS requested
+        LEFT JOIN orders.customers c ON c.id = requested.id
+    """
+
+    async def get_customer_and_replayed_order(
+        self, customer_id: UUID, idempotency_key: str | None
+    ) -> tuple[Customer | None, UUID | None]:
+        """The customer, and the order they already placed with `idempotency_key` when the request carries one.
+        Both in one statement: one pooled connection and one round trip. Either can be missing without the other."""
+        async with self.read_connection() as conn, conn.cursor() as cur:
+            await cur.execute(self._CUSTOMER_AND_REPLAYED_ORDER_SELECT, (customer_id, idempotency_key, customer_id))
+            row = await cur.fetchone()
+        customer = (
+            None
+            if row["id"] is None
+            else Customer(
+                customer_id=row["id"],
+                email=row["email"],
+                first_name=row["first_name"],
+                last_name=row["last_name"],
+                created_at_utc=row["created_at_utc"],
+            )
+        )
+        return customer, row["replayed_order_id"]
+
     def insert_fallback_customer(self, customer: Customer) -> None:
         scope = self.require_scope()
         scope.track(customer)
@@ -115,22 +144,24 @@ class OrdersDb(ModuleDatabase):
         FOR UPDATE
     """
 
-    _ORDER_INSERT_HEAD = """
-        INSERT INTO orders.orders (
-            id, order_number, customer_id, customer_name, customer_email,
-            shipping_street, shipping_city, shipping_country, shipping_postal_code,
-            currency, total_amount, status, carrier, tracking_code,
-            rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
-            created_at_utc, updated_at_utc
+    # The order and its lines in one statement: one round trip whatever the size of the order. The foreign key of
+    # the lines is checked when the statement ends, so both rows are there by then.
+    _ORDER_INSERT = """
+        WITH new_order AS (
+            INSERT INTO orders.orders (
+                id, order_number, customer_id, customer_name, customer_email,
+                shipping_street, shipping_city, shipping_country, shipping_postal_code,
+                currency, total_amount, status, carrier, tracking_code,
+                rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
+                created_at_utc, updated_at_utc
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-    """
-
-    _ORDER_INSERT_ITEM = """
         INSERT INTO orders.order_items (
             id, order_id, product_id, sku, product_name, quantity, unit_price, line_total
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        SELECT unnest(%s::uuid[]), %s, unnest(%s::uuid[]), unnest(%s::text[]),
+               unnest(%s::text[]), unnest(%s::int4[]), unnest(%s::numeric[]), unnest(%s::numeric[])
     """
 
     _ORDER_UPDATE_HEAD = """
@@ -197,8 +228,9 @@ class OrdersDb(ModuleDatabase):
 
         async def _op(conn: Any) -> None:
             async with conn.cursor() as cur:
+                items = order.items
                 await cur.execute(
-                    self._ORDER_INSERT_HEAD,
+                    self._ORDER_INSERT,
                     (
                         order.id,
                         order.order_number,
@@ -220,22 +252,16 @@ class OrdersDb(ModuleDatabase):
                         order.fulfilment_started_at_utc,
                         order.created_at_utc,
                         order.updated_at_utc,
+                        [item.id for item in items],
+                        order.id,
+                        [item.product_id for item in items],
+                        [item.sku for item in items],
+                        [item.product_name for item in items],
+                        [item.quantity for item in items],
+                        [item.unit_price for item in items],
+                        [item.line_total for item in items],
                     ),
                 )
-                for item in order.items:
-                    await cur.execute(
-                        self._ORDER_INSERT_ITEM,
-                        (
-                            item.id,
-                            item.order_id,
-                            item.product_id,
-                            item.sku,
-                            item.product_name,
-                            item.quantity,
-                            item.unit_price,
-                            item.line_total,
-                        ),
-                    )
 
         scope.stage(_op)
 

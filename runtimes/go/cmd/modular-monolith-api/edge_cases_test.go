@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -28,10 +27,8 @@ import (
 // receipts that would overflow or hit a discontinued product, orders for stock that was never provisioned,
 // deactivated accounts and out-of-range paging.
 func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
-	dbURL := os.Getenv("APP_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("APP_TEST_DATABASE_URL not set")
-	}
+	t.Parallel()
+	dbURL := testDatabase(t, "edge_cases")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	pool, err := connectPoolWithRetry(ctx, dbURL, 10*time.Second)
@@ -39,7 +36,6 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 		t.Fatalf("connectPoolWithRetry failed: %v", err)
 	}
 	defer pool.Close()
-	resetAllSchemas(t, ctx, pool)
 	cfg := baseTestConfig(dbURL)
 	cfg.EventBusTransport = "InMemory"
 	app, err := newApp(ctx, pool, cfg)

@@ -133,19 +133,30 @@ export async function insertOutboxMessages(
   }
 
   const traceParent = getCurrentTraceParent();
-  // All events in one statement: one round trip whatever the number of them.
-  await tx.client.query(
-    `INSERT INTO ${schemaName}.outbox_messages (id, type, content, trace_parent, occurred_on_utc)
-     SELECT m.id, m.type, m.content::jsonb, $4::text, m.occurred_on_utc
-     FROM unnest($1::uuid[], $2::text[], $3::text[], $5::timestamptz[]) AS m(id, type, content, occurred_on_utc)`,
-    [
-      events.map((ev) => ev.id),
-      events.map((ev) => outboxWireName(ev.eventType)),
-      events.map((ev) => JSON.stringify(ev)),
-      traceParent,
-      events.map((ev) => ev.occurredOnUtc),
-    ],
-  );
+  const only = events.length === 1 ? events[0] : undefined;
+  if (only) {
+    // One event, the usual case, goes in with a plain insert: the array form costs PostgreSQL about twice as
+    // much for one row.
+    await tx.client.query(
+      `INSERT INTO ${schemaName}.outbox_messages (id, type, content, trace_parent, occurred_on_utc)
+       VALUES ($1::uuid, $2::text, $3::jsonb, $4::text, $5::timestamptz)`,
+      [only.id, outboxWireName(only.eventType), JSON.stringify(only), traceParent, only.occurredOnUtc],
+    );
+  } else {
+    // Several events in one statement: one round trip whatever the number of them.
+    await tx.client.query(
+      `INSERT INTO ${schemaName}.outbox_messages (id, type, content, trace_parent, occurred_on_utc)
+       SELECT m.id, m.type, m.content::jsonb, $4::text, m.occurred_on_utc
+       FROM unnest($1::uuid[], $2::text[], $3::text[], $5::timestamptz[]) AS m(id, type, content, occurred_on_utc)`,
+      [
+        events.map((ev) => ev.id),
+        events.map((ev) => outboxWireName(ev.eventType)),
+        events.map((ev) => JSON.stringify(ev)),
+        traceParent,
+        events.map((ev) => ev.occurredOnUtc),
+      ],
+    );
+  }
 
   tx.onAfterCommit(() => {
     wakeupSignal.pulse();

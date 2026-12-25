@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM golang:1.27-alpine AS build
 WORKDIR /src
 
@@ -6,7 +7,9 @@ WORKDIR /src/runtimes/go
 RUN go mod download
 
 COPY runtimes/go/ ./
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/modular-monolith-api ./cmd/modular-monolith-api
+# The cache keeps compiled packages between builds, so a source change recompiles only what it touches.
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/modular-monolith-api ./cmd/modular-monolith-api
 
 FROM alpine:3.25 AS final
 RUN apk --no-cache add ca-certificates tzdata \

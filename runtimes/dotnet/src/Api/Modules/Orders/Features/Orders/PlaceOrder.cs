@@ -48,14 +48,17 @@ internal sealed class PlaceOrderCommandHandler(
         }
 
         string? idempotencyKey = string.IsNullOrWhiteSpace(command.IdempotencyKey) ? null : command.IdempotencyKey.Trim();
-        if (idempotencyKey is not null && await db.FindByIdempotencyKeyAsync(command.CustomerId, idempotencyKey, cancellationToken) is Guid replayedOrderId)
+        (Customer? customer, Guid? replayed) =
+            await db.GetCustomerAndReplayedOrderAsync(command.CustomerId, idempotencyKey, cancellationToken);
+
+        // A retried request with the same key gets the order the first attempt placed.
+        if (replayed is Guid replayedOrderId)
         {
             return replayedOrderId;
         }
 
         DateTime utcNow = timeProvider.GetUtcNow().UtcDateTime;
 
-        Customer? customer = await db.GetCustomerAsync(command.CustomerId, cancellationToken);
         if (customer is null)
         {
             if (string.IsNullOrWhiteSpace(command.FallbackEmail))

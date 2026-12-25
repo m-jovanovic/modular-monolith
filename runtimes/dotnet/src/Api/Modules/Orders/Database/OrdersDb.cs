@@ -26,6 +26,43 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
             cancellationToken);
 
     /// <summary>
+    /// The customer, and the order they already placed with <paramref name="idempotencyKey"/> when the request
+    /// carries one. Both in one statement: one round trip. Either can be missing without the other.
+    /// </summary>
+    public async Task<(Customer? Customer, Guid? ReplayedOrderId)> GetCustomerAndReplayedOrderAsync(
+        Guid customerId,
+        string? idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        CustomerAndReplayedOrderRow row = await session.QuerySingleOrDefaultAsync<CustomerAndReplayedOrderRow>(
+            """
+            SELECT c.id AS Id, c.email AS Email, c.first_name AS FirstName, c.last_name AS LastName,
+                   c.created_at_utc AS CreatedAtUtc, c.profile_updated_at_utc AS ProfileUpdatedAtUtc,
+                   (SELECT o.id FROM orders.orders o
+                    WHERE o.customer_id = @customerId AND o.idempotency_key = @idempotencyKey) AS ReplayedOrderId
+            FROM (SELECT @customerId::uuid AS id) AS requested
+            LEFT JOIN orders.customers c ON c.id = requested.id
+            """,
+            new { customerId, idempotencyKey },
+            cancellationToken)
+            ?? throw new InvalidOperationException("The customer lookup returned no row.");
+
+        Customer? customer = row.Id is Guid id
+            ? Customer.Create(id, row.Email!, row.FirstName!, row.LastName!, row.CreatedAtUtc!.Value, row.ProfileUpdatedAtUtc)
+            : null;
+        return (customer, row.ReplayedOrderId);
+    }
+
+    private sealed record CustomerAndReplayedOrderRow(
+        Guid? Id,
+        string? Email,
+        string? FirstName,
+        string? LastName,
+        DateTime? CreatedAtUtc,
+        DateTime? ProfileUpdatedAtUtc,
+        Guid? ReplayedOrderId);
+
+    /// <summary>
     /// Inserts the fallback customer of an order placement unless the customer already exists. Its
     /// <c>profile_updated_at_utc</c> stays null, so any Users event replaces it.
     /// </summary>
@@ -78,16 +115,24 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
 
     public async Task InsertAsync(Order order, CancellationToken cancellationToken)
     {
+        // The order and its lines in one statement: one round trip whatever the size of the order. The foreign
+        // key of the lines is checked when the statement ends, so both rows are there by then.
+        OrderItem[] items = [.. order.Items];
         await session.ExecuteAsync(
             """
-            INSERT INTO orders.orders (
-                id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city,
-                shipping_country, shipping_postal_code, currency, total_amount, status, idempotency_key,
-                created_at_utc, updated_at_utc)
-            VALUES (
-                @Id, @OrderNumber, @CustomerId, @CustomerName, @CustomerEmail, @ShippingStreet, @ShippingCity,
-                @ShippingCountry, @ShippingPostalCode, @Currency, @TotalAmount, @Status, @IdempotencyKey,
-                @CreatedAtUtc, @UpdatedAtUtc)
+            WITH new_order AS (
+                INSERT INTO orders.orders (
+                    id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city,
+                    shipping_country, shipping_postal_code, currency, total_amount, status, idempotency_key,
+                    created_at_utc, updated_at_utc)
+                VALUES (
+                    @Id, @OrderNumber, @CustomerId, @CustomerName, @CustomerEmail, @ShippingStreet, @ShippingCity,
+                    @ShippingCountry, @ShippingPostalCode, @Currency, @TotalAmount, @Status, @IdempotencyKey,
+                    @CreatedAtUtc, @UpdatedAtUtc)
+            )
+            INSERT INTO orders.order_items (id, order_id, product_id, sku, product_name, quantity, unit_price, line_total)
+            SELECT unnest(@ItemIds), @Id, unnest(@ProductIds), unnest(@Skus),
+                   unnest(@ProductNames), unnest(@Quantities), unnest(@UnitPrices), unnest(@LineTotals)
             """,
             new
             {
@@ -105,22 +150,8 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
                 Status = order.Status.ToString(),
                 order.IdempotencyKey,
                 order.CreatedAtUtc,
-                order.UpdatedAtUtc
-            },
-            cancellationToken);
-
-        // All lines in one statement: one round trip whatever the size of the order.
-        OrderItem[] items = [.. order.Items];
-        await session.ExecuteAsync(
-            """
-            INSERT INTO orders.order_items (id, order_id, product_id, sku, product_name, quantity, unit_price, line_total)
-            SELECT unnest(@Ids), unnest(@OrderIds), unnest(@ProductIds), unnest(@Skus),
-                   unnest(@ProductNames), unnest(@Quantities), unnest(@UnitPrices), unnest(@LineTotals)
-            """,
-            new
-            {
-                Ids = items.Select(i => i.Id).ToArray(),
-                OrderIds = items.Select(i => i.OrderId).ToArray(),
+                order.UpdatedAtUtc,
+                ItemIds = items.Select(i => i.Id).ToArray(),
                 ProductIds = items.Select(i => i.ProductId).ToArray(),
                 Skus = items.Select(i => i.Sku).ToArray(),
                 ProductNames = items.Select(i => i.ProductName).ToArray(),
