@@ -113,6 +113,13 @@ if command -v cargo >/dev/null 2>&1; then
         TOOLS_PID=$!
     fi
 
+    LLVM_TOOLS_PID=""
+    if [[ "$FAST" != "true" ]] && ! rustup component list --installed | grep -q llvm-tools; then
+        echo "==> [Rust] Installing rustup component llvm-tools-preview in background..."
+        rustup component add llvm-tools-preview &
+        LLVM_TOOLS_PID=$!
+    fi
+
     echo "==> [Rust] Running cargo clippy --workspace --all-targets -- -D warnings..."
     cargo clippy --workspace --all-targets -- -D warnings
 
@@ -120,9 +127,8 @@ if command -v cargo >/dev/null 2>&1; then
         echo "==> [Rust] Running fast test suite (cargo test --workspace)..."
         cargo test --workspace
     else
-        if ! rustup component list --installed | grep -q llvm-tools; then
-            echo "==> [Rust] Installing rustup component llvm-tools-preview..."
-            rustup component add llvm-tools-preview
+        if [[ -n "$LLVM_TOOLS_PID" ]]; then
+            wait "$LLVM_TOOLS_PID"
         fi
         if [[ -n "$PG_START_PID" ]]; then
             wait "$PG_START_PID"
