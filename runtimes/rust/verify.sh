@@ -85,7 +85,7 @@ if command -v cargo >/dev/null 2>&1; then
                 -e POSTGRES_PASSWORD=modular_monolith_test_pw \
                 -e POSTGRES_DB=modular_monolith_test \
                 postgres:18-alpine \
-                postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null &
+                postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=1000 >/dev/null &
             PG_START_PID=$!
         fi
         if [[ -z "${APP_TEST_RABBITMQ_URL:-}" ]]; then
@@ -141,7 +141,8 @@ if command -v cargo >/dev/null 2>&1; then
         fi
 
         echo "==> [Rust] Running cargo llvm-cov --workspace (threshold >= ${MIN_LINE_COVERAGE}% lines)..."
-        cargo llvm-cov --workspace --ignore-filename-regex "$COV_IGNORE_REGEX" --fail-under-lines "$MIN_LINE_COVERAGE" --show-missing-lines
+        # The integration tests mostly wait for PostgreSQL, so more of them run at once than there are cores.
+        RUST_TEST_THREADS=16 cargo llvm-cov --workspace --ignore-filename-regex "$COV_IGNORE_REGEX" --fail-under-lines "$MIN_LINE_COVERAGE" --show-missing-lines
     fi
 else
     echo "==> [Rust] Local cargo not found; running verification inside rust:1-trixie Docker container..."
@@ -181,7 +182,8 @@ else
                 -e POSTGRES_USER=modular_monolith \
                 -e POSTGRES_PASSWORD=modular_monolith_test_pw \
                 -e POSTGRES_DB=modular_monolith_test \
-                postgres:18-alpine >/dev/null
+                postgres:18-alpine \
+                postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=1000 >/dev/null
             wait_for_postgres "$PG_CONTAINER"
             DOCKER_EXTRA_ARGS+=(-e "APP_TEST_DATABASE_URL=postgres://modular_monolith:modular_monolith_test_pw@postgres:5432/modular_monolith_test")
         else
@@ -208,7 +210,7 @@ fi
 echo "==> [Rust] Running cargo clippy --workspace --all-targets -- -D warnings..."
 cargo clippy --workspace --all-targets -- -D warnings
 echo "==> [Rust] Running cargo llvm-cov --workspace (threshold >= ${MIN_LINE_COVERAGE}% lines)..."
-cargo llvm-cov --workspace --ignore-filename-regex '\''(architecture-tests|/tests/|/main\.rs$)'\'' --fail-under-lines "$MIN_LINE_COVERAGE" --show-missing-lines
+RUST_TEST_THREADS=16 cargo llvm-cov --workspace --ignore-filename-regex '\''(architecture-tests|/tests/|/main\.rs$)'\'' --fail-under-lines "$MIN_LINE_COVERAGE" --show-missing-lines
 '
         docker run --rm \
             "${DOCKER_EXTRA_ARGS[@]}" \

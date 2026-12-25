@@ -16,7 +16,7 @@ APP_RUNTIME=go docker compose up -d --build          # the whole stack; copy .en
 ```
 
 - The scripts need the .NET 11 SDK for every runtime: the SQL audit and the schema generator are C#.
-- To run the integration tests of the other runtimes without Docker, set `APP_TEST_DATABASE_URL` to an empty PostgreSQL 18 database and `APP_TEST_RABBITMQ_URL` to a broker.
+- To run the integration tests of the other runtimes without Docker, set `APP_TEST_DATABASE_URL` to an empty PostgreSQL 18 database, with a user that may create databases, and `APP_TEST_RABBITMQ_URL` to a broker.
 
 ## Rules
 
