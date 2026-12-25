@@ -18,6 +18,18 @@ APP_RUNTIME=go docker compose up -d --build          # the whole stack; copy .en
 - The scripts need the .NET 11 SDK for every runtime: the SQL audit and the schema generator are C#.
 - To run the integration tests of the other runtimes without Docker, set `APP_TEST_DATABASE_URL` to an empty PostgreSQL 18 database and `APP_TEST_RABBITMQ_URL` to a broker.
 
+## Compute
+
+Builds here use every core, and several agents often share one machine.
+
+- **Verify what you changed**: `--fast --runtime <name>` while you work, and the full gate for that runtime once before you push. Use `--runtime all` only for a change that touches every runtime.
+- **One heavy job at a time on a machine**: a Rust build, a conformance run, a full gate or a benchmark. On a shared machine, check `docker ps` before you start one, and never start anything during a benchmark.
+- **.NET edit loop**: add `-p:RunAnalyzers=false` to `dotnet build`. The analyzers are over half of the build's CPU, and `verify.sh` runs them.
+- **Conformance**: set `APP_SKIP_IMAGE_BUILD=true` to reuse the runtime's image when only the tests changed.
+- **Local stack**: add `--scale otel-lgtm=0` to `docker compose up` when you don't need traces. Grafana holds about 475 MB while idle.
+- **Waiting for checks**: a cloud session is told when a pull request's checks finish. End the turn instead of polling with `sleep`, which spends the usage limit on nothing.
+- **No .NET SDK in a cloud session**: copy it from the image instead of leaving the first check to CI: `docker cp "$(docker create mcr.microsoft.com/dotnet/sdk:11.0)":/usr/share/dotnet ~/dotnet`, then put `~/dotnet` on `PATH` and in `DOTNET_ROOT`. Start `dockerd` first if it isn't running.
+
 ## Rules
 
 Architecture tests in every runtime enforce these, and their failure messages name the fix. Never weaken a test to get a change through.
