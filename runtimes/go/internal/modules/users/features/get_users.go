@@ -4,16 +4,19 @@ import (
 	"context"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 )
 
 type GetUsersQuery struct {
+	Search   string
 	Page     int
 	PageSize int
 }
@@ -28,15 +31,31 @@ func NewGetUsersHandler(pool *pgxpool.Pool) *GetUsersHandler {
 
 func (h *GetUsersHandler) Handle(ctx context.Context, query GetUsersQuery) (domain.Result[domain.PagedList[UserResponse]], error) {
 	page, pageSize, offset := domain.NormalizePaging(query.Page, query.PageSize)
+	var filter common.QueryFilter
+	if term := strings.TrimSpace(query.Search); term != "" {
+		filter.AddValue("(first_name || ' ' || last_name || ' ' || email) ILIKE $?", "%"+term+"%")
+	}
+	pageSQL := `
+		SELECT u.id, u.email, u.first_name, u.last_name, u.is_active, u.created_at_utc, ur.role_name
+		FROM (
+			SELECT id, email, first_name, last_name, is_active, created_at_utc
+			FROM users.users
+			` + filter.Where() + `
+			ORDER BY created_at_utc DESC, id DESC
+			LIMIT ` + filter.Placeholder(1) + ` OFFSET ` + filter.Placeholder(2) + `
+		) u
+		LEFT JOIN users.user_roles ur ON ur.user_id = u.id
+		ORDER BY u.created_at_utc DESC, u.id DESC`
+
 	var totalCount int
 	var list []UserResponse
 
 	// The count and the page go in one batch: one pooled connection and one round trip.
 	batch := &pgx.Batch{}
-	batch.Queue(`SELECT COUNT(*)::int FROM users.users`).QueryRow(func(row pgx.Row) error {
+	batch.Queue(`SELECT COUNT(*)::int FROM users.users `+filter.Where(), filter.Args()...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&totalCount)
 	})
-	batch.Queue(usersPageSQL, pageSize, offset).Query(func(rows pgx.Rows) (err error) {
+	batch.Queue(pageSQL, filter.Args(pageSize, offset)...).Query(func(rows pgx.Rows) (err error) {
 		list, err = readUsersPage(rows)
 		return err
 	})
@@ -48,8 +67,9 @@ func (h *GetUsersHandler) Handle(ctx context.Context, query GetUsersQuery) (doma
 
 func GetUsersEndpoint(h *GetUsersHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		page, pageSize := web.PagingFromQuery(r.URL.Query())
-		res, err := h.Handle(r.Context(), GetUsersQuery{Page: page, PageSize: pageSize})
+		q := r.URL.Query()
+		page, pageSize := web.PagingFromQuery(q)
+		res, err := h.Handle(r.Context(), GetUsersQuery{Search: q.Get("search"), Page: page, PageSize: pageSize})
 		if err != nil {
 			web.WriteUnexpectedError(w, err)
 			return
@@ -61,17 +81,6 @@ func GetUsersEndpoint(h *GetUsersHandler) http.HandlerFunc {
 		web.WriteJSON(w, http.StatusOK, res.Value())
 	}
 }
-
-const usersPageSQL = `
-	SELECT u.id, u.email, u.first_name, u.last_name, u.is_active, u.created_at_utc, ur.role_name
-	FROM (
-		SELECT id, email, first_name, last_name, is_active, created_at_utc
-		FROM users.users
-		ORDER BY created_at_utc DESC, id DESC
-		LIMIT $1 OFFSET $2
-	) u
-	LEFT JOIN users.user_roles ur ON ur.user_id = u.id
-	ORDER BY u.created_at_utc DESC, u.id DESC`
 
 // readUsersPage folds the page's rows (one per user and role) into one response per user.
 func readUsersPage(rows pgx.Rows) ([]UserResponse, error) {

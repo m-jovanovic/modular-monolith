@@ -16,7 +16,8 @@ public sealed record GetOrdersQuery(
     Guid? CustomerId,
     string? Status,
     int Page = 1,
-    int PageSize = 25);
+    int PageSize = 25,
+    string? SearchTerm = null);
 
 internal sealed class GetOrdersQueryHandler(NpgsqlDataSource dataSource)
 {
@@ -27,25 +28,46 @@ internal sealed class GetOrdersQueryHandler(NpgsqlDataSource dataSource)
         (int page, int pageSize, long offset) = Paging.Normalize(query.Page, query.PageSize);
 
         string? status = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim();
+        string? searchPattern = string.IsNullOrWhiteSpace(query.SearchTerm)
+            ? null
+            : $"%{query.SearchTerm.Trim()}%";
         string where = SqlFilters.Where(
             query.CustomerId is null ? null : "o.customer_id = @CustomerId",
-            status is null ? null : "o.status = @Status");
+            status is null ? null : "o.status = @Status",
+            searchPattern is null
+                ? null
+                : "(o.order_number || ' ' || o.customer_name || ' ' || o.customer_email) ILIKE @SearchPattern");
 
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
-        await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(new CommandDefinition(
-            Sql(where),
-            new
-            {
-                query.CustomerId,
-                Status = status,
-                PageSize = pageSize,
-                Offset = offset
-            },
-            cancellationToken: cancellationToken));
+        var parameters = new
+        {
+            query.CustomerId,
+            Status = status,
+            SearchPattern = searchPattern,
+            PageSize = pageSize,
+            Offset = offset
+        };
 
-        int totalCount = await multi.ReadSingleAsync<int>();
-        OrderHeadRow[] heads = (await multi.ReadAsync<OrderHeadRow>()).ToArray();
+        int totalCount;
+        OrderHeadRow[] heads;
+        if (searchPattern is null)
+        {
+            await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(new CommandDefinition(
+                Sql(where), parameters, cancellationToken: cancellationToken));
+            totalCount = await multi.ReadSingleAsync<int>();
+            heads = (await multi.ReadAsync<OrderHeadRow>()).ToArray();
+        }
+        else
+        {
+            FoundRow found = await connection.QuerySingleAsync<FoundRow>(new CommandDefinition(
+                SearchSql(where), parameters, cancellationToken: cancellationToken));
+            totalCount = found.TotalCount;
+            heads = (await connection.QueryAsync<OrderHeadRow>(new CommandDefinition(
+                HeadsSql("WHERE o.id = ANY(@Ids)"),
+                new { found.Ids, PageSize = pageSize, Offset = 0 },
+                cancellationToken: cancellationToken))).ToArray();
+        }
 
         if (heads.Length == 0)
         {
@@ -84,12 +106,32 @@ internal sealed class GetOrdersQueryHandler(NpgsqlDataSource dataSource)
         return new PagedList<OrderResponse>(responses, page, pageSize, totalCount);
     }
 
+    /// <summary>
+    /// No index serves a search, so it reads every row that the other filters leave. It does that once, for the
+    /// count and the page together. A page query of its own would walk the rows newest first until the page is
+    /// full, which is much slower than a parallel scan when few rows match.
+    /// </summary>
+    private static string SearchSql(string where) =>
+        $"""
+        SELECT t.TotalCount, ARRAY(SELECT unnest(t.Ids) LIMIT @PageSize OFFSET @Offset) AS Ids
+        FROM (
+            SELECT COUNT(*)::int AS TotalCount, array_agg(o.id ORDER BY o.created_at_utc DESC, o.id DESC) AS Ids
+            FROM orders.orders o
+            {where}
+        ) t
+        """;
+
     private static string Sql(string where) =>
         $"""
         SELECT COUNT(*)::int
         FROM orders.orders o
         {where};
 
+        {HeadsSql(where)}
+        """;
+
+    private static string HeadsSql(string where) =>
+        $"""
         SELECT
             o.id AS Id,
             o.order_number AS OrderNumber,
@@ -115,6 +157,12 @@ internal sealed class GetOrdersQueryHandler(NpgsqlDataSource dataSource)
         LIMIT @PageSize OFFSET @Offset;
         """;
 
+    private sealed class FoundRow
+    {
+        public int TotalCount { get; init; }
+        public Guid[] Ids { get; init; } = [];
+    }
+
     private sealed class OrderItemWithParentRow
     {
         public Guid OrderId { get; init; }
@@ -136,6 +184,7 @@ internal static class GetOrdersEndpoint
             ClaimsPrincipal claims,
             bool? mineOnly,
             string? status,
+            string? search,
             int? page,
             int? pageSize,
             GetOrdersQueryHandler handler,
@@ -147,7 +196,7 @@ internal static class GetOrdersEndpoint
             }
 
             Result<PagedList<OrderResponse>> result = await handler.Handle(
-                new GetOrdersQuery(filterCustomerId, status, page ?? 1, pageSize ?? 25),
+                new GetOrdersQuery(filterCustomerId, status, page ?? 1, pageSize ?? 25, search),
                 cancellationToken);
 
             return result.Match(Results.Ok, ApiResults.Problem);

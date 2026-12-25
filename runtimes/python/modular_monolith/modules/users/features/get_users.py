@@ -8,16 +8,17 @@ from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 
 from modular_monolith.common.auth import AuthContext
-from modular_monolith.common.database import PostgresQueryExecutor
+from modular_monolith.common.database import PostgresQueryExecutor, where_clause
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import PagedList, normalize_paging
-from modular_monolith.common.web import problem_response, require_permission
+from modular_monolith.common.web import QueryText, problem_response, require_permission
 from modular_monolith.modules.users.features.get_user import UserResponse, serialize_user
 from modular_monolith.modules.users.features.permissions import USERS_MODIFY
 
 
 @dataclass(frozen=True)
 class GetUsersQuery:
+    search_term: str | None = None
     page: int | None = None
     page_size: int | None = None
 
@@ -35,20 +36,27 @@ class GetUsersQueryHandler:
         FROM (
             SELECT id, email, first_name, last_name, is_active, created_at_utc
             FROM users.users
+            {where}
             ORDER BY created_at_utc DESC, id DESC
             LIMIT %s OFFSET %s
         ) u
         LEFT JOIN users.user_roles ur ON ur.user_id = u.id
         ORDER BY u.created_at_utc DESC, u.id DESC
     """
-    _COUNT_SQL = "SELECT COUNT(*)::int AS total FROM users.users"
+    _COUNT_SQL = "SELECT COUNT(*)::int AS total FROM users.users {where}"
+    _SEARCH_FILTER = "(first_name || ' ' || last_name || ' ' || email) ILIKE %s::text"
 
     def __init__(self, db: PostgresQueryExecutor) -> None:
         self._db = db
 
     async def handle(self, query: GetUsersQuery) -> Result[PagedList[UserResponse]]:
         page, page_size, offset = normalize_paging(query.page, query.page_size)
-        total, rows = await self._db.fetch_page((self._COUNT_SQL, ()), (self._SQL, (page_size, offset)))
+        search = query.search_term.strip() if query.search_term and query.search_term.strip() else None
+        where, filter_params = where_clause([(self._SEARCH_FILTER, (f"%{search}%",))] if search is not None else [])
+        total, rows = await self._db.fetch_page(
+            (self._COUNT_SQL.format(where=where), filter_params),
+            (self._SQL.format(where=where), (*filter_params, page_size, offset)),
+        )
         ordered_ids: list[UUID] = []
         grouped: dict[UUID, list[dict[str, object]]] = {}
         for row in rows:
@@ -82,11 +90,12 @@ def register_get_users_endpoint(
 ) -> None:
     @router.get("/api/users")
     async def get_users(
+        search: QueryText | None = None,
         page: int | None = None,
         pageSize: int | None = None,
         _auth: AuthContext = Depends(require_permission(USERS_MODIFY)),
     ) -> Response:
-        res = await handler(GetUsersQuery(page=page, page_size=pageSize))
+        res = await handler(GetUsersQuery(search_term=search, page=page, page_size=pageSize))
         if res.is_failure:
             return problem_response(res.error)
         return JSONResponse(status_code=200, content=res.value.to_json(serialize_user))

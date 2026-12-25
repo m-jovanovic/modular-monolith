@@ -43,10 +43,11 @@ impl GetStockItemsHandler {
     pub async fn handle(
         pool: &PgPool,
         low_stock_only: bool,
+        search: Option<&str>,
         page: Option<i32>,
         page_size: Option<i32>,
     ) -> AppResult<PagedList<StockItemResponse>> {
-        query_get_stock_items(pool, low_stock_only, page, page_size).await
+        query_get_stock_items(pool, low_stock_only, search, page, page_size).await
     }
 }
 
@@ -54,6 +55,7 @@ impl GetStockItemsHandler {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StockQueryParams {
     low_stock_only: Option<bool>,
+    search: Option<String>,
     page: Option<i32>,
     page_size: Option<i32>,
 }
@@ -65,6 +67,7 @@ pub(crate) async fn get_stock_items(
     match GetStockItemsHandler::handle(
         &module.pool,
         params.low_stock_only.unwrap_or(false),
+        params.search.as_deref(),
         params.page,
         params.page_size,
     )
@@ -78,16 +81,23 @@ pub(crate) async fn get_stock_items(
 pub(crate) async fn query_get_stock_items(
     pool: &PgPool,
     low_stock_only: bool,
+    search: Option<&str>,
     page: Option<i32>,
     page_size: Option<i32>,
 ) -> AppResult<PagedList<StockItemResponse>> {
     let (page, page_size, offset) = normalize_paging(page, page_size);
-    let filters: &[&str] = if low_stock_only {
-        &["(s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued"]
-    } else {
-        &[]
-    };
-    let filter = where_clause(filters);
+    let search = search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+    let mut filters = Vec::new();
+    if low_stock_only {
+        filters.push("(s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued");
+    }
+    if search.is_some() {
+        filters.push("(s.sku || ' ' || s.product_name) ILIKE $3");
+    }
+    let filter = where_clause(&filters);
     // The count and the page in one statement: one round trip, one snapshot. A page past the end
     // still returns the single count row, with NULL stock columns.
     let sql = format!(
@@ -120,6 +130,7 @@ pub(crate) async fn query_get_stock_items(
     let rows = sqlx::query(AssertSqlSafe(sql))
         .bind(i64::from(page_size))
         .bind(offset)
+        .bind(search)
         .fetch_all(pool)
         .await
         .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;

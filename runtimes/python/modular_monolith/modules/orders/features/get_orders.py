@@ -25,6 +25,7 @@ from modular_monolith.modules.orders.features.permissions import ORDERS_MANAGE, 
 class GetOrdersQuery:
     customer_id: UUID | None = None
     status: str | None = None
+    search_term: str | None = None
     page: int = 1
     page_size: int = 25
 
@@ -60,6 +61,18 @@ class GetOrdersQueryHandler:
         ORDER BY o.created_at_utc DESC, o.id DESC
         LIMIT %s OFFSET %s
     """
+    # No index serves a search, so it reads every row that the other filters leave. It does that once, for the
+    # count and the page together. A page query of its own would walk the rows newest first until the page is
+    # full, which is much slower than a parallel scan when few rows match.
+    _SEARCH_SQL = """
+        SELECT t.total, ARRAY(SELECT unnest(t.ids) LIMIT %s OFFSET %s) AS ids
+        FROM (
+            SELECT COUNT(*)::int AS total, array_agg(o.id ORDER BY o.created_at_utc DESC, o.id DESC) AS ids
+            FROM orders.orders o
+            {where}
+        ) t
+    """
+    _SEARCH_FILTER = "(o.order_number || ' ' || o.customer_name || ' ' || o.customer_email) ILIKE %s::text"
     _ITEMS_SQL = """
         SELECT
             oi.order_id,
@@ -81,18 +94,30 @@ class GetOrdersQueryHandler:
     async def handle(self, query: GetOrdersQuery) -> Result[PagedList[OrderResponse]]:
         page, page_size, offset = normalize_paging(query.page, query.page_size)
         status = query.status.strip() if query.status and query.status.strip() else None
+        search = query.search_term.strip() if query.search_term and query.search_term.strip() else None
 
         filters: list[Query] = []
         if query.customer_id is not None:
             filters.append(("o.customer_id = %s::uuid", (query.customer_id,)))
         if status is not None:
             filters.append(("o.status = %s::text", (status,)))
+        if search is not None:
+            filters.append((self._SEARCH_FILTER, (f"%{search}%",)))
         where, filter_params = where_clause(filters)
         async with self._db.session():
-            total, heads = await self._db.fetch_page(
-                (self._COUNT_SQL + where, filter_params),
-                (self._HEADS_SQL + where + self._PAGE_SQL, (*filter_params, page_size, offset)),
-            )
+            if search is None:
+                total, heads = await self._db.fetch_page(
+                    (self._COUNT_SQL + where, filter_params),
+                    (self._HEADS_SQL + where + self._PAGE_SQL, (*filter_params, page_size, offset)),
+                )
+            else:
+                [found] = await self._db.fetch_all(
+                    self._SEARCH_SQL.format(where=where), (page_size, offset, *filter_params)
+                )
+                total = found["total"]
+                heads = await self._db.fetch_all(
+                    self._HEADS_SQL + "WHERE o.id = ANY(%s)" + self._PAGE_SQL, (found["ids"], page_size, 0)
+                )
             if not heads:
                 return Result.success(PagedList(items=[], page=page, page_size=page_size, total_count=total))
 
@@ -123,6 +148,7 @@ def register_get_orders_endpoint(
     async def get_orders(
         mineOnly: bool | None = None,
         status: QueryText | None = None,
+        search: QueryText | None = None,
         page: int = 1,
         pageSize: int = 25,
         auth: AuthContext = Depends(require_permission(ORDERS_READ)),
@@ -134,6 +160,7 @@ def register_get_orders_endpoint(
             GetOrdersQuery(
                 customer_id=filter_customer_id,
                 status=status,
+                search_term=search,
                 page=page,
                 page_size=pageSize,
             )

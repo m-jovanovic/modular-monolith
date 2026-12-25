@@ -15,6 +15,7 @@ import { ReceivePurchaseOrderCommandHandler, registerReceivePurchaseOrderEndpoin
 import { CancelPurchaseOrderCommandHandler, registerCancelPurchaseOrderEndpoint } from "./features/cancel-purchase-order.js";
 import { GetPurchaseOrdersQueryHandler, registerGetPurchaseOrdersEndpoint } from "./features/get-purchase-orders.js";
 import { CommitDispatchedStockCommandHandler, createInventoryShipmentDispatchedIntegrationEventHandler } from "./features/commit-dispatched-stock.js";
+import { GetInventoryOverviewQueryHandler, registerGetInventoryOverviewEndpoint } from "./features/get-inventory-overview.js";
 import { GetStockByProductQueryHandler, registerGetStockByProductEndpoint } from "./features/get-stock-by-product.js";
 import { GetStockItemsQueryHandler, registerGetStockItemsEndpoint } from "./features/get-stock-items.js";
 import { GetStockMovementsQueryHandler, registerGetStockMovementsEndpoint } from "./features/get-stock-movements.js";
@@ -91,6 +92,7 @@ export function registerInventoryModule(deps: {
     clock: deps.clock,
   });
 
+  const getInventoryOverviewHandler = new GetInventoryOverviewQueryHandler(deps.dbQuery);
   const getStockItemsHandler = new GetStockItemsQueryHandler(deps.dbQuery);
   const getStockByProductHandler = new GetStockByProductQueryHandler(deps.dbQuery);
   const getStockMovementsHandler = new GetStockMovementsQueryHandler(deps.dbQuery);
@@ -138,6 +140,7 @@ export function registerInventoryModule(deps: {
     receivePurchaseOrderHandler: new ReceivePurchaseOrderCommandHandler({ db, clock: deps.clock }),
     cancelPurchaseOrderHandler: new CancelPurchaseOrderCommandHandler({ db, clock: deps.clock }),
     getPurchaseOrdersHandler: new GetPurchaseOrdersQueryHandler(deps.dbQuery),
+    getInventoryOverviewHandler,
     getStockItemsHandler,
     getStockByProductHandler,
     restockItemHandler,
@@ -253,6 +256,7 @@ export interface InventoryEndpointsDeps {
   readonly receivePurchaseOrderHandler: ReceivePurchaseOrderCommandHandler;
   readonly cancelPurchaseOrderHandler: CancelPurchaseOrderCommandHandler;
   readonly getPurchaseOrdersHandler: GetPurchaseOrdersQueryHandler;
+  readonly getInventoryOverviewHandler: GetInventoryOverviewQueryHandler;
   readonly getStockItemsHandler: GetStockItemsQueryHandler;
   readonly getStockByProductHandler: GetStockByProductQueryHandler;
   readonly restockItemHandler: RestockItemCommandHandler;
@@ -268,6 +272,7 @@ export function createInventoryRouter(deps: InventoryEndpointsDeps): Hono<AppHtt
   registerCancelPurchaseOrderEndpoint(router, deps.cancelPurchaseOrderHandler);
   registerGetPurchaseOrdersEndpoint(router, deps.getPurchaseOrdersHandler);
 
+  registerGetInventoryOverviewEndpoint(router, deps);
   registerGetStockItemsEndpoint(router, deps);
   registerGetStockByProductEndpoint(router, deps);
   registerRestockItemEndpoint(router, deps);

@@ -9,6 +9,7 @@ import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../..
 import { USERS_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface GetUsersQuery {
+  readonly search?: string | null;
   readonly page?: number;
   readonly pageSize?: number;
 }
@@ -20,7 +21,14 @@ export class GetUsersQueryHandler {
 
   public async handle(query: GetUsersQuery): Promise<Result<PagedList<UserResponse>>> {
     const { page, pageSize, offset } = normalizePaging(query.page, query.pageSize);
-    const countRows = await this.db.query<{ total: number | string }>("SELECT COUNT(*)::int AS total FROM users.users");
+    const search = query.search?.trim() ?? "";
+    const pattern = search === "" ? [] : [`%${search}%`];
+    const searchFilter = (placeholder: string): string =>
+      search === "" ? "" : `WHERE (first_name || ' ' || last_name || ' ' || email) ILIKE ${placeholder}`;
+    const countRows = await this.db.query<{ total: number | string }>(
+      `SELECT COUNT(*)::int AS total FROM users.users ${searchFilter("$1")}`,
+      pattern,
+    );
     const totalCount = Number(countRows[0]?.total ?? 0);
     const sql = `
       SELECT
@@ -34,13 +42,14 @@ export class GetUsersQueryHandler {
       FROM (
         SELECT id, email, first_name, last_name, is_active, created_at_utc
         FROM users.users
+        ${searchFilter("$3")}
         ORDER BY created_at_utc DESC, id DESC
         LIMIT $1 OFFSET $2
       ) u
       LEFT JOIN users.user_roles ur ON ur.user_id = u.id
       ORDER BY u.created_at_utc DESC, u.id DESC
     `;
-    const rows = await this.db.query<UserFlatSqlRow>(sql, [pageSize, offset]);
+    const rows = await this.db.query<UserFlatSqlRow>(sql, [pageSize, offset, ...pattern]);
     const grouped = new Map<string, { head: UserFlatSqlRow; roles: Set<string> }>();
 
     for (const row of rows) {
@@ -75,7 +84,10 @@ export function registerGetUsersEndpoint(
   },
 ): void {
   router.get("/api/users", requirePermission(USERS_MODIFY_PERMISSION), async (c) => {
-    const result = await deps.getUsersHandler.handle(pagingFromQuery((name) => c.req.query(name)));
+    const result = await deps.getUsersHandler.handle({
+      search: c.req.query("search") ?? null,
+      ...pagingFromQuery((name) => c.req.query(name)),
+    });
     if (result.isFailure) {
       return resultProblemResponse(c, result);
     }

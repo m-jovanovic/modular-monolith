@@ -70,13 +70,16 @@ public final class OrdersReadQueries {
                 filters.args());
         return rows.stream().findFirst();
     }
-    public PagedList<OrderRow> findOrders(UUID customerId, String status, int page, int pageSize) {
+    public PagedList<OrderRow> findOrders(UUID customerId, String status, String search, int page, int pageSize) {
         SqlFilters filters = new SqlFilters();
         if (customerId != null) {
             filters.and("customer_id = ?", customerId);
         }
         if (status != null) {
             filters.and("status = ?", status);
+        }
+        if (search != null) {
+            filters.and("(order_number || ' ' || customer_name || ' ' || customer_email) ILIKE ?", "%" + search + "%");
         }
         String where = filters.where();
 
@@ -90,11 +93,27 @@ public final class OrdersReadQueries {
         System.arraycopy(whereArgs, 0, args, whereArgs.length, whereArgs.length);
         args[args.length - 2] = pageSize;
         args[args.length - 1] = (long) (page - 1) * pageSize;
+        String sql = "SELECT t.total_count, " + HEAD_COLUMNS + ", i.* "
+                + "FROM (SELECT COUNT(*)::int AS total_count FROM orders.orders" + where + ") t "
+                + "LEFT JOIN (SELECT * FROM orders.orders" + where
+                + " ORDER BY created_at_utc DESC, id DESC LIMIT ? OFFSET ?) o ON true";
+        if (search != null) {
+            // No index serves a search, so it reads every row that the other filters leave. It does that once, for the
+            // count and the page together. A page query of its own would walk the rows newest first until the page is
+            // full, which is much slower than a parallel scan when few rows match.
+            sql = """
+                    SELECT t.total_count, %s, i.*
+                    FROM (
+                        SELECT COUNT(*)::int AS total_count, array_agg(id ORDER BY created_at_utc DESC, id DESC) AS ids
+                        FROM orders.orders%s
+                    ) t
+                    LEFT JOIN LATERAL (
+                        SELECT * FROM orders.orders WHERE id = ANY(ARRAY(SELECT unnest(t.ids) LIMIT ? OFFSET ?))
+                    ) o ON true""".formatted(HEAD_COLUMNS, where);
+            args = filters.args(pageSize, (long) (page - 1) * pageSize);
+        }
         jdbc.query(
-                "SELECT t.total_count, " + HEAD_COLUMNS + ", i.* "
-                        + "FROM (SELECT COUNT(*)::int AS total_count FROM orders.orders" + where + ") t "
-                        + "LEFT JOIN (SELECT * FROM orders.orders" + where
-                        + " ORDER BY created_at_utc DESC, id DESC LIMIT ? OFFSET ?) o ON true"
+                sql
                         + ITEMS_LATERAL
                         + " ORDER BY o.created_at_utc DESC, o.id DESC",
                 (ResultSet rs) -> {

@@ -29,6 +29,22 @@ public sealed class PurchaseOrderTests(ModularMonolithWebAppFactory factory) : I
         });
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         Guid id = (await created.Content.ReadFromJsonAsync<CreatedPurchaseOrder>())!.PurchaseOrderId;
+        foreach (string search in new[] { $"PO-{id.ToString()[..8].ToUpperInvariant()}", $"{stock.Sku.ToLowerInvariant()} meridian" })
+        {
+            PagedList<PurchaseOrderResponse> found =
+                (await client.GetFromJsonAsync<PagedList<PurchaseOrderResponse>>($"{BasePath}?pageSize=100&search={search}"))!;
+            Assert.Contains(found.Items, p => p.Id == id);
+            Assert.Equal(found.Items.Count, found.TotalCount);
+        }
+
+        Assert.Empty((await client.GetFromJsonAsync<PagedList<PurchaseOrderResponse>>($"{BasePath}?search=no-such-supplier"))!.Items);
+        using HttpClient anon = factory.CreateClient();
+        InventoryOverviewResponse all = (await client.GetFromJsonAsync<InventoryOverviewResponse>("/api/inventory/overview"))!;
+        Assert.True(all.OutstandingPurchaseOrderCount >= 1 && all.QuantityOnOrder >= 5);
+        Assert.Equal(
+            all with { OutstandingPurchaseOrderCount = null, QuantityOnOrder = null },
+            await anon.GetFromJsonAsync<InventoryOverviewResponse>("/api/inventory/overview"));
+
         string receive = $"{BasePath}/{id}/receive";
         string reference = $"Dock-{Guid.NewGuid():N}";
         var delivery = new { quantity = 2, receiptReference = reference };

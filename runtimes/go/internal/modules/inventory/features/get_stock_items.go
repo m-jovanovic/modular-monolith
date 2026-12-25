@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,6 +17,7 @@ import (
 
 type GetStockItemsQuery struct {
 	LowStockOnly bool
+	Search       string
 	Page         int
 	PageSize     int
 }
@@ -33,6 +35,9 @@ func (h *GetStockItemsHandler) Handle(ctx context.Context, query GetStockItemsQu
 	var filter common.QueryFilter
 	if query.LowStockOnly {
 		filter.Add("(s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued")
+	}
+	if term := strings.TrimSpace(query.Search); term != "" {
+		filter.AddValue("(s.sku || ' ' || s.product_name) ILIKE $?", "%"+term+"%")
 	}
 	countSQL := `
 		SELECT COUNT(*)::int FROM inventory.stock_items s
@@ -84,7 +89,7 @@ func GetStockItemsEndpoint(h *GetStockItemsHandler) http.HandlerFunc {
 		q := r.URL.Query()
 		lowStockOnly, _ := strconv.ParseBool(q.Get("lowStockOnly"))
 		page, pageSize := web.PagingFromQuery(q)
-		res, err := h.Handle(r.Context(), GetStockItemsQuery{LowStockOnly: lowStockOnly, Page: page, PageSize: pageSize})
+		res, err := h.Handle(r.Context(), GetStockItemsQuery{LowStockOnly: lowStockOnly, Search: q.Get("search"), Page: page, PageSize: pageSize})
 		if err != nil {
 			web.WriteUnexpectedError(w, err)
 			return

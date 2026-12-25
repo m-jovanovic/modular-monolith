@@ -15,8 +15,8 @@ use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiQuery;
 use modular_monolith_common::web::AuthOutcome;
 use serde::Deserialize;
-use sqlx::PgPool;
 use sqlx::Row;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -26,16 +26,18 @@ pub struct GetUsersHandler;
 impl GetUsersHandler {
     pub async fn handle(
         pool: &PgPool,
+        search: Option<&str>,
         page: Option<i32>,
         page_size: Option<i32>,
     ) -> AppResult<PagedList<UserResponse>> {
-        query_get_users(pool, page, page_size).await
+        query_get_users(pool, search, page, page_size).await
     }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UsersQueryParams {
+    search: Option<String>,
     page: Option<i32>,
     page_size: Option<i32>,
 }
@@ -48,7 +50,14 @@ pub(crate) async fn get_users(
     if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), permissions::MODIFY_USER) {
         return resp;
     }
-    match GetUsersHandler::handle(&module.pool, params.page, params.page_size).await {
+    match GetUsersHandler::handle(
+        &module.pool,
+        params.search.as_deref(),
+        params.page,
+        params.page_size,
+    )
+    .await
+    {
         Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
         Err(err) => api_problem(err),
     }
@@ -56,15 +65,28 @@ pub(crate) async fn get_users(
 
 pub(crate) async fn query_get_users(
     pool: &PgPool,
+    search: Option<&str>,
     page: Option<i32>,
     page_size: Option<i32>,
 ) -> AppResult<PagedList<UserResponse>> {
     let (page, page_size, offset) = normalize_paging(page, page_size);
-    let total_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users.users")
-        .fetch_one(pool)
-        .await
-        .map_err(|e| AppError::failure("Users.QueryError", e.to_string()))?;
-    let rows = sqlx::query(
+    let search = search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+    let filter = if search.is_some() {
+        "WHERE (first_name || ' ' || last_name || ' ' || email) ILIKE $1"
+    } else {
+        ""
+    };
+    let total_count: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM users.users {filter}"
+    )))
+    .bind(&search)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| AppError::failure("Users.QueryError", e.to_string()))?;
+    let rows = sqlx::query(AssertSqlSafe(format!(
         r#"SELECT
             u.id,
             u.email,
@@ -76,12 +98,14 @@ pub(crate) async fn query_get_users(
         FROM (
             SELECT id, email, first_name, last_name, is_active, created_at_utc
             FROM users.users
+            {filter}
             ORDER BY created_at_utc DESC, id DESC
-            LIMIT $1 OFFSET $2
+            LIMIT $2 OFFSET $3
         ) u
         LEFT JOIN users.user_roles ur ON ur.user_id = u.id
-        ORDER BY u.created_at_utc DESC, u.id DESC"#,
-    )
+        ORDER BY u.created_at_utc DESC, u.id DESC"#
+    )))
+    .bind(&search)
     .bind(i64::from(page_size))
     .bind(offset)
     .fetch_all(pool)

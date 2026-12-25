@@ -9,6 +9,7 @@ import { type AppHttpEnv, resultProblemResponse } from "../../../common/web/api-
 
 export interface GetStockItemsQuery {
   readonly lowStockOnly: boolean;
+  readonly search?: string | null;
   readonly page?: number;
   readonly pageSize?: number;
 }
@@ -21,6 +22,13 @@ export class GetStockItemsQueryHandler {
 
   public async handle(query: GetStockItemsQuery): Promise<Result<PagedList<StockItemResponse>>> {
     const { page, pageSize, offset } = normalizePaging(query.page, query.pageSize);
+    const params: unknown[] = [query.lowStockOnly, pageSize, offset];
+    const search = query.search?.trim() ?? "";
+    let searchFilter = "";
+    if (search !== "") {
+      params.push(`%${search}%`);
+      searchFilter = "AND (s.sku || ' ' || s.product_name) ILIKE $4";
+    }
     // The count and the page in one statement: one round trip and one snapshot. A page past the end still
     // returns the count row, with NULL stock columns.
     const sql = `
@@ -28,7 +36,7 @@ export class GetStockItemsQueryHandler {
       FROM (
         SELECT COUNT(*)::int AS total_count
         FROM inventory.stock_items s
-        WHERE (NOT $1::boolean OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
+        WHERE (NOT $1::boolean OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued)) ${searchFilter}
       ) t
       LEFT JOIN (
         SELECT
@@ -44,13 +52,13 @@ export class GetStockItemsQueryHandler {
           s.is_discontinued,
           s.updated_at_utc
         FROM inventory.stock_items s
-        WHERE (NOT $1::boolean OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
+        WHERE (NOT $1::boolean OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued)) ${searchFilter}
         ORDER BY s.sku ASC
         LIMIT $2 OFFSET $3
       ) p ON true
       ORDER BY p.sku ASC
     `;
-    const rows = await this.db.query<StockSqlRow & { total_count: number }>(sql, [query.lowStockOnly, pageSize, offset]);
+    const rows = await this.db.query<StockSqlRow & { total_count: number }>(sql, params);
     const totalCount = Number(rows[0]?.total_count ?? 0);
     const items = rows.filter((r) => r.id !== null).map(mapStockRow);
     return Result.ok(createPagedList(items, page, pageSize, totalCount));
@@ -69,6 +77,7 @@ export function registerGetStockItemsEndpoint(
 
     const result = await deps.getStockItemsHandler.handle({
       lowStockOnly,
+      search: c.req.query("search") ?? null,
       ...pagingFromQuery((name) => c.req.query(name)),
     });
     if (result.isFailure) {

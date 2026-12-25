@@ -336,7 +336,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .values()
         .map(|item| item.as_object().unwrap().len())
         .sum();
-    assert_eq!(documented, 46);
+    assert_eq!(documented, 47);
 
     let arch_resp = client
         .get(format!("{base}/api/system/architecture"))
@@ -1539,6 +1539,46 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .await
         .unwrap();
     assert!(overview["confirmedCount"].as_i64().unwrap() >= 1);
+
+    for list in [
+        "orders",
+        "shipments",
+        "inventory/stock",
+        "inventory/purchase-orders",
+        "users",
+    ] {
+        let none: Value = client
+            .get(format!("{base}/api/{list}?search=no-such-row"))
+            .bearer_auth(&admin_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(none["totalCount"], 0, "{list}: {none}");
+        assert_eq!(none["items"], serde_json::json!([]), "{list}");
+    }
+    let anonymous: Value = client
+        .get(format!("{base}/api/inventory/overview"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(anonymous["quantityOnHand"].as_i64().unwrap() > 0);
+    assert!(anonymous["quantityOnOrder"].is_null());
+    let staff: Value = client
+        .get(format!("{base}/api/inventory/overview"))
+        .bearer_auth(&admin_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(staff["quantityOnOrder"].is_i64());
 
     // Wait for shipment creation & drive Picking -> Packed -> Dispatched -> Delivered
     wait_for_async_drain(&app).await;

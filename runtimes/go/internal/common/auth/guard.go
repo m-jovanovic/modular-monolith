@@ -55,43 +55,61 @@ func NewGuard(
 // RequirePermission wraps an http.HandlerFunc, returning 401 on a missing or invalid Bearer token or an unknown or deactivated user, and 403 on missing RBAC permission.
 func (g *Guard) RequirePermission(permission string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-		if !strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		rawToken := strings.TrimSpace(authHeader[7:])
-		claims, err := g.verify(rawToken)
-		if err != nil {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-
-		perms, ok, err := g.resolvePermissions(r.Context(), claims)
+		principal, ok, err := g.authenticate(r)
 		if err != nil {
 			web.WriteUnexpectedError(w, err)
 			return
 		}
-		// An unknown or deactivated user holds no valid token, whatever its signature says.
 		if !ok {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-
-		if permission != "" && !perms.Has(permission) {
+		if permission != "" && !principal.HasPermission(permission) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 
-		principal := AuthPrincipal{
-			UserID:      perms.UserID,
-			IdentityID:  claims.IdentityID,
-			Email:       claims.Email,
-			Permissions: perms.Permissions,
-		}
 		ctx := context.WithValue(r.Context(), principalCtxKey{}, principal)
 		next(w, r.WithContext(ctx))
 	}
+}
+
+// Identify wraps a public endpoint that shows more to some callers. A caller without a valid Bearer token stays anonymous.
+func (g *Guard) Identify(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok, err := g.authenticate(r)
+		if err != nil {
+			web.WriteUnexpectedError(w, err)
+			return
+		}
+		if ok {
+			r = r.WithContext(context.WithValue(r.Context(), principalCtxKey{}, principal))
+		}
+		next(w, r)
+	}
+}
+
+// authenticate reads the caller from the Bearer token. It returns false for a missing or invalid token.
+func (g *Guard) authenticate(r *http.Request) (AuthPrincipal, bool, error) {
+	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+	if !strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
+		return AuthPrincipal{}, false, nil
+	}
+	claims, err := g.verify(strings.TrimSpace(authHeader[7:]))
+	if err != nil {
+		return AuthPrincipal{}, false, nil
+	}
+	perms, ok, err := g.resolvePermissions(r.Context(), claims)
+	// An unknown or deactivated user holds no valid token, whatever its signature says.
+	if err != nil || !ok {
+		return AuthPrincipal{}, false, err
+	}
+	return AuthPrincipal{
+		UserID:      perms.UserID,
+		IdentityID:  claims.IdentityID,
+		Email:       claims.Email,
+		Permissions: perms.Permissions,
+	}, true, nil
 }
 
 func (g *Guard) resolvePermissions(ctx context.Context, claims TokenClaims) (UserPermissions, bool, error) {

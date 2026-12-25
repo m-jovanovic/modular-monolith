@@ -9,15 +9,16 @@ from uuid import UUID
 from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
 
-from modular_monolith.common.database import PostgresQueryExecutor, where_clause
+from modular_monolith.common.database import PostgresQueryExecutor, Query, where_clause
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import PagedList, normalize_paging
-from modular_monolith.common.web import format_utc, problem_response
+from modular_monolith.common.web import QueryText, format_utc, problem_response
 
 
 @dataclass(frozen=True)
 class GetStockItemsQuery:
     low_stock_only: bool = False
+    search_term: str | None = None
     page: int | None = None
     page_size: int | None = None
 
@@ -87,9 +88,16 @@ class GetStockItemsQueryHandler:
 
     async def handle(self, query: GetStockItemsQuery) -> Result[PagedList[StockItemResponse]]:
         page, page_size, offset = normalize_paging(query.page, query.page_size)
-        where, _ = where_clause([(self._LOW_STOCK_FILTER, ())] if query.low_stock_only else [])
+        search = query.search_term.strip() if query.search_term and query.search_term.strip() else None
+        filters: list[Query] = []
+        if query.low_stock_only:
+            filters.append((self._LOW_STOCK_FILTER, ()))
+        if search is not None:
+            filters.append(("(s.sku || ' ' || s.product_name) ILIKE %s::text", (f"%{search}%",)))
+        where, filter_params = where_clause(filters)
         total, rows = await self._db.fetch_page(
-            (self._COUNT_SQL + where, ()), (self._SQL + where + self._PAGE_SQL, (page_size, offset))
+            (self._COUNT_SQL + where, filter_params),
+            (self._SQL + where + self._PAGE_SQL, (*filter_params, page_size, offset)),
         )
         items = [map_stock_row(r) for r in rows]
         return Result.success(PagedList(items=items, page=page, page_size=page_size, total_count=total))
@@ -100,9 +108,14 @@ def register_get_stock_items_endpoint(
 ) -> None:
     @router.get("/api/inventory/stock")
     async def get_stock_items(
-        lowStockOnly: bool = False, page: int | None = None, pageSize: int | None = None
+        lowStockOnly: bool = False,
+        search: QueryText | None = None,
+        page: int | None = None,
+        pageSize: int | None = None,
     ) -> Response:
-        res = await handler(GetStockItemsQuery(low_stock_only=lowStockOnly, page=page, page_size=pageSize))
+        res = await handler(
+            GetStockItemsQuery(low_stock_only=lowStockOnly, search_term=search, page=page, page_size=pageSize)
+        )
         if res.is_failure:
             return problem_response(res.error)
         return JSONResponse(status_code=200, content=res.value.to_json(serialize_stock))

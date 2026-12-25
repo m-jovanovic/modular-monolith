@@ -326,6 +326,17 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 			"email": strangerEmail, "password": "Stranger!123", "firstName": "Other", "lastName": "Customer",
 		}, http.StatusCreated, "userId")
 		stranger := loginAs(t, app.Handler, strangerEmail, "Stranger!123").AccessToken
+		var number string
+		if err := pool.QueryRow(t.Context(), "SELECT lower(order_number) FROM orders.orders WHERE id = $1", orderID).Scan(&number); err != nil {
+			t.Fatal(err)
+		}
+		for _, list := range []string{"/api/orders?search=", "/api/shipments?search="} {
+			for token, want := range map[string]int{w.admin: 1, w.buyer: 1, stranger: 0} {
+				if got := total(list+number, token); got != want {
+					t.Fatalf("%s%s: expected %d rows, got %d", list, number, want, got)
+				}
+			}
+		}
 		order := "/api/orders/" + orderID
 		expect(http.MethodGet, order, w.admin, nil, http.StatusOK, orderID)
 		expect(http.MethodGet, order, w.buyer, nil, http.StatusOK, orderID)

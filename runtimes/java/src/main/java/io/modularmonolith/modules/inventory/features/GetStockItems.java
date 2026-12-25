@@ -17,9 +17,9 @@ public final class GetStockItems {
     private GetStockItems() {
     }
 
-    public static record GetStockItemsQuery(boolean lowStockOnly, Integer page, Integer pageSize) {
+    public static record GetStockItemsQuery(boolean lowStockOnly, String search, Integer page, Integer pageSize) {
         public GetStockItemsQuery(boolean lowStockOnly) {
-            this(lowStockOnly, null, null);
+            this(lowStockOnly, null, null, null);
         }
     }
 
@@ -31,7 +31,8 @@ public final class GetStockItems {
         }
         public Result<PagedList<StockItemResponse>> handle(GetStockItemsQuery query) {
             PagedList.Paging paging = PagedList.normalize(query.page(), query.pageSize());
-            PagedList<StockItemRow> stock = readQueries.findStockItems(query.lowStockOnly(), paging);
+            String search = (query.search() == null || query.search().isBlank()) ? null : query.search().trim();
+            PagedList<StockItemRow> stock = readQueries.findStockItems(query.lowStockOnly(), search, paging);
             return Result.success(PagedList.of(
                     stock.items().stream().map(StockItemResponse::fromRow).toList(), paging, stock.totalCount()));
         }
@@ -77,10 +78,11 @@ public final class GetStockItems {
         @GetMapping("/api/inventory/stock")
         public ResponseEntity<Object> listWarehouseLevels(
                 @RequestParam(name = "lowStockOnly", required = false) Boolean lowStockOnly,
+                @RequestParam(required = false) String search,
                 @RequestParam(required = false) Integer page,
                 @RequestParam(required = false) Integer pageSize) {
             return ApiResults.ok(getStockItemsHandler.handle(
-                    new GetStockItemsQuery(Boolean.TRUE.equals(lowStockOnly), page, pageSize)));
+                    new GetStockItemsQuery(Boolean.TRUE.equals(lowStockOnly), search, page, pageSize)));
         }
     }
 }

@@ -10,6 +10,7 @@ import { ORDERS_MANAGE_PERMISSION, ORDERS_READ_PERMISSION } from "./permissions.
 export interface GetOrdersQuery {
   readonly customerId?: string | null;
   readonly status?: string | null;
+  readonly search?: string | null;
   readonly page?: number;
   readonly pageSize?: number;
 }
@@ -25,18 +26,37 @@ export class GetOrdersQueryHandler {
     const customerId =
       query.customerId && query.customerId.trim().length > 0 ? query.customerId.trim() : null;
     const status = query.status && query.status.trim().length > 0 ? query.status.trim() : null;
+    const search = query.search?.trim() ?? "";
+    const params: unknown[] = [customerId, status, pageSize, offset];
+    let where = `WHERE ($1::uuid IS NULL OR o.customer_id = $1::uuid)
+          AND ($2::varchar IS NULL OR o.status = $2::varchar)`;
+    if (search !== "") {
+      params.push(`%${search}%`);
+      where += " AND (o.order_number || ' ' || o.customer_name || ' ' || o.customer_email) ILIKE $5";
+    }
+
+    // No index serves a search, so it reads every row that the other filters leave. It does that once, for the
+    // count and the page together. A page query of its own would walk the rows newest first until the page is
+    // full, which is much slower than a parallel scan when few rows match.
+    const foundIds = search === "" ? "" : ", array_agg(o.id ORDER BY o.created_at_utc DESC, o.id DESC) AS ids";
+    const lateral = search === "" ? "" : "LATERAL ";
+    const paged =
+      search === ""
+        ? `${where}
+        ORDER BY o.created_at_utc DESC, o.id DESC
+        LIMIT $3 OFFSET $4`
+        : `WHERE o.id = ANY(ARRAY(SELECT unnest(t.ids) LIMIT $3 OFFSET $4))`;
 
     // The count, the page and each order's lines in one statement: one round trip and one snapshot. A page
     // past the end still returns the count row, with NULL order columns.
     const sql = `
       SELECT t.total_count, p.*, ${orderItemsJson("p.id")} AS items
       FROM (
-        SELECT COUNT(*)::int AS total_count
+        SELECT COUNT(*)::int AS total_count${foundIds}
         FROM orders.orders o
-        WHERE ($1::uuid IS NULL OR o.customer_id = $1::uuid)
-          AND ($2::varchar IS NULL OR o.status = $2::varchar)
+        ${where}
       ) t
-      LEFT JOIN (
+      LEFT JOIN ${lateral}(
         SELECT
           o.id,
           o.order_number,
@@ -57,14 +77,11 @@ export class GetOrdersQueryHandler {
           o.created_at_utc,
           o.updated_at_utc
         FROM orders.orders o
-        WHERE ($1::uuid IS NULL OR o.customer_id = $1::uuid)
-          AND ($2::varchar IS NULL OR o.status = $2::varchar)
-        ORDER BY o.created_at_utc DESC, o.id DESC
-        LIMIT $3 OFFSET $4
+        ${paged}
       ) p ON true
       ORDER BY p.created_at_utc DESC, p.id DESC
     `;
-    const rows = await this.db.query<OrderSqlRow & { total_count: number }>(sql, [customerId, status, pageSize, offset]);
+    const rows = await this.db.query<OrderSqlRow & { total_count: number }>(sql, params);
     const totalCount = Number(rows[0]?.total_count ?? 0);
     const items = rows.filter((r) => r.id !== null).map(mapOrderRow);
     return Result.ok(createPagedList(items, page, pageSize, totalCount));
@@ -93,6 +110,7 @@ export function registerGetOrdersEndpoint(
     const result = await deps.getOrdersHandler.handle({
       customerId: filterCustomerId,
       status,
+      search: c.req.query("search") ?? null,
       ...pagingFromQuery((name) => c.req.query(name)),
     });
 
