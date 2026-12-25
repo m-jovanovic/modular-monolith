@@ -10,6 +10,7 @@ import {
   pagedResponse,
   PRODUCTS,
   productsResponse,
+  purchasesResponse,
   stockResponse
 } from './test/workspace';
 import type { ScreenProps } from './ui';
@@ -106,7 +107,7 @@ const props = (overrides: Partial<ScreenProps> = {}): ScreenProps => ({
 
 function warehouse(url: string) {
   if (url.startsWith('/api/inventory/stock?')) return stockResponse(url, data.stock);
-  if (url.startsWith('/api/inventory/purchase-orders?')) return pagedResponse(url, data.purchases);
+  if (url.startsWith('/api/inventory/purchase-orders?')) return purchasesResponse(url, data.purchases);
   if (url === '/api/inventory/overview')
     return jsonResponse({
       quantityOnHand: 1600,
@@ -170,7 +171,7 @@ describe('Inventory and supplier receiving', () => {
     const other = { ...active, id: 'd0000004-004', productId: '9', sku: 'NET-100' };
     const requests = installFetchMock((url) =>
       url.startsWith('/api/inventory/purchase-orders?')
-        ? pagedResponse(url, [...data.purchases, other])
+        ? purchasesResponse(url, [...data.purchases, other])
         : warehouse(url)
     );
     const user = userEvent.setup();
@@ -179,7 +180,7 @@ describe('Inventory and supplier receiving', () => {
     const onOrder = screen.getByText('On order').nextElementSibling;
     await waitFor(() => expect(onOrder).toHaveTextContent('8'));
     expect(requests).toHaveBeenCalledWith(
-      '/api/inventory/purchase-orders?page=1&pageSize=100&search=NET-10',
+      '/api/inventory/purchase-orders?page=1&pageSize=100&status=Outstanding&search=NET-10',
       expect.anything()
     );
   });
@@ -190,7 +191,7 @@ describe('Inventory and supplier receiving', () => {
     expect(await screen.findByText('2 of 2 stock items')).toBeVisible();
     const status = screen.getByRole('combobox', { name: 'All stock statuses' });
     await user.selectOptions(status, 'Out of stock');
-    expect(await screen.findByText('1 of 2 stock items')).toBeVisible();
+    expect(await screen.findByText('1 of 1 stock items')).toBeVisible();
     await user.type(screen.getByRole('textbox', { name: 'Search products or SKUs' }), 'unknown');
     expect(await screen.findByText('No stock items match this view.')).toBeVisible();
     await user.clear(screen.getByRole('textbox', { name: 'Search products or SKUs' }));

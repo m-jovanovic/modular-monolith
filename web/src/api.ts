@@ -323,7 +323,13 @@ export function permissionsForRoles(roles: string[]): string[] {
   return Array.from(perms);
 }
 
-const searching = (search: string) => (search ? '&search=' + encodeURIComponent(search) : '');
+/** The query of one page of a list, without the filters that are not set. */
+function listQuery(params: Record<string, string | number | boolean | undefined>) {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries({ page: 1, pageSize: 100, ...params }))
+    if (value) query.set(name, String(value));
+  return query.toString();
+}
 
 export const api = {
   getDemoPersonas: () => request<DemoPersona[]>('/api/system/demo-personas'),
@@ -371,8 +377,11 @@ export const api = {
       body: JSON.stringify({ email, password, firstName, lastName })
     }),
 
-  getUsers: (token: string, page = 1, signal?: AbortSignal, search = '') =>
-    request<PagedList<UserProfile>>(`/api/users?page=${page}&pageSize=100${searching(search)}`, { signal }, token),
+  getUsers: (
+    token: string,
+    params: { page?: number; search?: string; role?: string; status?: string } = {},
+    signal?: AbortSignal
+  ) => request<PagedList<UserProfile>>('/api/users?' + listQuery(params), { signal }, token),
 
   changeUserRole: (id: string, roleName: string, token: string) =>
     request<void>(`/api/users/${id}/role`, { method: 'PUT', body: JSON.stringify({ roleName }) }, token),
@@ -436,11 +445,17 @@ export const api = {
   getInventoryOverview: (token: string) =>
     request<InventoryOverview>('/api/inventory/overview', {}, token),
 
-  getStock: (page = 1, lowStockOnly = false, signal?: AbortSignal, pageSize = 100, search = '') =>
-    request<PagedList<StockItem>>(
-      `/api/inventory/stock?lowStockOnly=${lowStockOnly}&page=${page}&pageSize=${pageSize}${searching(search)}`,
-      { signal }
-    ),
+  getStock: (
+    params: {
+      page?: number;
+      pageSize?: number;
+      lowStockOnly?: boolean;
+      lowStockFirst?: boolean;
+      status?: string;
+      search?: string;
+    } = {},
+    signal?: AbortSignal
+  ) => request<PagedList<StockItem>>('/api/inventory/stock?' + listQuery(params), { signal }),
 
   getStockItem: (productId: string) => request<StockItem>(`/api/inventory/stock/${productId}`),
 
@@ -465,8 +480,12 @@ export const api = {
   getMovements: (token: string, productId?: string) =>
     request<StockMovement[]>('/api/inventory/movements?limit=40' + (productId ? '&productId=' + encodeURIComponent(productId) : ''), {}, token),
 
-  getPurchaseOrders: (token: string, page = 1, signal?: AbortSignal, search = '') =>
-    request<PagedList<PurchaseOrder>>(`/api/inventory/purchase-orders?page=${page}&pageSize=100${searching(search)}`, { signal }, token),
+  getPurchaseOrders: (
+    token: string,
+    params: { page?: number; search?: string; status?: string } = {},
+    signal?: AbortSignal
+  ) =>
+    request<PagedList<PurchaseOrder>>('/api/inventory/purchase-orders?' + listQuery(params), { signal }, token),
 
   createPurchaseOrder: (productId: string, supplier: string, quantity: number, token: string) =>
     request<{ purchaseOrderId: string }>('/api/inventory/purchase-orders', {

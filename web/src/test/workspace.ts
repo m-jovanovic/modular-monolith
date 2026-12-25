@@ -8,6 +8,7 @@ import type {
   Order,
   OrdersOverview,
   Product,
+  PurchaseOrder,
   ReadinessReport,
   Shipment,
   StockItem,
@@ -546,7 +547,44 @@ export function pagedResponse<T extends object>(url: string, all: T[]): Response
 }
 
 export function stockResponse(url: string, rows: StockItem[]) {
-  return pagedResponse(url, url.includes('lowStockOnly=true') ? rows.filter((s) => s.isLowStock) : rows);
+  const query = new URL(url, 'http://localhost').searchParams;
+  const status = query.get('status');
+  const found = rows.filter(
+    (s) =>
+      (!query.has('lowStockOnly') || s.isLowStock) &&
+      (!status ||
+        status ===
+          (s.isDiscontinued
+            ? 'Discontinued'
+            : !s.availableQuantity
+              ? 'OutOfStock'
+              : s.isLowStock
+                ? 'LowStock'
+                : 'InStock'))
+  );
+  return pagedResponse(
+    url,
+    query.has('lowStockFirst')
+      ? found.sort((a, b) => Number(b.isLowStock) - Number(a.isLowStock) || a.productName.localeCompare(b.productName))
+      : found
+  );
+}
+
+export function purchasesResponse(url: string, rows: PurchaseOrder[]) {
+  return url.includes('status=Outstanding')
+    ? pagedResponse(url, rows.filter((p) => p.status === 'Open' || p.status === 'PartiallyReceived'))
+    : withStatus(url, rows);
+}
+
+export function usersResponse(url: string, rows: UserProfile[]) {
+  const query = new URL(url, 'http://localhost').searchParams;
+  const [role, status] = [query.get('role'), query.get('status')];
+  return pagedResponse(
+    url,
+    rows.filter(
+      (u) => (!role || u.roles.includes(role)) && (!status || u.isActive === (status === 'Active'))
+    )
+  );
 }
 
 export function productsResponse(url: string, rows: Product[]) {
@@ -601,7 +639,7 @@ export function installFetchMock(override?: RouteOverride) {
       return jsonResponse(ADMIN_SESSION);
     }
 
-    if (url.startsWith('/api/users?')) return pagedResponse(url, USERS);
+    if (url.startsWith('/api/users?')) return usersResponse(url, USERS);
     if (url.match(/^\/api\/users\/[^/]+\/(role|status)$/) && method === 'PUT') return jsonResponse(null, 204);
 
     if (url.startsWith('/api/inventory/purchase-orders?') && method === 'GET') return pagedResponse(url, []);

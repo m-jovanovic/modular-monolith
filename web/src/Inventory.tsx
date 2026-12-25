@@ -27,14 +27,12 @@ import {
   ProductMark,
   ProductPicker,
   RowLink,
-  ScanControl,
   SearchBox,
   Title,
   words,
   type ScreenProps
 } from './ui';
-import { useScan, useSearch } from './scan';
-import { append, isOutstanding, latest, onePage, typingPause, useList } from './workspace';
+import { everyPage, isOutstanding, latest, onePage, shown, typingPause, useList } from './workspace';
 
 function stockStatus(item: StockItem) {
   if (item.isDiscontinued) return 'Discontinued';
@@ -42,21 +40,12 @@ function stockStatus(item: StockItem) {
   return item.isLowStock ? 'Low stock' : 'In stock';
 }
 
-const lowStockFirst = (a: StockItem, b: StockItem) =>
-  Number(b.isLowStock) - Number(a.isLowStock) || a.productName.localeCompare(b.productName);
+/** "Out of stock" is OutOfStock to the server. */
+const stockStatusCode = (status: string) =>
+  status.replace(/ (.)/g, (_, letter: string) => letter.toUpperCase());
 
-function usePurchaseOrders({ version, token, can }: ScreenProps, search = '') {
-  return useList(
-    'purchase orders',
-    version,
-    (page, signal) => api.getPurchaseOrders(token, page, signal, search),
-    { key: search, delay: search ? typingPause : 0, enabled: can('inventory:modify') }
-  );
-}
-
-/** A total is only shown once every row is in it. */
-const whole = (value: number | null | undefined, complete = true) =>
-  complete && value != null ? number(value) : '–';
+/** A total, or a dash as long as it is unknown. */
+const whole = (value: number | null | undefined) => (value == null ? '–' : number(value));
 
 function PurchaseForm({ token, done, initial }: ScreenProps & { initial?: StockItem }) {
   return (
@@ -143,16 +132,25 @@ function StockDetail({ stock, ...props }: ScreenProps & { stock: StockItem }) {
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [movementError, setMovementError] = useState(false);
   const canRead = props.can('inventory:read');
-  // The search also finds SKUs that contain this one.
-  const purchases = usePurchaseOrders(props, stock.sku);
-  const ordered = useScan(
-    purchases,
-    stock.productId,
-    (units: number | undefined, rows) =>
-      rows
-        .filter((p) => p.productId === stock.productId && isOutstanding(p))
-        .reduce((sum, p) => sum + p.orderedQuantity - p.receivedQuantity, units ?? 0)
+  const purchases = useList(
+    'purchase orders',
+    props.version,
+    (_, signal) =>
+      onePage(
+        everyPage((page) =>
+          api.getPurchaseOrders(
+            props.token,
+            { page, status: 'Outstanding', search: stock.sku },
+            signal
+          )
+        )
+      ),
+    { enabled: props.can('inventory:modify') }
   );
+  const ordered = purchases.loaded?.rows
+    // The search also finds SKUs that contain this one.
+    .filter((p) => p.productId === stock.productId)
+    .reduce((units, p) => units + p.orderedQuantity - p.receivedQuantity, 0);
   useEffect(() => {
     let current = true;
     if (canRead)
@@ -246,19 +244,10 @@ function StockDetail({ stock, ...props }: ScreenProps & { stock: StockItem }) {
         <Fact label="Available">{stock.availableQuantity}</Fact>
         <Fact label="Reorder point">{stock.reorderThreshold}</Fact>
         {props.can('inventory:modify') && (
-          <Fact label="On order">{whole(ordered.result, ordered.complete)}</Fact>
+          <Fact label="On order">{whole(ordered)}</Fact>
         )}
       </dl>
       <LoadError lists={[purchases]} />
-      {purchases.loaded && !ordered.complete && (
-        <div className="buttons">
-          <ScanControl
-            scan={ordered}
-            total={purchases.loaded.total}
-            label="Add up units on order"
-          />
-        </div>
-      )}
       {props.can('inventory:modify') && !stock.isDiscontinued && (
         <div className="buttons">
           <button className="primary" onClick={() => setAction('purchase')}>
@@ -333,9 +322,11 @@ export function Overview(props: ScreenProps) {
   const { version, token, can } = props;
   const [selected, setSelected] = useState<StockItem | 'create' | null>(null);
   const stock = useList('stock items', version, (page, signal) =>
-    api.getStock(page, false, signal)
+    api.getStock({ page, pageSize: 6, lowStockFirst: true }, signal)
   );
-  const low = useList('low stock', version, (page, signal) => api.getStock(page, true, signal, 6));
+  const low = useList('low stock', version, (page, signal) =>
+    api.getStock({ page, pageSize: 1, lowStockOnly: true }, signal)
+  );
   const pending = useList(
     'shipments',
     version,
@@ -346,9 +337,7 @@ export function Overview(props: ScreenProps) {
     onePage(api.getInventoryOverview(token).then((totals) => [{ id: 'totals', ...totals }]))
   );
   const totals = overview.loaded?.rows[0];
-  const ledger = append(low.loaded?.rows ?? [], stock.loaded?.rows ?? [])
-    .sort(lowStockFirst)
-    .slice(0, 6);
+  const ledger = stock.loaded?.rows ?? [];
   return (
     <>
       <Title
@@ -456,25 +445,30 @@ export function Inventory(props: ScreenProps) {
   const [selected, setSelected] = useState<StockItem | 'create' | null>(null);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState(props.filter === 'low' ? 'Needs replenishment' : '');
-  // The server knows only this one filter. Both other low states are part of it.
-  const lowOnly = ['Needs replenishment', 'Low stock', 'Out of stock'].includes(status);
-  const localStatus = status === 'Needs replenishment' ? '' : status;
+  const low = status === 'Needs replenishment';
   const search = query.trim();
   const list = useList(
     'stock items',
     version,
-    (page, signal) => api.getStock(page, lowOnly, signal, 100, search),
-    { key: JSON.stringify([search, lowOnly]), delay: search ? typingPause : 0 }
+    (page, signal) =>
+      api.getStock(
+        {
+          page,
+          search,
+          lowStockOnly: low,
+          lowStockFirst: true,
+          status: low ? '' : stockStatusCode(status)
+        },
+        signal
+      ),
+    { key: JSON.stringify([search, status]), delay: search ? typingPause : 0 }
   );
-  const stock = useSearch(
+  const rows = shown(
     list,
-    localStatus,
     (s) =>
-      (!list.stale || matches(query, s.sku, s.productName)) &&
-      (!status || (localStatus ? localStatus === stockStatus(s) : s.isLowStock))
+      matches(query, s.sku, s.productName) &&
+      (!status || (low ? s.isLowStock : stockStatus(s) === status))
   );
-  // The server sorts by SKU, so low stock can only come first when the whole list is here.
-  const rows = list.loaded?.pageCount === 1 ? [...stock.rows].sort(lowStockFirst) : stock.rows;
   const movements = useList('stock movements', version, () => onePage(api.getMovements(token)), {
     enabled: can('inventory:read')
   });
@@ -496,7 +490,7 @@ export function Inventory(props: ScreenProps) {
         <div className="panel-heading">
           <div className="heading-count">
             <h2>Stock items</h2>
-            <span>{whole(list.loaded?.total, !list.stale)}</span>
+            <span>{whole(list.stale ? null : list.loaded?.total)}</span>
           </div>
         </div>
         <div className="toolbar">
@@ -514,7 +508,7 @@ export function Inventory(props: ScreenProps) {
             change={setStatus}
           />
         </div>
-        <Listing list={list} search={stock} empty="No stock items match this view.">
+        <Listing list={list} rows={rows} empty="No stock items match this view.">
           <StockTable stock={rows} select={setSelected} />
         </Listing>
       </section>
@@ -558,18 +552,27 @@ export function Inventory(props: ScreenProps) {
 }
 
 export function Purchasing(props: ScreenProps) {
-  const { token, can } = props;
+  const { version, token, can } = props;
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState(props.filter === 'outstanding' ? 'Outstanding' : '');
   const [active, setActive] = useState<PurchaseOrder | 'new' | null>(null);
   const [action, setAction] = useState('');
-  const list = usePurchaseOrders(props, query.trim());
+  const search = query.trim();
+  const list = useList(
+    'purchase orders',
+    version,
+    (page, signal) => api.getPurchaseOrders(token, { page, search, status: filter }, signal),
+    {
+      key: JSON.stringify([search, filter]),
+      delay: search ? typingPause : 0,
+      enabled: can('inventory:modify')
+    }
+  );
   const po = active && active !== 'new' ? latest(list, active) : null;
-  const purchases = useSearch(
+  const rows = shown(
     list,
-    filter,
     (p) =>
-      (!list.stale || matches(query, p.sku, p.supplier, p.productName, poNumber(p.id))) &&
+      matches(query, p.sku, p.supplier, p.productName, poNumber(p.id)) &&
       (!filter || (filter === 'Outstanding' ? isOutstanding(p) : p.status === filter))
   );
   const finish = (message: string) => {
@@ -599,7 +602,7 @@ export function Purchasing(props: ScreenProps) {
             change={setFilter}
           />
         </div>
-        <Listing list={list} search={purchases} empty="No purchase orders match this view.">
+        <Listing list={list} rows={rows} empty="No purchase orders match this view.">
           <table>
             <thead>
               <tr>
@@ -611,7 +614,7 @@ export function Purchasing(props: ScreenProps) {
               </tr>
             </thead>
             <tbody>
-              {purchases.rows.map((p) => (
+              {rows.map((p) => (
                 <tr key={p.id}>
                   <td>
                     <RowLink

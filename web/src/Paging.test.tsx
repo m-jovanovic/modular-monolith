@@ -12,6 +12,7 @@ import {
   SESSION_KEY,
   SHIPMENTS,
   STOCK_ITEMS,
+  stockResponse,
   USERS,
   withStatus
 } from './test/workspace';
@@ -244,116 +245,54 @@ describe('search', () => {
   });
 });
 
-describe('filters that the server does not know', () => {
-  const purchases = (count: number, received: (n: number) => boolean) =>
-    Array.from({ length: count }, (_, i) => ({
-      id: String(i + 1).padStart(8, '0'),
-      productId: 'prod-1',
-      sku: 'SKU-GPU-1',
-      productName: 'Tensor GPU Rack',
-      supplier: 'Supplier ' + (i + 1),
-      orderedQuantity: 5,
-      receivedQuantity: 0,
-      status: received(i + 1) ? ('Received' as const) : ('Open' as const),
-      createdAtUtc: '2026-01-05T00:00:00Z',
-      updatedAtUtc: '2026-01-05T00:00:00Z'
-    }));
-  const path = '/api/inventory/purchase-orders?';
-  const pages = (requests: Requests) =>
-    requests.mock.calls
-      .filter(([url]) => String(url).startsWith(path))
-      .map(([url]) => pageOf(url));
-  const received = () =>
-    fireEvent.change(screen.getByLabelText('All statuses'), { target: { value: 'Received' } });
+describe('filters of a long list', () => {
+  const stock = Array.from({ length: 350 }, (_, i) => ({
+    ...STOCK_ITEMS[2],
+    id: 's' + i,
+    productId: 'p' + i,
+    sku: 'SKU-' + String(i).padStart(3, '0'),
+    productName: 'Part ' + i,
+    availableQuantity: i === 333 ? 0 : 23,
+    isLowStock: i === 333 || i === 340
+  }));
+  const path = '/api/inventory/stock?';
 
-  it('finds a row on a page that was not loaded', async () => {
-    const answers = gate();
-    let hold = false;
-    await open('purchasing', (url) => {
-      if (!url.startsWith(path)) return undefined;
-      const answer = pagedResponse(
-        url,
-        purchases(350, (n) => n === 333)
-      );
-      return hold ? answers.pass().then(() => answer) : answer;
-    });
-    hold = true;
-    received();
-    expect(screen.getByText('No match so far.')).toBeVisible();
-    await waitFor(() => expect(answers.waiting).toHaveLength(3));
-    expect(screen.queryByText('No purchase orders match this view.')).toBeNull();
-    await answers.open();
-    expect(await screen.findByRole('button', { name: 'PO-00000333' })).toBeVisible();
-    expect(screen.getByText('1 of 350 purchase orders')).toBeVisible();
-    // The filter now applies to the matches of a search, and never to the rows of the list before it.
-    fireEvent.change(screen.getByLabelText('Search purchase orders'), {
-      target: { value: 'Supplier 34' }
-    });
-    expect(screen.queryByRole('button', { name: 'PO-00000333' })).toBeNull();
-    expect(screen.getByText('Loading purchase orders…')).toBeVisible();
-    await waitFor(() => expect(answers.waiting).toHaveLength(1));
-    await answers.open();
-    expect(await screen.findByText('No purchase orders match this view.')).toBeVisible();
-  });
-
-  it('reads a very long list only when asked, four pages at a time, and can stop and go on', async () => {
-    const answers = gate();
-    let hold = false;
-    let down = false;
-    const requests = await open('purchasing', (url) => {
-      if (!url.startsWith(path)) return undefined;
-      if (down) return jsonResponse({}, 503);
-      const answer = pagedResponse(
-        url,
-        purchases(3000, (n) => n === 2468)
-      );
-      return hold ? answers.pass().then(() => answer) : answer;
-    });
-    hold = true;
-    received();
-    expect(screen.getByText('0 found in the first 100 of 3,000 purchase orders')).toBeVisible();
-    await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
-    expect(pages(requests)).toEqual(['1']);
-
-    click('Search all 3,000');
-    expect(pages(requests)).toEqual(['1', '2', '3', '4', '5']);
-    await answers.open();
-    await waitFor(() => expect(answers.waiting).toHaveLength(4));
-    expect(screen.getByRole('progressbar')).toHaveAttribute('value', '500');
-    click('Stop');
-    await answers.open();
-    expect(screen.getByText('0 found in the first 500 of 3,000 purchase orders')).toBeVisible();
-    expect(pages(requests)).toHaveLength(9);
-
-    hold = false;
-    down = true;
-    click('Keep searching');
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the next page.');
-    down = false;
-    click('Retry');
-    expect(await screen.findByRole('button', { name: 'PO-00002468' })).toBeVisible();
-    expect(await screen.findByText('1 of 3,000 purchase orders')).toBeVisible();
-    expect(pages(requests).filter((page) => page === '2')).toHaveLength(1);
-  });
-
-  it('pauses when almost everything matches', async () => {
-    await open('purchasing', (url) =>
-      url.startsWith(path)
-        ? pagedResponse(
-            url,
-            purchases(3000, () => true)
-          )
-        : undefined
+  it('puts low stock first and finds every status in one request', async () => {
+    const requests = await open('inventory', (url) =>
+      url.startsWith(path) ? stockResponse(url, stock) : undefined
     );
-    received();
-    click('Search all 3,000');
-    expect(
-      await screen.findByText('500 found in the first 500 of 3,000 purchase orders')
-    ).toBeVisible();
-    click('Keep searching');
-    expect(
-      await screen.findByText('900 found in the first 900 of 3,000 purchase orders')
-    ).toBeVisible();
+    const first = () => within(screen.getAllByRole('table')[0]).getAllByRole('row')[1];
+    expect(first()).toHaveTextContent('Part 333');
+    expect(screen.getByText('100 of 350 stock items')).toBeVisible();
+    for (const [status, sent, part, count] of [
+      ['Low stock', 'status=LowStock', 'Part 340', '1 of 1'],
+      ['Out of stock', 'status=OutOfStock', 'Part 333', '1 of 1'],
+      ['Needs replenishment', 'lowStockOnly=true', 'Part 333', '2 of 2'],
+      ['In stock', 'status=InStock', 'Part 0', '100 of 348']
+    ]) {
+      requests.mockClear();
+      fireEvent.change(screen.getByLabelText('All stock statuses'), { target: { value: status } });
+      expect(await screen.findByText(count + ' stock items')).toBeVisible();
+      expect(first()).toHaveTextContent(part);
+      const asked = requests.mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith(path));
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain(sent);
+    }
+  });
+
+  it('shows only what matches the new filter while it loads', async () => {
+    const slow = gate();
+    await open('inventory', (url) => {
+      if (!url.startsWith(path)) return undefined;
+      const answer = stockResponse(url, stock);
+      return url.includes('status=') ? slow.pass().then(() => answer) : answer;
+    });
+    fireEvent.change(screen.getByLabelText('All stock statuses'), { target: { value: 'Out of stock' } });
+    expect(rows()).toBe(1);
+    fireEvent.change(screen.getByLabelText('All stock statuses'), { target: { value: 'Discontinued' } });
+    expect(screen.getByText('Loading stock items…')).toBeVisible();
+    await slow.open();
+    expect(await screen.findByText('No stock items match this view.')).toBeVisible();
   });
 });
 
