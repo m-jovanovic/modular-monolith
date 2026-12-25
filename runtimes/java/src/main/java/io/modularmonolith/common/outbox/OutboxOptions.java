@@ -38,12 +38,12 @@ public record OutboxOptions(
     }
 
     /**
-     * A young message waits half its age, so it is handled soon after a short outage. Only the full
+     * A young message waits a quarter of its age, so it is handled soon after a short outage. Only the full
      * {@code retryDelaySeconds} counts as another attempt, so the quick retries do not use up
      * {@code maxAttempts} before a longer outage ends.
      */
     public NextAttempt nextAttempt(int attempts, double ageSeconds) {
-        double delay = Math.max(MIN_RETRY_DELAY_SECONDS, ageSeconds / 2);
+        double delay = Math.max(MIN_RETRY_DELAY_SECONDS, ageSeconds / 4);
         return delay < retryDelaySeconds
                 ? new NextAttempt(Math.max(1, attempts), delay)
                 : new NextAttempt(attempts + 1, retryDelaySeconds);

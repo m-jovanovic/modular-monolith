@@ -8,9 +8,9 @@ public sealed class OutboxRetryTests
     [Theory]
     [InlineData(0, 0, 30, 1, 1)]
     [InlineData(0, -60, 30, 1, 1)] // clocks of two instances can differ
-    [InlineData(1, 10, 30, 1, 5)]
-    [InlineData(1, 58, 30, 1, 29)]
-    [InlineData(1, 60, 30, 2, 30)] // from here on every attempt counts and waits the full delay
+    [InlineData(1, 20, 30, 1, 5)]
+    [InlineData(1, 116, 30, 1, 29)]
+    [InlineData(1, 120, 30, 2, 30)] // from here on every attempt counts and waits the full delay
     [InlineData(9, 3600, 30, 10, 30)]
     [InlineData(0, 0, 1, 1, 1)]
     [InlineData(1, 0, 1, 2, 1)]

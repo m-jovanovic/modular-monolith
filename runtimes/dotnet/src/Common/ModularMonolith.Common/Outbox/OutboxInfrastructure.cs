@@ -71,13 +71,13 @@ public sealed class OutboxOptions
 
     /// <summary>
     /// The attempt count of a message that failed again, and how long it waits for the next attempt. A young message
-    /// waits half its age, so it is handled soon after a short outage. Only the full <see cref="RetryDelaySeconds"/>
+    /// waits a quarter of its age, so it is handled soon after a short outage. Only the full <see cref="RetryDelaySeconds"/>
     /// counts as another attempt, so the quick retries do not use up <see cref="MaxAttempts"/> before a longer outage
     /// ends.
     /// </summary>
     public (int Attempts, TimeSpan Delay) NextAttempt(int attempts, TimeSpan age)
     {
-        TimeSpan delay = TimeSpan.FromSeconds(Math.Max(1, age.TotalSeconds / 2));
+        TimeSpan delay = TimeSpan.FromSeconds(Math.Max(1, age.TotalSeconds / 4));
         TimeSpan longest = TimeSpan.FromSeconds(RetryDelaySeconds);
         return delay < longest ? (Math.Max(1, attempts), delay) : (attempts + 1, longest);
     }

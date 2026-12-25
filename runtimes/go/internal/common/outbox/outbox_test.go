@@ -45,10 +45,10 @@ func TestAFailedMessageIsRetriedSoonWhileItIsYoung(t *testing.T) {
 	}{
 		{0, 0, delay, 1, time.Second},
 		{0, -time.Minute, delay, 1, time.Second}, // clocks of two instances can differ
-		{1, 10 * time.Second, delay, 1, 5 * time.Second},
-		{1, 58 * time.Second, delay, 1, 29 * time.Second},
+		{1, 20 * time.Second, delay, 1, 5 * time.Second},
+		{1, 116 * time.Second, delay, 1, 29 * time.Second},
 		// From here on every attempt counts and waits the full delay.
-		{1, 60 * time.Second, delay, 2, delay},
+		{1, 120 * time.Second, delay, 2, delay},
 		{9, time.Hour, delay, 10, delay},
 		{0, 0, time.Second, 1, time.Second},
 		{1, 0, time.Second, 2, time.Second},

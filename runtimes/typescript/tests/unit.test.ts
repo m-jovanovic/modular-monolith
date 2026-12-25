@@ -2109,9 +2109,9 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
     const cases: [number, number, number, number, number][] = [
       [0, 0, 30, 1, 1],
       [0, -60, 30, 1, 1], // clocks of two instances can differ
-      [1, 10, 30, 1, 5],
-      [1, 58, 30, 1, 29],
-      [1, 60, 30, 2, 30], // from here on every attempt counts and waits the full delay
+      [1, 20, 30, 1, 5],
+      [1, 116, 30, 1, 29],
+      [1, 120, 30, 2, 30], // from here on every attempt counts and waits the full delay
       [9, 3600, 30, 10, 30],
       [0, 0, 1, 1, 1],
       [1, 0, 1, 2, 1],

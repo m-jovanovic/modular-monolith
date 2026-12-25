@@ -62,9 +62,9 @@ MIN_RETRY_DELAY_SECONDS = 1.0
 
 def next_outbox_attempt(attempts: int, age_seconds: float, retry_delay_seconds: float) -> tuple[int, float]:
     """The attempt count of a message that failed again, and how long it waits for the next attempt. A young
-    message waits half its age, so it is handled soon after a short outage. Only the full delay counts as
+    message waits a quarter of its age, so it is handled soon after a short outage. Only the full delay counts as
     another attempt, so the quick retries do not use up `max_attempts` before a longer outage ends."""
-    delay = max(MIN_RETRY_DELAY_SECONDS, age_seconds / 2)
+    delay = max(MIN_RETRY_DELAY_SECONDS, age_seconds / 4)
     if delay < retry_delay_seconds:
         return max(1, attempts), delay
     return attempts + 1, retry_delay_seconds

@@ -167,7 +167,7 @@ const MIN_RETRY_DELAY_SECONDS = 1;
 
 /**
  * The attempt count of a message that failed again, and how long it waits for the next attempt. A young message
- * waits half its age, so it is handled soon after a short outage. Only the full `retryDelaySeconds` counts as
+ * waits a quarter of its age, so it is handled soon after a short outage. Only the full `retryDelaySeconds` counts as
  * another attempt, so the quick retries do not use up `maxAttempts` before a longer outage ends.
  */
 export function nextOutboxAttempt(
@@ -175,7 +175,7 @@ export function nextOutboxAttempt(
   ageSeconds: number,
   retryDelaySeconds: number,
 ): { readonly attempts: number; readonly delaySeconds: number } {
-  const delaySeconds = Math.max(MIN_RETRY_DELAY_SECONDS, ageSeconds / 2);
+  const delaySeconds = Math.max(MIN_RETRY_DELAY_SECONDS, ageSeconds / 4);
   return delaySeconds < retryDelaySeconds
     ? { attempts: Math.max(1, attempts), delaySeconds }
     : { attempts: attempts + 1, delaySeconds: retryDelaySeconds };
