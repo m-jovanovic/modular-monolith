@@ -529,3 +529,5 @@ func mapSystemEndpoints(
 		web.WriteJSON(w, http.StatusOK, router.OpenAPI("Modular Monolith API (Go runtime)", "1.0.0"))
 	})
 }
+
+// CI timing measurement: this line only invalidates the build caches.

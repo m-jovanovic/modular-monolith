@@ -59,3 +59,4 @@ public class ModularMonolithApplication {
         };
     }
 }
+// CI timing measurement: this line only invalidates the build caches.
