@@ -1,128 +1,144 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Page } from './ui';
-import {
-  api,
-  type AuthSession,
-  type Category,
-  type Order,
-  type PagedList,
-  type Product,
-  type PurchaseOrder,
-  type Shipment,
-  type StockItem,
-  type StockMovement,
-  type UserProfile
-} from './api';
+import { useEffect, useRef, useState } from 'react';
+import type { PagedList, PurchaseOrder } from './api';
 
-export interface WorkspaceData {
-  categories: Category[];
-  products: Product[];
-  stock: StockItem[];
-  movements: StockMovement[];
-  purchases: PurchaseOrder[];
-  orders: Order[];
-  shipments: Shipment[];
-  users: UserProfile[];
+export type ReadPage<T> = (page: number, signal: AbortSignal) => Promise<PagedList<T>>;
+
+/** The first `pages` pages of a list on the server. */
+export interface Loaded<T> {
+  key: string;
+  rows: T[];
+  pages: number;
+  pageCount: number;
+  pageSize: number;
+  total: number;
+  hasMore: boolean;
 }
 
-const empty: WorkspaceData = {
-  categories: [],
-  products: [],
-  stock: [],
-  movements: [],
-  purchases: [],
-  orders: [],
-  shipments: [],
-  users: []
-};
-
-async function allPages<T>(read: (page: number) => Promise<PagedList<T>>) {
-  let page = 1;
-  const rows: T[] = [];
-  while (true) {
-    const result = await read(page);
-    rows.push(...result.items);
-    if (!result.hasNextPage) return rows;
-    page++;
-  }
+export interface List<T> {
+  name: string;
+  read: ReadPage<T>;
+  loaded?: Loaded<T>;
+  /** The rows still belong to the previous filter or search. */
+  stale: boolean;
+  loading: boolean;
+  failed?: 'list' | 'page';
+  more: () => void;
+  retry: () => void;
 }
 
-export function useWorkspace(session: AuthSession | null, page: Page) {
-  const [data, setData] = useState<WorkspaceData>(empty);
-  const [loadedPage, setLoadedPage] = useState<Page>();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const generation = useRef(0);
-  const refresh = useCallback(async () => {
-    const current = ++generation.current;
+const pagesAtOnce = 4;
+const pagesKeptOnRefresh = 10;
+
+/** Reads the next few pages together, up to and including `last`. */
+export function readPages<T>(read: ReadPage<T>, next: number, last: number, signal: AbortSignal) {
+  const count = Math.min(pagesAtOnce, last - next + 1);
+  return Promise.all(Array.from({ length: count }, (_, i) => read(next + i, signal)));
+}
+
+/** Rows move between pages while someone adds records, so a later page can repeat a row. */
+export function append<T extends { id: string }>(rows: T[], added: T[]) {
+  const known = new Set(rows.map((row) => row.id));
+  const fresh = added.filter((row) => !known.has(row.id));
+  return fresh.length ? [...rows, ...fresh] : rows;
+}
+
+/** The newest copy of a row that is open in a dialog, which a refresh may have changed. */
+export const latest = <T extends { id: string }>(list: List<T>, row: T) =>
+  list.loaded?.rows.find((other) => other.id === row.id) ?? row;
+
+/** An unpaged endpoint, read as a list of one page. */
+export async function onePage<T>(request: Promise<T[]>): Promise<PagedList<T>> {
+  const items = await request;
+  const size = items.length;
+  return {
+    items,
+    page: 1,
+    pageSize: size,
+    totalCount: size,
+    hasNextPage: false,
+    hasPreviousPage: false
+  };
+}
+
+/**
+ * Loads the first page of a list, and one more for each call of `more`. A new `key` (the filter sent to the
+ * server) starts again at page 1, and a new `version` reads the loaded pages again. The rows on screen stay
+ * until the answer arrives, and only the last request started can replace them.
+ */
+export function useList<T extends { id: string }>(
+  name: string,
+  version: number,
+  read: ReadPage<T>,
+  { key = '', delay = 0, enabled = true } = {}
+): List<T> {
+  const [loaded, setLoaded] = useState<Loaded<T>>();
+  const [loading, setLoading] = useState(enabled);
+  const [failed, setFailed] = useState<'list' | 'page'>();
+  const request = useRef<AbortController>(undefined);
+  const wanted = useRef({ key, pages: 1 });
+
+  function begin() {
+    request.current?.abort();
+    request.current = new AbortController();
     setLoading(true);
-    const token = session?.accessToken;
-    const permissions = session?.permissions ?? [];
-    const stockView = ['overview', 'inventory', 'purchasing'].includes(page);
-    const failures: string[] = [];
-    async function read<T>(name: string, request: Promise<T[]>): Promise<T[]> {
-      try {
-        return await request;
-      } catch {
-        failures.push(name);
-        return [];
+    setFailed(undefined);
+    return request.current.signal;
+  }
+  async function load(from: number, signal: AbortSignal) {
+    let rows = from === 1 || !loaded ? [] : loaded.rows;
+    const last = wanted.current.pages;
+    try {
+      for (let next = from; next <= last;) {
+        const pages = await readPages(read, next, last, signal);
+        if (signal.aborted) return;
+        for (const page of pages) rows = append(rows, page.items);
+        next += pages.length;
+        const { pageSize, totalCount: total, hasNextPage: hasMore } = pages[pages.length - 1];
+        if (next <= last && hasMore) continue;
+        const pageCount = Math.ceil(total / pageSize) || 1;
+        wanted.current.pages = Math.min(next - 1, pageCount);
+        setLoaded({ key, rows, pages: wanted.current.pages, pageCount, pageSize, total, hasMore });
+        break;
       }
+    } catch {
+      if (signal.aborted) return;
+      setFailed(from === 1 ? 'list' : 'page');
     }
-    const [categories, products, stock, movements, purchases, orders, shipments, users] =
-      await Promise.all([
-        page === 'catalog' || page === 'system' ? read('categories', api.getCategories()) : [],
-        page === 'catalog' || (page === 'orders' && permissions.includes('orders:create'))
-          ? read(
-              'products',
-              allPages((page) => api.getProducts({ page }))
-            )
-          : [],
-        stockView ? read('stock', allPages((page) => api.getStock(page))) : [],
-        page === 'inventory' && token && permissions.includes('inventory:read')
-          ? read('stock movements', api.getMovements(token))
-          : [],
-        stockView && token && permissions.includes('inventory:modify')
-          ? read('purchase orders', allPages((page) => api.getPurchaseOrders(token, page)))
-          : [],
-        page === 'orders' && token && permissions.includes('orders:read')
-          ? read(
-              'orders',
-              allPages((page) => api.getOrders(token, undefined, page))
-            )
-          : [],
-        (page === 'overview' || page === 'shipments') &&
-        token &&
-        permissions.includes('shipments:read')
-          ? read('shipments', allPages((page) => api.getShipments(token, undefined, page)))
-          : [],
-        page === 'users' && token && permissions.includes('users:modify')
-          ? read('users', allPages((page) => api.getUsers(token, page)))
-          : []
-      ]);
-    if (current !== generation.current) return;
-    if (!failures.length) {
-      setData({ categories, products, stock, movements, purchases, orders, shipments, users });
-      setLoadedPage(page);
-    }
-    setError(failures.length ? 'Could not load ' + failures.join(', ') + '.' : '');
     setLoading(false);
-  }, [session, page]);
+  }
+  function reload(wait = 0) {
+    const pages =
+      wanted.current.key === key ? Math.min(wanted.current.pages, pagesKeptOnRefresh) : 1;
+    wanted.current = { key, pages };
+    const signal = begin();
+    if (!wait) void load(1, signal);
+    else window.setTimeout(() => !signal.aborted && void load(1, signal), wait);
+  }
+  function more() {
+    if (!loaded || loading) return;
+    wanted.current.pages = loaded.pages + 1;
+    void load(loaded.pages + 1, begin());
+  }
 
   useEffect(() => {
-    void refresh();
-    return () => {
-      generation.current++;
-    };
-  }, [refresh]);
-  return { data, refresh, loading, error, hasSnapshot: loadedPage === page };
+    if (!enabled) return;
+    reload(delay);
+    return () => request.current?.abort();
+    // `read` is new on every render. The key and the version say when its answer changes.
+  }, [key, version, enabled]);
+
+  return {
+    name,
+    read,
+    loaded,
+    stale: loaded?.key !== key,
+    loading,
+    failed,
+    more,
+    retry: () => (failed === 'page' ? more() : reload())
+  };
 }
 
 export function isOutstanding(order: PurchaseOrder) {
   return order.status === 'Open' || order.status === 'PartiallyReceived';
-}
-
-export function onOrder(purchases: PurchaseOrder[], productId?: string) {
-  return purchases
-    .filter((p) => isOutstanding(p) && (!productId || p.productId === productId))
-    .reduce((units, p) => units + p.orderedQuantity - p.receivedQuantity, 0);
 }

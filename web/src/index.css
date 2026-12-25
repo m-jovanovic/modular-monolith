@@ -389,6 +389,9 @@ main:focus {
   display: flex;
   gap: 22px;
 }
+.stock-summary .buttons {
+  margin-top: 14px;
+}
 .summary-stats .fact {
   display: flex;
   flex-direction: column-reverse;
@@ -592,6 +595,10 @@ tbody tr:hover {
   height: 5px;
 }
 .table-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
   font-size: 11px;
   color: var(--muted);
   border-top: 1px solid var(--line);
@@ -716,6 +723,19 @@ select {
 }
 .action-form fieldset > button {
   justify-self: start;
+}
+.action-form .picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+progress {
+  width: 120px;
+  accent-color: var(--accent);
+}
+.picker small {
+  font-weight: 400;
+  color: var(--muted);
 }
 .form-footer {
   display: flex;

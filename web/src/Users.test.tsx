@@ -11,6 +11,7 @@ const open = async (session = USER_ADMIN) => {
   window.history.replaceState(null, '', '/#users');
   render(<App />);
   await screen.findByRole('heading', { level: 1 });
+  if (session === USER_ADMIN) await screen.findByRole('table');
 };
 
 beforeEach(() => localStorage.clear());

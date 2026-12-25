@@ -77,7 +77,7 @@ const CUSTOMER_SESSION: AuthSession = {
   permissions: ['orders:read','orders:create']
 };
 
-const USERS: UserProfile[] = [
+export const USERS: UserProfile[] = [
   {
     id: 'usr-admin',
     email: 'admin@example.com',
@@ -126,7 +126,7 @@ const CATEGORIES: Category[] = [
   }
 ];
 
-const PRODUCTS: Product[] = [
+export const PRODUCTS: Product[] = [
   {
     id: 'prod-1',
     categoryId: 'cat-1',
@@ -248,7 +248,7 @@ const STOCK_MOVEMENTS: StockMovement[] = [
   }
 ];
 
-const ORDERS: Order[] = [
+export const ORDERS: Order[] = [
   {
     id: 'ord-1',
     orderNumber: 'ORD-1001',
@@ -519,15 +519,42 @@ const READINESS: ReadinessReport = {
   ]
 };
 
-export function pagedResponse<T>(items: T[]): Response {
+/** Answers a list request the way the API does: one page of the rows, with the count of all of them. */
+export function pagedResponse<T>(url: string, rows: T[]): Response {
+  const query = new URL(url, 'http://localhost').searchParams;
+  const page = Number(query.get('page') ?? 1);
+  const pageSize = Number(query.get('pageSize'));
   return jsonResponse({
-    items,
-    page: 1,
-    pageSize: 100,
-    totalCount: items.length,
-    hasNextPage: false,
-    hasPreviousPage: false
+    items: rows.slice((page - 1) * pageSize, page * pageSize),
+    page,
+    pageSize,
+    totalCount: rows.length,
+    hasNextPage: page * pageSize < rows.length,
+    hasPreviousPage: page > 1
   });
+}
+
+export function stockResponse(url: string, rows: StockItem[]) {
+  return pagedResponse(url, url.includes('lowStockOnly=true') ? rows.filter((s) => s.isLowStock) : rows);
+}
+
+export function productsResponse(url: string, rows: Product[]) {
+  const query = new URL(url, 'http://localhost').searchParams;
+  const [search, status, category] = ['search', 'status', 'categoryId'].map((name) => query.get(name));
+  return pagedResponse(
+    url,
+    rows.filter(
+      (p) =>
+        (!search || (p.name + '\n' + p.sku).toLowerCase().includes(search.toLowerCase())) &&
+        (!status || p.status === status) &&
+        (!category || p.categoryId === category)
+    )
+  );
+}
+
+export function withStatus<T extends { status: string }>(url: string, rows: T[]) {
+  const status = new URL(url, 'http://localhost').searchParams.get('status');
+  return pagedResponse(url, status ? rows.filter((row) => row.status === status) : rows);
 }
 
 export function jsonResponse(body: unknown, status = 200): Response {
@@ -563,21 +590,12 @@ export function installFetchMock(override?: RouteOverride) {
       return jsonResponse(ADMIN_SESSION);
     }
 
-    if (url.startsWith('/api/users?')) return pagedResponse(USERS);
+    if (url.startsWith('/api/users?')) return pagedResponse(url, USERS);
     if (url.match(/^\/api\/users\/[^/]+\/(role|status)$/) && method === 'PUT') return jsonResponse(null, 204);
 
-    if (url.startsWith('/api/inventory/purchase-orders?') && method === 'GET') return pagedResponse([]);
+    if (url.startsWith('/api/inventory/purchase-orders?') && method === 'GET') return pagedResponse(url, []);
     if (url === '/api/catalog/categories') return jsonResponse(CATEGORIES);
-    if (url.startsWith('/api/catalog/products?')) {
-      return jsonResponse({
-        items: PRODUCTS,
-        page: 1,
-        pageSize: 50,
-        totalCount: PRODUCTS.length,
-        hasNextPage: false,
-        hasPreviousPage: false
-      });
-    }
+    if (url.startsWith('/api/catalog/products?')) return productsResponse(url, PRODUCTS);
     if (url === '/api/catalog/products' && method === 'POST') {
       return jsonResponse({ productId: 'prod-new-1' }, 201);
     }
@@ -585,22 +603,13 @@ export function installFetchMock(override?: RouteOverride) {
       return jsonResponse(null, 204);
     }
 
-    if (url.startsWith('/api/inventory/stock?')) return pagedResponse(STOCK_ITEMS);
+    if (url.startsWith('/api/inventory/stock?')) return stockResponse(url, STOCK_ITEMS);
     if (url.match(/^\/api\/inventory\/stock\/[^/]+\/(restock|adjust)$/) && (method === 'POST' || method === 'PUT')) {
       return jsonResponse(null, 204);
     }
     if (url.startsWith('/api/inventory/movements')) return jsonResponse(STOCK_MOVEMENTS);
 
-    if (url.startsWith('/api/orders?')) {
-      return jsonResponse({
-        items: ORDERS,
-        page: 1,
-        pageSize: 50,
-        totalCount: ORDERS.length,
-        hasNextPage: false,
-        hasPreviousPage: false
-      });
-    }
+    if (url.startsWith('/api/orders?')) return withStatus(url, ORDERS);
     if (url === '/api/orders/overview') return jsonResponse(ORDERS_OVERVIEW);
     if (url === '/api/orders' && method === 'POST') {
       return jsonResponse({ orderId: 'ord-created-1' }, 201);
@@ -617,7 +626,7 @@ export function installFetchMock(override?: RouteOverride) {
       });
     }
 
-    if (url.startsWith('/api/shipments?') && method === 'GET') return pagedResponse(SHIPMENTS);
+    if (url.startsWith('/api/shipments?') && method === 'GET') return withStatus(url, SHIPMENTS);
     if (url.match(/^\/api\/shipments\/[^/]+\/(start-picking|pack|dispatch|deliver)$/)) {
       return jsonResponse(null, 204);
     }
