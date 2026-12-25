@@ -5,12 +5,12 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 RUNTIMES = ("dotnet", "go", "rust", "typescript", "python", "java")
+TASKS = ("stock-by-category", "discontinue-guard", "customer-returns")
 ARCH_DIR = "runtimes/dotnet/tests/ModularMonolith.ArchitectureTests"
 GUARDS = (
     ARCH_DIR,
@@ -100,16 +100,9 @@ def prepare(commit, condition, dest, repo=REPO):
             raise ValueError(f"Missing baseline suite: {name}")
     if condition == "off":
         disable(dest)
-        for name in (*GUARDS, *MANIFEST, ".agents", ".claude", ".githooks"):
-            if (dest / name).exists():
-                raise ValueError(f"Guardrail still present: {name}")
     git(dest, "init", "-q", "-b", "main")
     git(dest, "config", "user.name", "Milan Jovanović")
     git(dest, "config", "user.email", "milannis.995@gmail.com")
     git(dest, "add", "-A")
     git(dest, "commit", "-q", "-m", "Benchmark baseline")
     return git(dest, "rev-parse", "HEAD").decode().strip()
-
-
-if __name__ == "__main__":
-    prepare(sys.argv[1], sys.argv[2], Path(sys.argv[3]))
