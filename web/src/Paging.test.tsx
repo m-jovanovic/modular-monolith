@@ -95,6 +95,29 @@ describe('long lists', () => {
     expect(screen.getAllByRole('button', { name: 'ORD-50' })).toHaveLength(1);
   });
 
+  it('misses no row when others leave the list between two pages', async () => {
+    const all = orders(170);
+    let left = 0;
+    await open('orders', (url) =>
+      url.startsWith('/api/orders?') ? pagedResponse(url, all.slice(left)) : undefined
+    );
+    // The first two orders no longer match, so the first two rows of page 2 are now at the end of page 1.
+    left = 2;
+    click('Load more');
+    expect(await screen.findByRole('button', { name: 'ORD-51' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'ORD-52' })).toBeVisible();
+    expect(screen.getAllByRole('button', { name: 'ORD-50' })).toHaveLength(1);
+  });
+
+  it('keeps the focus at the end of the table when there is nothing more to load', async () => {
+    await open('orders', (url) =>
+      url.startsWith('/api/orders?') ? pagedResponse(url, orders(70)) : undefined
+    );
+    screen.getByRole('button', { name: 'Load more' }).focus();
+    click('Load more');
+    expect(await screen.findByText('70 of 70 sales orders')).toHaveFocus();
+  });
+
   it('keeps the loaded rows when a page fails and retries that page only', async () => {
     let down = true;
     const requests = await open('orders', (url) => {

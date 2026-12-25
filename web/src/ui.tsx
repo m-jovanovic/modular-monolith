@@ -307,6 +307,14 @@ export function Listing<T>({
   const { name, loaded, stale, failed } = list;
   const total = number(loaded?.total ?? 0);
   const partial = active && !complete;
+  const summary = useRef<HTMLSpanElement>(null);
+  const asked = useRef(false);
+  // The button goes away with the last page. Focus then moves to the count, or a keyboard user would start again
+  // at the top of the page.
+  useEffect(() => {
+    if (asked.current && document.activeElement === document.body) summary.current?.focus();
+    asked.current = false;
+  }, [loaded]);
   return (
     <>
       <LoadError lists={[list]} />
@@ -323,7 +331,7 @@ export function Listing<T>({
       )}
       {loaded && !stale && (
         <div className="table-foot">
-          <span role="status">
+          <span role="status" tabIndex={-1} ref={summary}>
             {!partial
               ? `${number(rows.length)} of ${total} ${name}`
               : search.running
@@ -342,7 +350,14 @@ export function Listing<T>({
             loaded.hasMore && (
               <>
                 {failed === 'page' && <span role="alert">Could not load the next page.</span>}
-                <button className="secondary" aria-busy={list.loading} onClick={list.more}>
+                <button
+                  className="secondary"
+                  aria-busy={list.loading}
+                  onClick={() => {
+                    asked.current = true;
+                    list.more();
+                  }}
+                >
                   {list.loading ? 'Loading…' : failed === 'page' ? 'Retry' : 'Load more'}
                 </button>
               </>

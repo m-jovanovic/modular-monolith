@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { append, readPages, typingPause, type List, type Loaded } from './workspace';
+import { readPages, typingPause, type List, type Loaded } from './workspace';
 
 // The API cannot filter stock and purchase orders by every status, or users by role and status. Until it can,
 // this reads the pages after the loaded ones. A longer list is only read when the user asks for it.
@@ -21,6 +21,9 @@ interface Progress<T, R> {
   base: Loaded<T>;
   question: string;
   result: R;
+  /** The rows in the result, because a row that moves to a later page is read twice. */
+  seen: Set<string>;
+  total: number;
   next: number;
   state: 'paused' | 'running' | 'failed';
 }
@@ -29,7 +32,7 @@ interface Progress<T, R> {
  * Folds every row of a list into one result, a few pages at a time. It starts again when the list or the
  * `question` changes, and pauses when a run has found `enough`. A null question reads nothing more.
  */
-export function useScan<T, R>(
+export function useScan<T extends { id: string }, R>(
   list: List<T>,
   question: string | null,
   add: (result: R | undefined, rows: T[]) => R,
@@ -46,6 +49,8 @@ export function useScan<T, R>(
           base,
           question: question ?? '',
           result: add(undefined, base.rows),
+          seen: new Set(base.rows.map((row) => row.id)),
+          total: base.total,
           next: base.pages + 1,
           state: 'paused'
         };
@@ -59,13 +64,12 @@ export function useScan<T, R>(
     setProgress(now);
     try {
       while (now.next <= now.base.pageCount && !enough(reached.result, now.result)) {
-        const pages = await readPages(list.read, now.next, now.base.pageCount, signal);
+        const pages = await readPages(list.read, now.next, now.base.pageCount, signal, now.total);
         if (signal.aborted) return;
-        const result = add(
-          now.result,
-          pages.flatMap((page) => page.items)
-        );
-        now = { ...now, result, next: now.next + pages.length };
+        const { seen } = now;
+        const fresh = pages.rows.filter((row) => !seen.has(row.id) && seen.add(row.id));
+        const result = add(now.result, fresh);
+        now = { ...now, result, total: pages.end.totalCount, next: pages.to + 1 };
         setProgress(now);
       }
       setProgress({ ...now, state: 'paused' });
@@ -118,7 +122,7 @@ export function useSearch<T extends { id: string }>(
   const scan = useScan<T, T[]>(
     list,
     local || null,
-    (found = [], rows) => append(found, rows.filter(filter)),
+    (found = [], rows) => [...found, ...rows.filter(filter)],
     (before, now) => now.length - before.length >= matchesPerRun
   );
   return { ...scan, rows: scan.result ?? [], active: local !== '' };
