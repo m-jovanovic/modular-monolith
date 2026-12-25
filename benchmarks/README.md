@@ -13,11 +13,11 @@ It needs Docker with Compose v2, `curl` and `jq`, and runs on Linux and macOS. U
 
 ## What one run does
 
-A run measures every runtime three times (`--repeats`), in rounds: each round measures every runtime once, and each round starts one runtime further down the list, so no runtime is always measured first or last. The image is built and the compile times are measured in the first round only. Each runtime reports the round with its median throughput in the capacity phase (below) whole, so its numbers stay consistent with each other, and `repeats` lists every round's headline numbers to show the spread.
+A run measures every runtime three times (`--repeats`), in rounds: each round measures every runtime once, and each round starts one runtime further down the list, so no runtime is always measured first or last. The image is built, and in a published run the compile times are measured, in the first round only. Each runtime reports the round with its median throughput in the capacity phase (below) whole, so its numbers stay consistent with each other, and `repeats` lists every round's headline numbers to show the spread.
 
 In each round, for each runtime the script:
 
-1. Builds `runtimes/<id>/Dockerfile` (the production image, `--skip-build` reuses it), and measures the compile times while nothing else runs (see [Compile times](#compile-times), `--no-compile` skips them).
+1. Builds `runtimes/<id>/Dockerfile` (the production image, `--skip-build` reuses it), and measures the compile times while nothing else runs (see [Compile times](#compile-times); only with `--publish` or `--compile`, and `--no-compile` skips them).
 2. Starts a fresh PostgreSQL 18 with `pg_stat_statements` and the runtime, both with CPU and memory limits (2 cores and 2 GiB each by default). PostgreSQL gets `max_wal_size=16GB` so the write load does not force a checkpoint every 20 seconds. A new PostgreSQL also has no finished WAL segments to reuse, so under load it would create one every second or so (16 MB of zeros written and synced while commits wait), which a server that has been running for a while does not do. So before anything is measured the harness writes 8 GB of segments once per runtime (`--wal-gb`) and PostgreSQL keeps them for reuse (`min_wal_size=8GB`). The runtime container gets an open-file limit of 16,384, because Docker's default soft limit of 1,024 is below the connections a sustained probe can open and only some runtimes raise it themselves. No gateway and no telemetry collector run, so only the runtime and the database are measured. k6 runs in a container on the same Docker network, or on a second machine with `--k6-host` (see below).
 3. Records the startup time to the first `200` from `/ready`, the image size and idle memory.
 4. Seeds the same data set through the public API: 12 categories, 600 active products with stock, 300 registered customers with 3 orders each, plus an admin and a warehouse operator (promoted in SQL, because registration only grants `Customer`). It waits for the order saga to settle.
@@ -54,7 +54,7 @@ The search and each hold start from the seeded data set: the database is dropped
 
 ## Compile times
 
-`benchmarks/compile.sh` measures how long each runtime takes to build, inside the toolchain image of its own Dockerfile (the first `FROM`), with every core of the machine. `run.sh` calls it for each runtime before it starts the stack; it also runs on its own and needs only Docker and `jq`. The checkout is mounted read-only and everything is built in a scratch volume, so nothing in your working tree changes.
+`benchmarks/compile.sh` measures how long each runtime takes to build, inside the toolchain image of its own Dockerfile (the first `FROM`), with every core of the machine. `run.sh` calls it for each runtime before it starts the stack, in a run with `--publish` or `--compile`; it also runs on its own and needs only Docker and `jq`. The checkout is mounted read-only and everything is built in a scratch volume, so nothing in your working tree changes.
 
 Two times per runtime, each the median of three builds (`--runs`, `--compile-runs` in `run.sh`). Dependencies are downloaded first and the download is never timed, so the network is not part of a number.
 
@@ -133,7 +133,7 @@ The mix is balanced: a warehouse action handles a customer's whole queue, so shi
 | `backlogDrainSeconds`, `backlogRowsAtEnd` | Time for the asynchronous saga to catch up after the phase, from the moment the load stops (`null` when it takes more than 5 minutes), and the rows it had to catch up on (unprocessed outbox rows plus orders in `PendingStock`) |
 | `sustained.keptUp`, `targetRate`, `missed`, `holds`, `probes` | Outcome of the search for the sustained rate; `sustained` is `null` unless the run had `--sustained` |
 | `startupMs`, `imageMiB`, `idleMemoryMiB` | Cold start to ready, image size, memory before any load |
-| `compile.cleanSeconds`, `compile.incrementalSeconds` | Median clean build and median rebuild after a one-declaration change, in seconds. `compile` also has every run (`cleanRuns`, `incrementalRuns`), the commands, the changed file and the toolchain image; it is `null` with `--no-compile` |
+| `compile.cleanSeconds`, `compile.incrementalSeconds` | Median clean build and median rebuild after a one-declaration change, in seconds. `compile` also has every run (`cleanRuns`, `incrementalRuns`), the commands, the changed file and the toolchain image; it is `null` when the run did not measure them |
 
 ## Fairness notes
 
