@@ -36,6 +36,11 @@ services:
     build:
       context: .
       dockerfile: runtimes/${APP_RUNTIME:-dotnet}/Dockerfile
+      args:
+        # .NET only: verify.sh and CI run the analyzers, so the image build does not repeat them.
+        RUN_ANALYZERS: ${RUN_ANALYZERS:-false}
+        # Rust only: "ci" builds in a fraction of the time and runs slower. Keep "release" to measure performance.
+        CARGO_PROFILE: ${CARGO_PROFILE:-release}
     container_name: modular-monolith-api
     restart: unless-stopped
     depends_on:
