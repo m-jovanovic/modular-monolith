@@ -74,6 +74,15 @@ func TestReviewHardening(t *testing.T) {
 		productID := w.createProduct(10)
 		key := "checkout-" + uuid.NewString()
 		ids := make([]string, 4)
+		// The lock lets every request look for the key and stops it at the insert, so all of them compete for it.
+		lock, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = lock.Rollback(ctx) }()
+		if _, err := lock.Exec(ctx, "LOCK TABLE orders.orders IN SHARE MODE"); err != nil {
+			t.Fatal(err)
+		}
 		var wg sync.WaitGroup
 		for i := range ids {
 			wg.Add(1)
@@ -86,7 +95,19 @@ func TestReviewHardening(t *testing.T) {
 				ids[i] = id
 			}(i)
 		}
+		waiting := 0
+		for deadline := time.Now().Add(10 * time.Second); waiting < len(ids) && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if err := lock.QueryRow(ctx, "SELECT COUNT(*)::int FROM pg_locks WHERE relation = 'orders.orders'::regclass AND NOT granted").Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := lock.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
 		wg.Wait()
+		if waiting < len(ids) {
+			t.Fatalf("expected %d inserts to wait for the lock, got %d", len(ids), waiting)
+		}
 		for _, id := range ids {
 			if id == "" || id != ids[0] {
 				t.Fatalf("expected one order for one key, got %v", ids)
