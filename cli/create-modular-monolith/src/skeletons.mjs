@@ -223,7 +223,7 @@ function applyRustSkeleton(e) {
       .dropLines(new RegExp(`(?:${PASCAL_ALT})Module::schema_descriptor\\(\\),`), "commerce schema descriptors", 4)
       .replace(/(\.merge\(users\.router\(\)\))(?:\s*\.merge\((?:catalog|inventory|orders|shipments)\.router\(\)\))+;/, "$1;", "commerce routers")
       .dropLines(new RegExp(`^\\s+(?:${MOD_ALT}),$`), "commerce app fields", 4)
-      .dropLines(/^\s*inventory\.enable_demo_opening_stock\(\);$/, "the demo opening stock")
+      .replace(/\n {4}if config\.seed_demo_data \{\n\s*inventory\.enable_demo_opening_stock\(\);\n {4}\}/, "", "the demo opening stock")
       .replace("seed_demo_workspace(&users, &catalog, ", "seed_demo_workspace(&users, ")
       .replace("const OUTBOX_MODULE_COUNT: usize = 5;", "const OUTBOX_MODULE_COUNT: usize = 1;")
       .tidy(oneLineLists),
