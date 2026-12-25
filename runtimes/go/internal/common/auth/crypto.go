@@ -39,6 +39,7 @@ type Argon2idPasswordHasher struct {
 
 func NewArgon2idPasswordHasher() *Argon2idPasswordHasher {
 	// With a hash on every processor, a new request waits up to 10 ms for the scheduler to preempt one: leave one free.
+	// main adds a processor for this, so a hash can still run on every core.
 	return &Argon2idPasswordHasher{slots: make(chan struct{}, max(1, runtime.GOMAXPROCS(0)-1))}
 }
 
