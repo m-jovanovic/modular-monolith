@@ -13,7 +13,6 @@ import java.util.Optional;
 import java.util.UUID;
 import org.springframework.dao.DataIntegrityViolationException;
 
-/** The ProvisionExternalUser use case: its request types, handler, endpoint and event handlers. */
 public final class ProvisionExternalUser {
     private ProvisionExternalUser() {
     }

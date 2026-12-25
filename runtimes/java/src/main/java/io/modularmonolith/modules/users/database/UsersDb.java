@@ -178,6 +178,10 @@ public final class UsersDb {
                 user.id());
         outbox.persistDomainEvents(List.of(user));
     }
+    /** Writes only {@code is_active}, so roles this application does not know survive a status change. */
+    public void updateStatus(User user) {
+        jdbc.update("UPDATE users.users SET is_active = ? WHERE id = ?", user.isActive(), user.id());
+    }
     public Optional<UserRow> findUserById(UUID userId) {
         List<FlatUserRow> rows = queryFlat(
                 "SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name "

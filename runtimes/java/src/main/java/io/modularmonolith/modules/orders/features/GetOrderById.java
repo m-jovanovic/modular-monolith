@@ -19,7 +19,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The GetOrderById use case: its request types, handler, endpoint and event handlers. */
 public final class GetOrderById {
     private GetOrderById() {
     }
@@ -112,7 +111,7 @@ public final class GetOrderById {
         @GetMapping("/api/orders/{id}")
         @RequirePermission("orders:read")
         public ResponseEntity<Object> get(HttpServletRequest req, @PathVariable UUID id) {
-        IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
+            IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
             return ApiResults.ok(getOrderByIdHandler.handle(new GetOrderByIdQuery(
                     id, caller.permissions().contains("orders:manage") ? null : caller.userId())));
         }

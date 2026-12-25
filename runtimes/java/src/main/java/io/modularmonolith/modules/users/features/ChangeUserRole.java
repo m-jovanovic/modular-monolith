@@ -18,7 +18,6 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The ChangeUserRole use case: its request types, handler, endpoint and event handlers. */
 public final class ChangeUserRole {
     private ChangeUserRole() {
     }
@@ -27,7 +26,7 @@ public final class ChangeUserRole {
     }
 
     public static final class ChangeUserRoleCommandHandler {
-            private final InMemoryCache cache;
+        private final InMemoryCache cache;
         private final UsersDb uow;
 
         public ChangeUserRoleCommandHandler(InMemoryCache cache, UsersDb uow) {

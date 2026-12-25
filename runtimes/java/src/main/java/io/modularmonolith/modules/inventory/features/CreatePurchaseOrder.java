@@ -17,9 +17,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
-import tools.jackson.databind.JsonNode;
 
-/** The CreatePurchaseOrder use case: its request types, handler, endpoint and event handlers. */
 public final class CreatePurchaseOrder {
     private CreatePurchaseOrder() {
     }
@@ -59,14 +57,14 @@ public final class CreatePurchaseOrder {
             this.createPurchaseOrder = createPurchaseOrder;
         }
 
-        public record CreateBody(UUID productId, JsonNode supplier, JsonNode quantity) {
+        public record CreateBody(UUID productId, String supplier, int quantity) {
         }
 
         @PostMapping("/api/inventory/purchase-orders")
         @RequirePermission("inventory:modify")
         public ResponseEntity<Object> create(@RequestBody CreateBody body) {
             return createPurchaseOrder.handle(new CreatePurchaseOrderCommand(
-                            body.productId(), PurchaseOrderPayload.text(body.supplier()), PurchaseOrderPayload.quantity(body.quantity())))
+                            body.productId(), body.supplier(), body.quantity()))
                     .match(id -> ResponseEntity.status(201).contentType(MediaType.APPLICATION_JSON)
                             .body(Map.of("purchaseOrderId", id)), ApiResults::problem);
         }

@@ -11,7 +11,6 @@ import java.time.Instant;
 import java.util.UUID;
 import java.util.function.Function;
 
-/** The UpsertCustomer use case: its request types, handler, endpoint and event handlers. */
 public final class UpsertCustomer {
     private UpsertCustomer() {
     }
@@ -25,7 +24,7 @@ public final class UpsertCustomer {
     }
 
     public static final class UpsertCustomerCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final OrdersDb uow;
 
         public UpsertCustomerCommandHandler(Clock clock, OrdersDb uow) {

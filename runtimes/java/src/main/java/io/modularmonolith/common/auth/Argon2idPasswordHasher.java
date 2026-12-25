@@ -48,7 +48,7 @@ public final class Argon2idPasswordHasher implements AutoCloseable {
 
     public String hashWithSalt(String password, byte[] salt) {
         byte[] derived = onHashingThread(() -> deriveArgon2id(
-                password, salt, ARGON2_VERSION, ARGON2_MEMORY_KIB, ARGON2_ITERATIONS, ARGON2_PARALLELISM, HASH_BYTES));
+                password, salt, ARGON2_MEMORY_KIB, ARGON2_ITERATIONS, ARGON2_PARALLELISM, HASH_BYTES));
         return CANONICAL_PREFIX + B64_NO_PAD.encodeToString(salt) + "$" + B64_NO_PAD.encodeToString(derived);
     }
 
@@ -110,7 +110,7 @@ public final class Argon2idPasswordHasher implements AutoCloseable {
             }
 
             byte[] actualHash = deriveArgon2id(
-                    password, salt, version, memoryKib, iterations, parallelism, expectedHash.length);
+                    password, salt, memoryKib, iterations, parallelism, expectedHash.length);
             return MessageDigest.isEqual(expectedHash, actualHash);
         } catch (IllegalArgumentException ex) {
             return false;
@@ -120,16 +120,15 @@ public final class Argon2idPasswordHasher implements AutoCloseable {
     private static byte[] deriveArgon2id(
             String password,
             byte[] salt,
-            int version,
             int memoryKib,
             int iterations,
             int parallelism,
             int hashLength) {
-        if (version == ARGON2_VERSION && NativeArgon2id.supports(parallelism, salt.length)) {
+        if (NativeArgon2id.supports(parallelism, salt.length)) {
             return NativeArgon2id.derive(password, salt, memoryKib, iterations, hashLength);
         }
         Argon2Parameters params = new Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
-                .withVersion(version)
+                .withVersion(ARGON2_VERSION)
                 .withMemoryAsKB(memoryKib)
                 .withIterations(iterations)
                 .withParallelism(parallelism)

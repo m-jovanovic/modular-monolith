@@ -35,7 +35,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The PlaceOrder use case: its request types, handler, endpoint and event handlers. */
 public final class PlaceOrder {
     private PlaceOrder() {
     }

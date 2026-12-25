@@ -18,13 +18,11 @@ import io.modularmonolith.modules.users.domain.users.UserProfileUpdatedDomainEve
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Optional;
 import java.util.UUID;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The UpdateUserProfile use case: its request types, handler, endpoint and event handlers. */
 public final class UpdateUserProfile {
     private UpdateUserProfile() {
     }
@@ -33,7 +31,7 @@ public final class UpdateUserProfile {
     }
 
     public static final class UpdateUserProfileCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final UsersDb uow;
 
         public UpdateUserProfileCommandHandler(Clock clock, UsersDb uow) {
@@ -102,9 +100,6 @@ public final class UpdateUserProfile {
         @RequirePermission("users:read")
         public ResponseEntity<Object> editProfile(HttpServletRequest req, @RequestBody ProfilePayload body) {
             IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
-            if (caller == null) {
-                return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
-            }
             return ApiResults.noContent(updateProfileHandler.handle(new UpdateUserProfileCommand(caller.userId(), body.firstName(), body.lastName())));
         }
     }

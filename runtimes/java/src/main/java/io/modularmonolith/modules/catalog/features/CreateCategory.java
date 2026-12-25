@@ -20,7 +20,6 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The CreateCategory use case: its request types, handler, endpoint and event handlers. */
 public final class CreateCategory {
     private CreateCategory() {
     }
@@ -31,7 +30,7 @@ public final class CreateCategory {
     public static final class CreateCategoryCommandHandler {
         private static final Pattern CODE_PATTERN = Pattern.compile("^[a-zA-Z0-9-]+$");
 
-            private final Clock clock;
+        private final Clock clock;
         private final CatalogDb uow;
 
         public CreateCategoryCommandHandler(Clock clock, CatalogDb uow) {
@@ -39,12 +38,11 @@ public final class CreateCategory {
             this.uow = uow;
         }
         public Result<UUID> handle(CreateCategoryCommand cmd) {
-            String desc = cmd.description() != null ? cmd.description() : "";
             Optional<ValidationDomainError> err = ValidationSupport.create()
                     .notBlank("Slug", cmd.slug()).maxLength("Slug", cmd.slug(), 80)
                     .matches("Slug", cmd.slug(), CODE_PATTERN, "'Slug' must contain only letters, digits, or hyphens.")
                     .notBlank("Name", cmd.name()).maxLength("Name", cmd.name(), 120)
-                    .maxLength("Description", desc, 500)
+                    .maxLength("Description", cmd.description(), 500)
                     .build();
             if (err.isPresent()) {
                 return Result.failure(err.get());
@@ -52,7 +50,7 @@ public final class CreateCategory {
 
             String normalizedSlug = cmd.slug().trim().toLowerCase(Locale.ROOT);
             try {
-                return create(cmd, normalizedSlug, desc);
+                return create(cmd, normalizedSlug);
             } catch (DataIntegrityViolationException e) {
                 if (!CatalogDb.isUniqueViolation(e, CatalogDb.SLUG_INDEX)) {
                     throw e;
@@ -62,12 +60,12 @@ public final class CreateCategory {
             }
         }
 
-        private Result<UUID> create(CreateCategoryCommand cmd, String normalizedSlug, String desc) {
+        private Result<UUID> create(CreateCategoryCommand cmd, String normalizedSlug) {
             return uow.inTransaction(() -> {
                 if (uow.existsBySlug(normalizedSlug)) {
                     return Result.failure(CategoryErrors.SLUG_EXISTS);
                 }
-                Result<Category> created = Category.create(normalizedSlug, cmd.name(), desc, clock.utcNow());
+                Result<Category> created = Category.create(normalizedSlug, cmd.name(), cmd.description(), clock.utcNow());
                 if (created.isFailure()) {
                     return Result.failure(created.error());
                 }

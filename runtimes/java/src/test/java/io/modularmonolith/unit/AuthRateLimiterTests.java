@@ -4,6 +4,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import io.modularmonolith.common.TrustedProxies;
 import io.modularmonolith.common.web.AuthRateLimiter;
 import java.net.URI;
 import java.time.Duration;
@@ -36,7 +37,7 @@ class AuthRateLimiterTests {
 
     private static MockMvc mvc(int permits) {
         return MockMvcBuilders.standaloneSetup(new AuthEndpointsStub())
-                .addFilters(new AuthRateLimiter(permits, Duration.ofMinutes(1)))
+                .addFilters(new AuthRateLimiter(permits, Duration.ofMinutes(1), TrustedProxies.loopbackOnly()))
                 .build();
     }
 

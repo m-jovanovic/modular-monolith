@@ -408,7 +408,11 @@ class FullStackIntegrationTests {
         assertEquals(HttpStatus.NOT_FOUND, putUser(UUID.randomUUID() + "/status", adminToken, Map.of("isActive", false)));
         assertEquals(HttpStatus.CONFLICT, putUser(adminId + "/status", adminToken, Map.of("isActive", false)));
         assertEquals(HttpStatus.CONFLICT, putUser(adminId + "/role", adminToken, Map.of("roleName", "Customer")));
+        jdbcTemplate.update("INSERT INTO users.roles (name) VALUES ('Auditor')");
+        jdbcTemplate.update("INSERT INTO users.user_roles (user_id, role_name) VALUES (?, 'Auditor')", aliceId);
         assertEquals(HttpStatus.NO_CONTENT, putUser(aliceId + "/status", adminToken, Map.of("isActive", false)));
+        assertEquals(1, jdbcTemplate.update("DELETE FROM users.user_roles WHERE role_name = 'Auditor'"));
+        jdbcTemplate.update("DELETE FROM users.roles WHERE name = 'Auditor'");
         assertEquals(HttpStatus.UNAUTHORIZED,
                 exchange("/api/users/me", HttpMethod.GET, authEntity(aliceToken, null), String.class).getStatusCode());
         assertEquals(HttpStatus.NO_CONTENT, putUser(aliceId + "/status", adminToken, Map.of("isActive", true)));
@@ -507,7 +511,6 @@ class FullStackIntegrationTests {
                         "name", "Smart PDU 30A",
                         "description", "Metered rack PDU",
                         "unitPrice", 450.00,
-                        "currency", "USD",
                         "weightGrams", 2500,
                         "publishImmediately", false)), JsonNode.class);
         assertEquals(HttpStatus.CREATED, draftResp.getStatusCode());
@@ -531,6 +534,7 @@ class FullStackIntegrationTests {
         ResponseEntity<JsonNode> byId = getForEntity("/api/catalog/products/" + productId, JsonNode.class);
         assertEquals(HttpStatus.OK, byId.getStatusCode());
         assertEquals("Draft", byId.getBody().get("status").asString());
+        assertEquals("USD", byId.getBody().get("currency").asString());
         assertEquals(HttpStatus.NOT_FOUND,
                 getForEntity("/api/catalog/products/" + UUID.randomUUID(), JsonNode.class).getStatusCode());
 
@@ -769,7 +773,9 @@ class FullStackIntegrationTests {
         // Orders queries & overview
         assertEquals(HttpStatus.OK, exchange("/api/orders?mineOnly=true&status=Confirmed&page=1&pageSize=10",
                 HttpMethod.GET, authEntity(buyerToken, null), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.OK, exchange("/api/orders?page=bad&pageSize=bad",
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/orders?page=bad&pageSize=bad",
+                HttpMethod.GET, authEntity(adminToken, null), JsonNode.class).getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/orders?mineOnly=maybe",
                 HttpMethod.GET, authEntity(adminToken, null), JsonNode.class).getStatusCode());
         ResponseEntity<JsonNode> overview = exchange("/api/orders/overview", HttpMethod.GET,
                 authEntity(adminToken, null), JsonNode.class);
@@ -1430,8 +1436,14 @@ class FullStackIntegrationTests {
         assertEquals(HttpStatus.UNAUTHORIZED, getForEntity(route, String.class).getStatusCode());
         assertEquals(HttpStatus.FORBIDDEN, exchange(route, HttpMethod.GET, authEntity(catalog, null), String.class).getStatusCode());
         assertEquals(HttpStatus.FORBIDDEN, postForEntity(route, authEntity(catalog, payload), String.class).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, postForEntity(route,
-                authEntity(warehouse, Map.of("productId", product, "quantity", 1.5, "supplier", "North")), String.class).getStatusCode());
+        for (Map<String, Object> wrongType : List.<Map<String, Object>>of(
+                Map.of("productId", product, "quantity", 1.5, "supplier", "North"),
+                Map.of("productId", product, "quantity", "5", "supplier", "North"),
+                Map.of("productId", product, "quantity", 5, "supplier", 123))) {
+            ResponseEntity<String> refused = postForEntity(route, authEntity(warehouse, wrongType), String.class);
+            assertEquals(HttpStatus.BAD_REQUEST, refused.getStatusCode());
+            assertTrue(refused.getBody().contains("Request.InvalidJson"), refused.getBody());
+        }
         assertEquals(HttpStatus.NOT_FOUND, postForEntity(route,
                 authEntity(warehouse, Map.of("productId", UUID.randomUUID(), "quantity", 3, "supplier", "North")), String.class).getStatusCode());
         ResponseEntity<JsonNode> created = postForEntity(route, authEntity(warehouse, payload), JsonNode.class);
@@ -2261,6 +2273,10 @@ class FullStackIntegrationTests {
                 postForEntity(order + "/receive", authEntity(warehouse, receipt), JsonNode.class));
         assertProblem(HttpStatus.CONFLICT, "Inventory.ProductDiscontinued",
                 postForEntity(route, authEntity(warehouse, five), JsonNode.class));
+        assertEquals(HttpStatus.NO_CONTENT,
+                postForEntity(order + "/cancel", authEntity(warehouse, null), Void.class).getStatusCode());
+        assertProblem(HttpStatus.CONFLICT, "Inventory.ProductDiscontinued",
+                postForEntity(order + "/receive", authEntity(warehouse, receipt), JsonNode.class));
 
         // Every refusal rolled back: nothing was received and the reference is still free.
         assertEquals(0, jdbcTemplate.queryForObject("SELECT received_quantity FROM inventory.purchase_orders WHERE id = ?",

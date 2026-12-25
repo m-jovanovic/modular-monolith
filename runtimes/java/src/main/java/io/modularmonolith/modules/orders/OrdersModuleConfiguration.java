@@ -16,8 +16,6 @@ import io.modularmonolith.modules.catalog.contracts.ICatalogPublicApi;
 import io.modularmonolith.modules.orders.database.OrdersDb;
 import io.modularmonolith.modules.orders.database.OrdersReadQueries;
 import io.modularmonolith.modules.orders.database.OrdersSchemaMigration;
-import io.modularmonolith.modules.orders.domain.orders.OrderCancelledDomainEvent;
-import io.modularmonolith.modules.orders.domain.orders.OrderPlacedDomainEvent;
 import io.modularmonolith.modules.orders.features.CancelOrder.CancelOrderCommandHandler;
 import io.modularmonolith.modules.orders.features.GetOrderById.GetOrderByIdQueryHandler;
 import io.modularmonolith.modules.orders.features.GetOrders.GetOrdersQueryHandler;
@@ -47,28 +45,32 @@ public class OrdersModuleConfiguration {
     }
 
     @Bean
+    public OrdersDb ordersDb(
+            JdbcTemplate jdbcTemplate,
+            TransactionTemplate transactionTemplate,
+            OutboxSerializer outboxSerializer,
+            OutboxWakeupSignal ordersOutboxSignal) {
+        return new OrdersDb(jdbcTemplate, transactionTemplate, new ModuleOutboxSupport(
+                jdbcTemplate, outboxSerializer, ordersOutboxSignal, OrdersSchemaMigration.SCHEMA));
+    }
+
+    @Bean
+    public OrdersReadQueries ordersReadQueries(JdbcTemplate jdbcTemplate) {
+        return new OrdersReadQueries(jdbcTemplate);
+    }
+
+    @Bean
     public OrdersModule ordersApplicationFacade(
             JdbcTemplate jdbcTemplate,
             TransactionTemplate transactionTemplate,
             OutboxSerializer outboxSerializer,
-            OutboxWakeupSignal ordersOutboxSignal,
-            ICatalogPublicApi catalogPublicApi,
+            OrdersDb ordersDb,
+            PlaceOrderCommandHandler placeOrderHandler,
             Clock dateTimeProvider,
             EventBusSubscriptions subscriptions) {
-        outboxSerializer.registerDomainEvent(OrderPlacedDomainEvent.class);
-        outboxSerializer.registerDomainEvent(OrderCancelledDomainEvent.class);
-
-        ModuleOutboxSupport outbox = new ModuleOutboxSupport(
-                jdbcTemplate, outboxSerializer, ordersOutboxSignal, OrdersSchemaMigration.SCHEMA);
-        OrdersModule facade = new OrdersModule(
-                new OrdersReadQueries(jdbcTemplate),
-                catalogPublicApi,
-                dateTimeProvider,
-                new OrdersDb(jdbcTemplate, transactionTemplate, outbox));
-
+        OrdersModule facade = new OrdersModule(placeOrderHandler, dateTimeProvider, ordersDb);
         OrdersInboxRegistrar.registerAll(
                 subscriptions, facade, new Inbox(OrdersSchemaMigration.SCHEMA, jdbcTemplate, transactionTemplate, outboxSerializer));
-
         return facade;
     }
 
@@ -94,27 +96,28 @@ public class OrdersModuleConfiguration {
     }
 
     @Bean
-    public CancelOrderCommandHandler ordersCancelOrderHandler(OrdersModule module) {
-        return module.cancelOrderHandler();
+    public CancelOrderCommandHandler ordersCancelOrderHandler(Clock dateTimeProvider, OrdersDb ordersDb) {
+        return new CancelOrderCommandHandler(dateTimeProvider, ordersDb);
     }
 
     @Bean
-    public GetOrderByIdQueryHandler ordersGetOrderByIdHandler(OrdersModule module) {
-        return module.getOrderByIdHandler();
+    public GetOrderByIdQueryHandler ordersGetOrderByIdHandler(OrdersReadQueries ordersReadQueries) {
+        return new GetOrderByIdQueryHandler(ordersReadQueries);
     }
 
     @Bean
-    public GetOrdersQueryHandler ordersGetOrdersHandler(OrdersModule module) {
-        return module.getOrdersHandler();
+    public GetOrdersQueryHandler ordersGetOrdersHandler(OrdersReadQueries ordersReadQueries) {
+        return new GetOrdersQueryHandler(ordersReadQueries);
     }
 
     @Bean
-    public GetOrdersOverviewQueryHandler ordersGetOverviewHandler(OrdersModule module) {
-        return module.getOverviewHandler();
+    public GetOrdersOverviewQueryHandler ordersGetOverviewHandler(OrdersReadQueries ordersReadQueries) {
+        return new GetOrdersOverviewQueryHandler(ordersReadQueries);
     }
 
     @Bean
-    public PlaceOrderCommandHandler ordersPlaceOrderHandler(OrdersModule module) {
-        return module.placeOrderHandler();
+    public PlaceOrderCommandHandler ordersPlaceOrderHandler(
+            ICatalogPublicApi catalogPublicApi, Clock dateTimeProvider, OrdersDb ordersDb) {
+        return new PlaceOrderCommandHandler(catalogPublicApi, dateTimeProvider, ordersDb);
     }
 }

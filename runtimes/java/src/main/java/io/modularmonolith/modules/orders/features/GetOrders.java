@@ -57,23 +57,15 @@ public final class GetOrders {
         @RequirePermission("orders:read")
         public ResponseEntity<Object> list(
                 HttpServletRequest req,
-                @RequestParam(required = false) String mineOnly,
+                @RequestParam(required = false) Boolean mineOnly,
                 @RequestParam(required = false) String status,
-                @RequestParam(required = false) String page,
-                @RequestParam(required = false) String pageSize) {
-        IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
+                @RequestParam(required = false) Integer page,
+                @RequestParam(required = false) Integer pageSize) {
+            IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
             boolean canManage = caller.permissions().contains("orders:manage");
-            UUID filterCustomer = (Boolean.parseBoolean(mineOnly) || !canManage) ? caller.userId() : null;
+            UUID filterCustomer = (Boolean.TRUE.equals(mineOnly) || !canManage) ? caller.userId() : null;
             return ApiResults.ok(getOrdersHandler.handle(new GetOrdersQuery(
-                    filterCustomer, status, parseIntOrDefault(page, 1), parseIntOrDefault(pageSize, 25))));
-        }
-
-        private static int parseIntOrDefault(String val, int fallback) {
-            try {
-                return val == null ? fallback : Integer.parseInt(val.trim());
-            } catch (NumberFormatException ex) {
-                return fallback;
-            }
+                    filterCustomer, status, page != null ? page : 1, pageSize != null ? pageSize : 25)));
         }
     }
 }

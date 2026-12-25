@@ -18,7 +18,6 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The StartShipmentPicking use case: its request types, handler, endpoint and event handlers. */
 public final class StartShipmentPicking {
     private StartShipmentPicking() {
     }
@@ -27,7 +26,7 @@ public final class StartShipmentPicking {
     }
 
     public static final class StartShipmentPickingCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final ShipmentsDb uow;
 
         public StartShipmentPickingCommandHandler(Clock clock, ShipmentsDb uow) {

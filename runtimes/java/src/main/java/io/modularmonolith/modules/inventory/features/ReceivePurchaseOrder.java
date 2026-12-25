@@ -18,9 +18,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
-import tools.jackson.databind.JsonNode;
 
-/** The ReceivePurchaseOrder use case: its request types, handler, endpoint and event handlers. */
 public final class ReceivePurchaseOrder {
     private ReceivePurchaseOrder() {
     }
@@ -46,11 +44,6 @@ public final class ReceivePurchaseOrder {
                 if (prior.isPresent()) {
                     return prior.get() == cmd.quantity() ? Result.success() : Result.failure(PurchaseOrder.REFERENCE_CONFLICT);
                 }
-                Instant now = clock.utcNow();
-                Result<PurchaseOrder> received = order.receive(cmd.quantity(), now);
-                if (received.isFailure()) {
-                    return Result.failure(received.error());
-                }
                 StockItem item = uow.getByProductIdsForUpdate(List.of(order.productId())).get(order.productId());
                 if (item == null) {
                     return Result.failure(InventoryErrors.stockItemNotFound(order.productId()));
@@ -60,6 +53,11 @@ public final class ReceivePurchaseOrder {
                 }
                 if (item.quantityOnHand() > Integer.MAX_VALUE - cmd.quantity()) {
                     return Result.failure(PurchaseOrder.STOCK_LIMIT);
+                }
+                Instant now = clock.utcNow();
+                Result<PurchaseOrder> received = order.receive(cmd.quantity(), now);
+                if (received.isFailure()) {
+                    return Result.failure(received.error());
                 }
                 Result<StockMovement> movement = item.restock(cmd.quantity(), reference, now);
                 if (movement.isFailure()) {
@@ -82,14 +80,14 @@ public final class ReceivePurchaseOrder {
             this.receivePurchaseOrder = receivePurchaseOrder;
         }
 
-        public record ReceiptBody(JsonNode quantity, JsonNode receiptReference) {
+        public record ReceiptBody(int quantity, String receiptReference) {
         }
 
         @PostMapping("/api/inventory/purchase-orders/{id}/receive")
         @RequirePermission("inventory:modify")
         public ResponseEntity<Object> receive(@PathVariable UUID id, @RequestBody ReceiptBody body) {
             return ApiResults.noContent(receivePurchaseOrder.handle(new ReceivePurchaseOrderCommand(
-                    id, PurchaseOrderPayload.quantity(body.quantity()), PurchaseOrderPayload.text(body.receiptReference()))));
+                    id, body.quantity(), body.receiptReference())));
         }
     }
 }

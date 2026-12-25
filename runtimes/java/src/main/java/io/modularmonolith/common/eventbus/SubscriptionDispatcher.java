@@ -112,7 +112,7 @@ public final class SubscriptionDispatcher {
                     subscription.recordDelivered();
                     count(Metrics.EVENT_BUS_DELIVERED, subscription);
                     return true;
-                } catch (RuntimeException ex) {
+                } catch (RuntimeException | Error ex) {
                     span.recordError(ex);
                     if (attempt >= maxAttempts) {
                         LOG.error("Subscription {} exhausted {} attempts for event {}; dead-lettered.",
@@ -139,7 +139,7 @@ public final class SubscriptionDispatcher {
         return false;
     }
 
-    private void recordDeadLetter(Subscription subscription, IIntegrationEvent event, int attempts, Exception ex) {
+    private void recordDeadLetter(Subscription subscription, IIntegrationEvent event, int attempts, Throwable ex) {
         String message = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
         // A redelivery that fails again keeps the existing id, so it stays stable for replay.
         deadLetters.compute(new DeadLetterKey(event.id(), subscription.name()), (key, existing) -> {

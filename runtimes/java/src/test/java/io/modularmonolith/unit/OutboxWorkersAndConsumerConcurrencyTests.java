@@ -7,6 +7,7 @@ import io.modularmonolith.api.CommonInfrastructureConfiguration;
 import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.RegisteredModuleSchema;
 import io.modularmonolith.common.eventbus.EventBusDiagnostics;
+import io.modularmonolith.common.eventbus.DeadLetterItem;
 import io.modularmonolith.common.eventbus.EventBusOptions;
 import io.modularmonolith.common.eventbus.EventBusSnapshot;
 import io.modularmonolith.common.eventbus.EventBusSubscriptions;
@@ -299,7 +300,7 @@ class OutboxWorkersAndConsumerConcurrencyTests {
     }
 
     @Test
-    void anErrorInAHandlerFailsItsPublishAndAStuckDeliveryTimesOut() throws Exception {
+    void anErrorInAHandlerIsDeadLetteredAndAStuckDeliveryTimesOut() throws Exception {
         CountDownLatch releaseStuck = new CountDownLatch(1);
         List<String> handled = new CopyOnWriteArrayList<>();
         EventBusSubscriptions registry = new EventBusSubscriptions();
@@ -327,9 +328,11 @@ class OutboxWorkersAndConsumerConcurrencyTests {
         try (InMemoryEventBus bus = new InMemoryEventBus(registry, dispatcher, 16, 1, Duration.ofMillis(300))) {
             bus.start();
 
-            // The Error fails this publish at once and the consumer keeps running.
+            // The Error is dead-lettered like any other failure and the consumer keeps running.
             assertThrows(IllegalStateException.class,
                     () -> bus.publish(new ParallelProbeIntegrationEvent(UUID.randomUUID(), NOW, "error")));
+            assertEquals(List.of("Simulated handler error"),
+                    dispatcher.deadLetters().stream().map(DeadLetterItem::errorMessage).toList());
             bus.publish(new ParallelProbeIntegrationEvent(UUID.randomUUID(), NOW, "after-error"));
             assertEquals(List.of("after-error"), handled);
 
