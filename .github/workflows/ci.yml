@@ -726,9 +726,8 @@ jobs:
             start sql dotnet run scripts/PolyglotCli.cs -- audit-sql --runtime "$TARGET_RUNTIME"
           fi
 
-      - uses: docker/setup-buildx-action@v4
-        if: matrix.runtime == 'rust' || matrix.runtime == 'dotnet' || matrix.runtime == 'java'
-
+      # Uses the runner's own Docker builder: its containerd image store reads and writes the GitHub Actions cache, and
+      # docker/setup-buildx-action spends 15 to 20 s on starting and removing a second one.
       - name: Build ${{ matrix.runtime }} Container Image (BuildKit zstd GHA Cache)
         if: matrix.runtime == 'rust' || matrix.runtime == 'dotnet' || matrix.runtime == 'java'
         uses: docker/build-push-action@v7
