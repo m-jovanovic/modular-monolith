@@ -171,6 +171,13 @@ export function useList<T extends { id: string }>(
     // `read` is new on every render. The key and the version say when its answer changes.
   }, [key, version, enabled]);
 
+  useEffect(() => {
+    if (!failed) return;
+    const retry = () => (failed === 'page' ? more() : reload());
+    window.addEventListener('online', retry);
+    return () => window.removeEventListener('online', retry);
+  }, [failed]);
+
   return {
     name,
     read,
