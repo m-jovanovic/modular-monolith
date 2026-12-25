@@ -75,6 +75,10 @@ public sealed partial class PolyglotRuntimeConformanceTests
                 await AssertEachRowOnceAcrossPagesAsync(runtime, "found rows", admin, $"{list}?search={tag}", 8);
             }
 
+            // Only a few searches of every customer's rows run at once. The others wait for their turn, and each gets its answer.
+            await Task.WhenAll(Enumerable.Range(0, 24).Select(i =>
+                AssertFoundAsync(runtime, admin, i % 2 == 0 ? "/api/orders" : "/api/shipments", $"{tag}-{(i % 8) + 1}", 1)));
+
             await AssertFoundAsync(runtime, admin, "/api/orders", $"mail7@{tag}.test", 1);
             await AssertFoundAsync(runtime, admin, "/api/orders?mineOnly=true", tag, 0);
             await AssertFoundAsync(runtime, warehouse, "/api/shipments", $"ord-{tag}-7", 1);
@@ -135,7 +139,83 @@ public sealed partial class PolyglotRuntimeConformanceTests
             Assert.Equal(whole, (await GetJsonAsync(runtime, client, $"{list}?search=%20%20")).GetRawText());
         }
 
+        await VerifyListFiltersAsync(runtime, anonClient, admin, warehouse, db);
         await VerifyInventoryOverviewAsync(runtime, baseUri, anonClient, buyer, warehouse, db);
+    }
+
+    /// <summary>The status and role filters, and low stock first: the views of a console over a whole list.</summary>
+    private static async Task VerifyListFiltersAsync(
+        string runtime, HttpClient anonClient, HttpClient admin, HttpClient warehouse, NpgsqlConnection db)
+    {
+        // One stock item in each status, a purchase order in each status, and a deactivated user.
+        string tag = $"Filter{Guid.NewGuid().ToString("N")[..8]}";
+        object rows = new { tag, userId = Guid.NewGuid() };
+        await db.ExecuteAsync(
+            """
+            INSERT INTO inventory.stock_items (id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, reorder_threshold,
+                is_discontinued, updated_at_utc)
+            SELECT gen_random_uuid(), gen_random_uuid(), upper(@tag) || '-' || s.n, @tag || ' ' || s.name, s.on_hand, 2, 5, s.gone, now()
+            FROM (VALUES (1, 'Z in stock', 8, false), (2, 'Y low', 7, false), (3, 'X out', 2, false), (4, 'W gone', 2, true)) AS s (n, name, on_hand, gone);
+
+            INSERT INTO inventory.purchase_orders (id, product_id, supplier, ordered_quantity, received_quantity, status, created_at_utc, updated_at_utc)
+            SELECT gen_random_uuid(), s.product_id, @tag, 5, 0, p.status, now(), now()
+            FROM inventory.stock_items s
+            CROSS JOIN (VALUES ('Open'), ('PartiallyReceived'), ('Received'), ('Cancelled')) AS p (status)
+            WHERE s.sku = upper(@tag) || '-1';
+
+            INSERT INTO users.users (id, email, first_name, last_name, identity_id, is_active, created_at_utc)
+            VALUES (@userId, lower(@tag) || '@example.com', @tag, 'Former', @tag, false, now());
+            INSERT INTO users.user_roles (user_id, role_name) VALUES (@userId, 'CatalogManager');
+            """,
+            rows);
+        try
+        {
+            const string stock = "/api/inventory/stock";
+            foreach ((string filter, string expected) in new[]
+            {
+                ("status=InStock", "1"), ("status=LowStock", "2"), ("status=%20OutOfStock%20", "3"), ("status=Discontinued", "4"),
+                ("lowStockOnly=true", "2 3"), ("lowStockOnly=true&status=LowStock", "2"), ("status=lowstock", ""),
+                ("status=", "1 2 3 4"), ("lowStockFirst=false", "1 2 3 4"), ("lowStockFirst=true", "3 2 4 1"),
+                ("lowStockFirst=true&lowStockOnly=true", "3 2")
+            })
+            {
+                string found = string.Join(' ', (await FindAsync(runtime, anonClient, $"{stock}?{filter}", tag))
+                    .Select(s => s.GetProperty("sku").GetString()!.Split('-')[^1]));
+                Assert.True(found == expected, $"[{runtime}] {stock}?{filter} must list items {expected}, got {found}.");
+            }
+
+            JsonElement second = await GetJsonAsync(runtime, anonClient, $"{stock}?search={tag}&lowStockFirst=true&page=2&pageSize=1");
+            Assert.EndsWith("-2", Assert.Single(second.GetProperty("items").EnumerateArray()).GetProperty("sku").GetString(), StringComparison.Ordinal);
+            Assert.Equal(4, second.GetProperty("totalCount").GetInt32());
+
+            const string purchases = "/api/inventory/purchase-orders";
+            await AssertFoundAsync(runtime, warehouse, $"{purchases}?status=", tag, 4);
+            await AssertFoundAsync(runtime, warehouse, $"{purchases}?status=Outstanding", tag, 2);
+            await AssertFoundAsync(runtime, warehouse, $"{purchases}?status=Received", tag, 1);
+            await AssertFoundAsync(runtime, warehouse, $"{purchases}?status=Unknown", tag, 0);
+            foreach (JsonElement order in (await GetJsonAsync(runtime, warehouse, $"{purchases}?status=Outstanding")).GetProperty("items").EnumerateArray())
+            {
+                Assert.True(order.GetProperty("status").GetString() is "Open" or "PartiallyReceived");
+            }
+
+            const string users = "/api/users";
+            await AssertFoundAsync(runtime, admin, $"{users}?role=CatalogManager&status=Deactivated", tag, 1);
+            await AssertFoundAsync(runtime, admin, $"{users}?role=Admin", tag, 0);
+            await AssertFoundAsync(runtime, admin, $"{users}?status=Active", tag, 0);
+            JsonElement[] admins = [.. (await GetJsonAsync(runtime, admin, $"{users}?role=Admin&status=Active")).GetProperty("items").EnumerateArray()];
+            Assert.Contains(admins, u => u.GetProperty("email").GetString() == "admin@example.com");
+            Assert.All(admins, u => Assert.Contains(u.GetProperty("roles").EnumerateArray(), r => r.GetString() == "Admin"));
+        }
+        finally
+        {
+            await db.ExecuteAsync(
+                """
+                DELETE FROM users.users WHERE id = @userId;
+                DELETE FROM inventory.purchase_orders WHERE supplier = @tag;
+                DELETE FROM inventory.stock_items WHERE product_name LIKE @tag || ' %';
+                """,
+                rows);
+        }
     }
 
     /// <summary>The stock totals for everyone, the purchase order totals only for those who may read purchase orders.</summary>
