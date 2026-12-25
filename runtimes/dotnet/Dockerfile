@@ -15,8 +15,10 @@ COPY runtimes/dotnet/src/Api/ src/Api/
 ARG RUN_ANALYZERS=true
 # ReadyToRun: the application and its packages start from precompiled code instead of going through the JIT
 # on every cold start; hot methods are still recompiled with profile data while the process runs.
+# CI's conformance job turns it off, because it takes longer than the job's tests.
+ARG READY_TO_RUN=true
 RUN dotnet publish src/Api/ModularMonolith.Api.csproj -c Release --no-restore --use-current-runtime --self-contained false \
-    -p:PublishReadyToRun=true -p:RunAnalyzers=${RUN_ANALYZERS} -o /app/publish
+    -p:PublishReadyToRun=${READY_TO_RUN} -p:RunAnalyzers=${RUN_ANALYZERS} -o /app/publish
 
 # Chiseled Ubuntu: the ASP.NET Core runtime and its native dependencies only, no shell or package manager,
 # and a non-root user by default. The API needs no ICU (InvariantGlobalization) and no time zone data.

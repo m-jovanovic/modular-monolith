@@ -3304,16 +3304,27 @@ class PlaceOrderRefusalTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_request_that_lost_the_idempotency_key_race_returns_the_winning_order(self) -> None:
         command = self._command(idempotency_key="retry-1")
         first = await self.handler.handle(command)
+        real_lookup = self.db.get_customer_and_replayed_order
         real_find = self.db.find_order_id_by_idempotency_key
         lookups = 0
 
-        async def _not_there_yet(customer_id: UUID, key: str) -> UUID | None:
-            # The first lookup ran before the other request committed; the re-read after the conflict sees it.
+        async def _not_there_yet(customer_id: UUID, key: str | None) -> tuple[Any, UUID | None]:
+            # The first lookup ran before the other request committed, so it sees the customer and no order.
             nonlocal lookups
             lookups += 1
-            return None if lookups == 1 else await real_find(customer_id, key)
+            customer, _ = await real_lookup(customer_id, key)
+            return customer, None
 
-        with patch.object(self.db, "find_order_id_by_idempotency_key", _not_there_yet):
+        async def _there_now(customer_id: UUID, key: str) -> UUID | None:
+            # The re-read after the conflict sees the order that won.
+            nonlocal lookups
+            lookups += 1
+            return await real_find(customer_id, key)
+
+        with (
+            patch.object(self.db, "get_customer_and_replayed_order", _not_there_yet),
+            patch.object(self.db, "find_order_id_by_idempotency_key", _there_now),
+        ):
             second = await self.handler.handle(command)
         self.assertEqual((first.value, 2), (second.value, lookups))
         self.assertEqual(1, (await self._rows(command.customer_id))[1])

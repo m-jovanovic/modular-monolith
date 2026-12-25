@@ -24,10 +24,11 @@ WARMUP=30s
 LABEL="$(hostname -s 2>/dev/null || hostname)"
 SKIP_BUILD=0
 PUBLISH=0
+WAIT=0
 COOLDOWN=10
 WEIGHTS=""
 SUSTAINED=0
-COMPILE=1
+COMPILE=""
 COMPILE_RUNS=3
 SUSTAINED_DURATION=120s
 SUSTAINED_PROBE=30s
@@ -72,7 +73,9 @@ Options:
   --sustained-dropped PCT share of requests k6 may fail to start on time, in percent (default: $SUSTAINED_DROPPED_PCT)
   --sustained-drain S     seconds the saga backlog may take to clear after the hold (default: $SUSTAINED_DRAIN)
   --sustained             also search for the rate the runtime holds (off by default; 9 minutes or more per runtime)
-  --no-compile        skip the compile times (benchmarks/compile.sh; a few minutes per runtime, most for Rust)
+  --compile           measure the compile times too (benchmarks/compile.sh; a few minutes per runtime, most for Rust);
+                      --publish does this by itself
+  --no-compile        skip the compile times, also with --publish
   --compile-runs N    builds per compile time, the median is reported (default: $COMPILE_RUNS)
   --label NAME        machine label in the results (default: hostname)
   --api-cpus N        CPU quota of the runtime container (default: $BENCH_API_CPUS)
@@ -86,6 +89,7 @@ Options:
   --api-address ADDR  address the k6 machine uses to reach this one (required with --k6-host)
   --skip-build        reuse existing mm-bench/<runtime>:local images
   --weights JSON      override action weights for an experiment, e.g. '{"login":0,"register":0}'
+  --wait              when another run is using this machine, start after it ends instead of stopping with an error
   --publish           copy the run's results.json to benchmarks/results/latest.json
 EOF
 }
@@ -106,6 +110,7 @@ while [ $# -gt 0 ]; do
     --sustained-dropped) SUSTAINED_DROPPED_PCT="$2"; shift 2 ;;
     --sustained-drain) SUSTAINED_DRAIN="$2"; shift 2 ;;
     --sustained) SUSTAINED=1; shift ;;
+    --compile) COMPILE=1; shift ;;
     --no-compile) COMPILE=0; shift ;;
     --compile-runs) COMPILE_RUNS="$2"; shift 2 ;;
     --label) LABEL="$2"; shift 2 ;;
@@ -117,6 +122,7 @@ while [ $# -gt 0 ]; do
     --k6-cpuset) BENCH_K6_CPUSET="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     --publish) PUBLISH=1; shift ;;
+    --wait) WAIT=1; shift ;;
     --cooldown) COOLDOWN="$2"; shift 2 ;;
     --weights) WEIGHTS="$2"; shift 2 ;;
     --k6-host) K6_HOST="$2"; shift 2 ;;
@@ -130,6 +136,9 @@ for tool in docker curl jq; do
   command -v "$tool" >/dev/null 2>&1 || { echo "missing required tool: $tool" >&2; exit 1; }
 done
 
+# Compile times change only with the code or the toolchain, so a run that is not published leaves them out.
+COMPILE="${COMPILE:-$PUBLISH}"
+
 # Runtimes that run one process per core (TypeScript, Python) start one worker per API core, as they would in
 # production. The others are multi-threaded and ignore it. The 64 database connections are split across workers.
 API_WORKERS="${BENCH_API_CPUS%%.*}"
@@ -138,6 +147,33 @@ export BENCH_API_WORKERS="${BENCH_API_WORKERS:-$(( API_WORKERS > 0 ? API_WORKERS
 if [ -n "$K6_HOST" ] && [ -z "$API_ADDRESS" ]; then
   echo "--k6-host needs --api-address (this machine's address as the k6 machine sees it)" >&2; exit 2
 fi
+
+# One run at a time per machine: a second one would skew both results, and its cleanup would delete the first one's
+# database. The lock is outside the checkout, because every worktree and user shares the machine.
+LOCK_DIR="${BENCH_LOCK_DIR:-/tmp/mm-bench.lock}"
+acquire_lock() {
+  local owner waited=0
+  until mkdir "$LOCK_DIR" 2>/dev/null; do
+    owner="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    # ps and not kill -0, which also fails for a live process of another user.
+    if [ -n "$owner" ] && ! ps -p "$owner" >/dev/null 2>&1; then
+      echo "the benchmark run that held $LOCK_DIR (pid $owner) is gone; check that its containers are too, then remove the directory" >&2
+      exit 1
+    fi
+    if [ "$WAIT" -eq 0 ]; then
+      echo "another benchmark run is using this machine: $(cat "$LOCK_DIR/run" 2>/dev/null || echo "$LOCK_DIR")" >&2
+      echo "start this one with --wait to begin when it ends" >&2
+      exit 1
+    fi
+    [ "$waited" -eq 1 ] || echo "waiting for the benchmark run that is using this machine: $(cat "$LOCK_DIR/run" 2>/dev/null || true)" >&2
+    waited=1
+    sleep 15
+  done
+  trap 'rm -rf "$LOCK_DIR"' EXIT
+  echo "$$" > "$LOCK_DIR/pid"
+  echo "pid $$, started $(date -u +%Y-%m-%dT%H:%M:%SZ) from $REPO_ROOT, runtimes $RUNTIMES" > "$LOCK_DIR/run"
+}
+acquire_lock
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 RUN_DIR="$BENCH_DIR/results/runs/$STAMP-$LABEL"
@@ -599,7 +635,7 @@ load_host_json() {
   }
 }
 
-trap 'stop_sampler 2>/dev/null || true; $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true' EXIT
+trap 'stop_sampler 2>/dev/null || true; $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$LOCK_DIR"' EXIT
 SAMPLER_PID=""
 
 log "run $STAMP on $LABEL: runtimes=$RUNTIMES rate=$RATE vus=$VUS duration=$DURATION sustained=$([ "$SUSTAINED" -eq 1 ] && echo "$SUSTAINED_DURATION" || echo off)"

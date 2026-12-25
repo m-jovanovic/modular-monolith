@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -21,8 +20,7 @@ import (
 // injectedFault is the message every injected database failure raises; it must never reach a client.
 const injectedFault = "injected database fault"
 
-// faultTables lists every module table. Each one is made to fail in turn: on writes (a statement trigger
-// that raises), at commit (a deferred constraint trigger) and on every access (the table is renamed away).
+// faultTables lists every module table. Each one is made to fail in turn, in every way of faultKinds.
 var faultTables = map[string][]string{
 	"users":     {"users", "user_roles", "roles", "permissions", "role_permissions", "outbox_messages", "outbox_message_consumers", "inbox_messages", "inbox_message_consumers"},
 	"catalog":   {"categories", "products", "outbox_messages", "outbox_message_consumers", "inbox_messages", "inbox_message_consumers"},
@@ -31,76 +29,92 @@ var faultTables = map[string][]string{
 	"shipments": {"shipments", "shipment_items", "cancelled_orders", "outbox_messages", "outbox_message_consumers", "inbox_messages", "inbox_message_consumers"},
 }
 
+// faultKinds are the ways a table is made to fail: how to break it, and how to repair it.
+var faultKinds = []struct{ name, step, inject, repair string }{
+	{
+		"writes", "writes to %[1]s.%[2]s fail",
+		"CREATE TRIGGER zz_injected_fault BEFORE INSERT OR UPDATE OR DELETE ON %[1]s.%[2]s FOR EACH STATEMENT EXECUTE FUNCTION %[1]s.zz_injected_fault()",
+		"DROP TRIGGER zz_injected_fault ON %[1]s.%[2]s",
+	},
+	{
+		// A deferred constraint trigger fails the transaction only at COMMIT.
+		"commits", "commits that touch %[1]s.%[2]s fail",
+		"CREATE CONSTRAINT TRIGGER zz_injected_fault AFTER INSERT OR UPDATE OR DELETE ON %[1]s.%[2]s DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION %[1]s.zz_injected_fault()",
+		"DROP TRIGGER zz_injected_fault ON %[1]s.%[2]s",
+	},
+	{
+		"unavailable", "%[1]s.%[2]s is unavailable",
+		"ALTER TABLE %[1]s.%[2]s RENAME TO zz_%[2]s_unavailable",
+		"ALTER TABLE %[1]s.zz_%[2]s_unavailable RENAME TO %[2]s",
+	},
+}
+
 // TestDatabaseFaultsBecomeOpaqueServerErrors breaks one table at a time and drives every write endpoint, the
 // event handlers and the outbox through it. Every failure must come back as a generic 500 ProblemDetails
 // (never a panic, never the database's message), and everything must work again once the fault is gone.
+// Each module and kind of fault has a database of its own, so that they run in parallel.
 func TestDatabaseFaultsBecomeOpaqueServerErrors(t *testing.T) {
-	dbURL := os.Getenv("APP_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("APP_TEST_DATABASE_URL not set")
+	t.Parallel()
+	for schema, tables := range faultTables {
+		for _, kind := range faultKinds {
+			t.Run(schema+"_"+kind.name, func(t *testing.T) {
+				t.Parallel()
+				w := startFaultWorkload(t, schema+"_"+kind.name)
+				installFaultFunction(t, w.ctx, w.app.Pool, schema)
+				// Every connection prepares its statements first. A table that is missing afterwards then fails while
+				// the rows are read, and not only while the query is prepared.
+				w.run("before the first fault")
+				for _, table := range tables {
+					mustExec(t, w.ctx, w.app.Pool, fmt.Sprintf(kind.inject, schema, table))
+					w.run(fmt.Sprintf(kind.step, schema, table))
+					mustExec(t, w.ctx, w.app.Pool, fmt.Sprintf(kind.repair, schema, table))
+				}
+				if w.serverErrors == 0 {
+					t.Fatal("expected the injected faults to produce server errors")
+				}
+				// With the database healthy again, the same workload succeeds end to end.
+				w.strict = true
+				w.run("healthy database")
+			})
+		}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
+	// A request whose caller has gone away fails on its first database call; that is a server error as well.
+	t.Run("caller_gone", func(t *testing.T) {
+		t.Parallel()
+		w := startFaultWorkload(t, "caller_gone")
+		gone, stop := context.WithCancel(w.ctx)
+		stop()
+		w.requestCtx = gone
+		w.run("the caller has gone away")
+		if w.serverErrors == 0 {
+			t.Fatal("expected the cancelled requests to be server errors")
+		}
+	})
+}
+
+// startFaultWorkload starts an app on a database of its own and prepares the workload on it.
+func startFaultWorkload(t *testing.T, database string) *faultWorkload {
+	t.Helper()
+	dbURL := testDatabase(t, database)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	pool, err := connectPoolWithRetry(ctx, dbURL, 10*time.Second)
 	if err != nil {
 		t.Fatalf("connectPoolWithRetry failed: %v", err)
 	}
-	defer pool.Close()
-	resetAllSchemas(t, ctx, pool)
-
+	t.Cleanup(pool.Close)
 	cfg := baseTestConfig(dbURL)
 	cfg.EventBusTransport = "InMemory"
 	app, err := newApp(ctx, pool, cfg)
 	if err != nil {
 		t.Fatalf("newApp failed: %v", err)
 	}
-	// Every injected fault is logged as an unexpected error; keep the test output readable.
-	previousLogger := slog.Default()
+	// Every injected fault is logged as an unexpected error; keep the test output readable. newApp has just
+	// installed its own logger, and no parallel test reads the log.
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	defer slog.SetDefault(previousLogger)
 	flushAllOutboxesAndBus(t, ctx, app)
-
-	w := newFaultWorkload(t, ctx, app)
-
-	for schema, tables := range faultTables {
-		installFaultFunction(t, ctx, pool, schema)
-		for _, table := range tables {
-			name := schema + "." + table
-			trigger := fmt.Sprintf(
-				"CREATE TRIGGER zz_injected_fault BEFORE INSERT OR UPDATE OR DELETE ON %s FOR EACH STATEMENT EXECUTE FUNCTION %s.zz_injected_fault()",
-				name, schema)
-			mustExec(t, ctx, pool, trigger)
-			w.run("writes to " + name + " fail")
-			mustExec(t, ctx, pool, "DROP TRIGGER zz_injected_fault ON "+name)
-
-			// A deferred constraint trigger fails the transaction only at COMMIT.
-			mustExec(t, ctx, pool, fmt.Sprintf(
-				"CREATE CONSTRAINT TRIGGER zz_injected_fault AFTER INSERT OR UPDATE OR DELETE ON %s DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION %s.zz_injected_fault()",
-				name, schema))
-			w.run("commits that touch " + name + " fail")
-			mustExec(t, ctx, pool, "DROP TRIGGER zz_injected_fault ON "+name)
-
-			mustExec(t, ctx, pool, fmt.Sprintf("ALTER TABLE %s RENAME TO zz_%s_unavailable", name, table))
-			w.run(name + " is unavailable")
-			mustExec(t, ctx, pool, fmt.Sprintf("ALTER TABLE %s.zz_%s_unavailable RENAME TO %s", schema, table, table))
-		}
-		mustExec(t, ctx, pool, fmt.Sprintf("DROP FUNCTION %s.zz_injected_fault()", schema))
-	}
-
-	// A request whose caller has gone away fails on its first database call; that is a server error as well.
-	gone, stop := context.WithCancel(ctx)
-	stop()
-	w.requestCtx = gone
-	w.run("the caller has gone away")
-	w.requestCtx = nil
-
-	// With the database healthy again, the same workload succeeds end to end.
-	w.strict = true
-	w.run("healthy database")
-	if w.serverErrors == 0 {
-		t.Fatal("expected the injected faults to produce server errors")
-	}
+	return newFaultWorkload(t, ctx, app)
 }
 
 func installFaultFunction(t *testing.T, ctx context.Context, pool *pgxpool.Pool, schema string) {

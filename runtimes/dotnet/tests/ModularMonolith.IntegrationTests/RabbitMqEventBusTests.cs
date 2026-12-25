@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
+using DotNet.Testcontainers.Containers;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -13,10 +14,34 @@ using Xunit;
 
 namespace ModularMonolith.IntegrationTests;
 
-/// <summary>Exercises the RabbitMQ transport against a real broker: topic routing, retries and the dead-letter queue.</summary>
-public sealed class RabbitMqEventBusTests : IAsyncLifetime
+/// <summary>
+/// One broker for every test of the class, because a broker takes seconds to start. Each test gets a virtual host of its
+/// own, so that no test sees another's exchange or queues.
+/// </summary>
+public sealed class RabbitMqBroker : IAsyncLifetime
 {
-    private readonly RabbitMqContainer _rabbitMq = new RabbitMqBuilder("rabbitmq:4-management-alpine").Build();
+    public RabbitMqContainer Container { get; } = new RabbitMqBuilder("rabbitmq:4-management-alpine").Build();
+
+    public Task InitializeAsync() => Container.StartAsync();
+
+    public Task DisposeAsync() => Container.DisposeAsync().AsTask();
+
+    public async Task<string> CreateVirtualHostAsync()
+    {
+        Uri server = new(Container.GetConnectionString());
+        string user = server.UserInfo.Split(':')[0];
+        string virtualHost = $"test-{Guid.NewGuid():N}";
+        ExecResult result = await Container.ExecAsync(
+            ["sh", "-c", $"rabbitmqctl add_vhost {virtualHost} && rabbitmqctl set_permissions -p {virtualHost} {user} '.*' '.*' '.*'"]);
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        return new UriBuilder(server) { Path = virtualHost }.Uri.ToString();
+    }
+}
+
+/// <summary>Exercises the RabbitMQ transport against a real broker: topic routing, retries and the dead-letter queue.</summary>
+public sealed class RabbitMqEventBusTests(RabbitMqBroker broker) : IClassFixture<RabbitMqBroker>, IAsyncLifetime
+{
+    private string _connectionString = null!;
 
     public sealed record PingIntegrationEvent(Guid Id, DateTime OccurredOnUtc, string Payload)
         : IntegrationEvent(Id, OccurredOnUtc);
@@ -119,9 +144,9 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
             probe.PassGateAsync(integrationEvent.Number, cancellationToken);
     }
 
-    public Task InitializeAsync() => _rabbitMq.StartAsync();
+    public async Task InitializeAsync() => _connectionString = await broker.CreateVirtualHostAsync();
 
-    public Task DisposeAsync() => _rabbitMq.DisposeAsync().AsTask();
+    public Task DisposeAsync() => Task.CompletedTask;
 
     [Fact]
     public async Task RabbitMqTransport_RoutesByTopic_RetriesAndDeadLettersFailingSubscriber()
@@ -334,7 +359,9 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
             await bus.PublishAsync(new GatedIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, 1));
             Assert.True(await WaitUntilAsync(() => probe.InsideGate == 1));
 
-            Assert.Equal(0, (await _rabbitMq.ExecAsync(["rabbitmqctl", "close_all_connections", "test"])).ExitCode);
+            string virtualHost = new Uri(_connectionString).AbsolutePath.TrimStart('/');
+            Assert.Equal(0, (await broker.Container.ExecAsync(
+                ["rabbitmqctl", "close_all_connections", "--vhost", virtualHost, "test"])).ExitCode);
 
             // The handler finishes, but its delivery can no longer be acked, so the broker hands the message out again.
             probe.OpenGate();
@@ -422,7 +449,7 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
 
     private async Task<T> WithChannelAsync<T>(Func<IChannel, Task<T>> action)
     {
-        ConnectionFactory factory = new() { Uri = new Uri(_rabbitMq.GetConnectionString()) };
+        ConnectionFactory factory = new() { Uri = new Uri(_connectionString) };
         await using IConnection connection = await factory.CreateConnectionAsync();
         await using IChannel channel = await connection.CreateChannelAsync();
         return await action(channel);
@@ -446,7 +473,7 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
         configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["EventBus:Transport"] = "RabbitMq",
-            ["EventBus:RabbitMq:ConnectionString"] = _rabbitMq.GetConnectionString(),
+            ["EventBus:RabbitMq:ConnectionString"] = _connectionString,
             ["EventBus:RabbitMq:Exchange"] = "tests",
             ["EventBus:MaxDeliveryAttempts"] = "2",
             ["EventBus:InitialRetryDelayMs"] = "10",
