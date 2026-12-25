@@ -387,7 +387,7 @@ jobs:
           exit "$FAIL"
 
   # ---------------------------------------------------------------------------
-  # 4. Scaffolding CLI Gate (NuGet + Go + npm cached, concurrent skeleton tests)
+  # 4. Scaffolding CLI Gate (the generated projects are built in job 4c)
   # ---------------------------------------------------------------------------
   verify-cli:
     name: Verify create-modular-monolith CLI
@@ -401,27 +401,11 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "26"
-          cache: "npm"
-          cache-dependency-path: runtimes/typescript/package-lock.json
-
-      - uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: runtimes/dotnet/global.json
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: runtimes/go/go.mod
-          cache-dependency-path: runtimes/go/go.sum
-
-      - uses: actions/cache@v6
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('runtimes/dotnet/Directory.*.props', 'tests/Directory.*.props', '**/*.csproj') }}
-          restore-keys: |
-            nuget-${{ runner.os }}-
 
       - name: Run CLI Test Suite (>= 98% Line Coverage) & Package Dry-Run
         working-directory: cli/create-modular-monolith
+        env:
+          SKIP_SKELETON_BUILDS: "true"
         run: |
           npm run test:coverage
           npm pack --dry-run
