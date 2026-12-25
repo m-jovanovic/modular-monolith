@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { api, type Order, type Shipment } from './api';
 import {
@@ -19,8 +19,8 @@ import {
 
 function NewOrder({ data, token, done }: ScreenProps) {
   const [lines, setLines] = useState([{ key: 0, productId: '', quantity: '1' }]);
-  // One key per order form: resubmitting after a lost response returns the order already placed.
-  const [checkoutKey] = useState(() => crypto.randomUUID());
+  // Resubmitting the same order after a lost response returns the one already placed. An edited order needs a new key.
+  const checkout = useRef({ content: '', key: '' });
   const products = data.products.filter((p) => p.status === 'Active');
   const prices = new Map(products.map((product) => [product.id, product]));
   const totals = new Map<string, number>();
@@ -43,21 +43,21 @@ function NewOrder({ data, token, done }: ScreenProps) {
       done={done}
       save={async (f) => {
         if (totals.size > 1) throw new Error('Choose products priced in the same currency.');
-        const result = await api.placeOrder(
-          {
-            recipientName: field(f, 'recipient'),
-            shippingStreet: field(f, 'street'),
-            shippingCity: field(f, 'city'),
-            shippingCountry: field(f, 'country'),
-            shippingPostalCode: field(f, 'postal'),
-            items: lines.map((line) => ({
-              productId: line.productId,
-              quantity: Number(line.quantity)
-            }))
-          },
-          token,
-          checkoutKey
-        );
+        const order = {
+          recipientName: field(f, 'recipient'),
+          shippingStreet: field(f, 'street'),
+          shippingCity: field(f, 'city'),
+          shippingCountry: field(f, 'country'),
+          shippingPostalCode: field(f, 'postal'),
+          items: lines.map((line) => ({
+            productId: line.productId,
+            quantity: Number(line.quantity)
+          }))
+        };
+        const content = JSON.stringify(order);
+        if (checkout.current.content !== content)
+          checkout.current = { content, key: crypto.randomUUID() };
+        const result = await api.placeOrder(order, token, checkout.current.key);
         // Placement has committed. A delayed projection must never invite a second submission.
         for (let attempt = 0; attempt < 5; attempt++) {
           const current = await api.getOrderById(result.orderId, token).catch(() => null);

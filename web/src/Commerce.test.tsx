@@ -216,6 +216,32 @@ describe('Sales orders', () => {
     ).toHaveLength(1);
   });
 
+  it('reuses the checkout key for an unchanged order and replaces it after an edit', async () => {
+    let lost = true;
+    const requests = await openWorkspace('orders', undefined, (url, init) =>
+      lost && url === '/api/orders' && init?.method === 'POST' ? jsonResponse({}, 502) : undefined
+    );
+    clickButton('Sales order');
+    fillAddress();
+    fill('Product', 'prod-1');
+    const keys = () =>
+      requests.mock.calls
+        .filter(([url, init]) => url === '/api/orders' && init?.method === 'POST')
+        .map(([, init]) => new Headers(init?.headers).get('Idempotency-Key'));
+    clickButton('Place order');
+    await screen.findByText('HTTP 502');
+    clickButton('Place order');
+    await waitFor(() => expect(keys()).toHaveLength(2));
+    await screen.findByText('HTTP 502');
+    lost = false;
+    fill('Quantity', '5');
+    clickButton('Place order');
+    await screen.findByText('ORD-NEW-1 · Confirmed.');
+    const [first, resubmitted, edited] = keys();
+    expect(resubmitted).toBe(first);
+    expect(edited).not.toBe(first);
+  });
+
   it('searches and filters orders, shows fulfillment exceptions and confirms a cancellation', async () => {
     const requests = await openWorkspace('orders');
     fill('Search sales orders', 'Acme Labs');

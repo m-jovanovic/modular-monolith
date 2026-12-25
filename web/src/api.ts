@@ -237,6 +237,19 @@ export interface ReadinessReport {
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 
+// Fired with the rejected token when the API answers 401 to an authenticated request.
+export const sessionRejected = 'session-rejected';
+
+class ApiError extends Error {
+  readonly status: number;
+  readonly body: unknown;
+  constructor(message: string, status: number, body: unknown) {
+    super(message);
+    this.status = status;
+    this.body = body;
+  }
+}
+
 async function request<T>(
   path: string,
   options: RequestInit = {},
@@ -258,9 +271,12 @@ async function request<T>(
   });
 
   if (!response.ok) {
+    if (response.status === 401 && token)
+      window.dispatchEvent(new CustomEvent(sessionRejected, { detail: token }));
     let message = `HTTP ${response.status}`;
+    let problem;
     try {
-      const problem = await response.json();
+      problem = await response.json();
       if (problem?.errors && Array.isArray(problem.errors)) {
         message = problem.errors.map((e: { description?: string }) => e.description).join(' ');
       } else if (problem?.detail) {
@@ -271,7 +287,7 @@ async function request<T>(
     } catch {
       // Fallback to HTTP status message
     }
-    throw new Error(message);
+    throw new ApiError(message, response.status, problem);
   }
 
   if (response.status === 204) {
@@ -317,7 +333,13 @@ export function permissionsForRoles(roles: string[]): string[] {
 export const api = {
   getDemoPersonas: () => request<DemoPersona[]>('/api/system/demo-personas'),
   getArchitecture: () => request<ArchitectureSnapshot>('/api/system/architecture'),
-  getReadiness: () => request<ReadinessReport>('/ready'),
+  // A failing check answers 503 with the same report.
+  getReadiness: () =>
+    request<ReadinessReport>('/ready').catch((error) => {
+      const report = error instanceof ApiError && (error.body as ReadinessReport | undefined);
+      if (report && report.checks) return report;
+      throw error;
+    }),
   getDeadLetters: (token: string) =>
     request<DeadLetterItem[]>('/api/system/event-bus/dead-letters', {}, token),
   replayDeadLetter: (id: string, token: string) =>
