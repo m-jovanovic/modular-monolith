@@ -83,6 +83,25 @@ class OutboxWorkersAndConsumerConcurrencyTests {
     }
 
     @Test
+    void aFailedMessageIsRetriedSoonWhileItIsYoung() {
+        // {attempts, age, longest delay, attempts after it, delay}, in seconds
+        int[][] cases = {
+            {0, 0, 30, 1, 1},
+            {0, -60, 30, 1, 1}, // clocks of two instances can differ
+            {1, 10, 30, 1, 5},
+            {1, 58, 30, 1, 29},
+            {1, 60, 30, 2, 30}, // from here on every attempt counts and waits the full delay
+            {9, 3600, 30, 10, 30},
+            {0, 0, 1, 1, 1},
+            {1, 0, 1, 2, 1},
+            {1, 0, 0, 2, 0},
+        };
+        for (int[] c : cases) {
+            assertEquals(new OutboxOptions.NextAttempt(c[3], c[4]), new OutboxOptions(10, c[2]).nextAttempt(c[0], c[1]));
+        }
+    }
+
+    @Test
     void poolGuardLimitsOutboxWorkersToHalfThePoolAcrossAllModules() {
         assertEquals(4, OutboxOptions.effectiveWorkers(4, 64, 5));
         assertEquals(6, OutboxOptions.effectiveWorkers(8, 64, 5));

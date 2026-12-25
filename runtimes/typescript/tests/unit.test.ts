@@ -28,7 +28,7 @@ import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inb
 import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString } from "../src/common/auth/jwt.js";
 import { InMemoryCacheService } from "../src/common/auth/cache.js";
 import { systemClock } from "../src/common/kernel.js";
-import { effectiveOutboxWorkers, insertOutboxMessages, ModuleOutboxProcessor, outboxWireName, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
+import { effectiveOutboxWorkers, insertOutboxMessages, ModuleOutboxProcessor, nextOutboxAttempt, outboxWireName, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
 import { isKnownInsecureJwtSecret, loadAppConfig, parseDatabaseConnection, parseSslMode } from "../src/common/config.js";
 import { OtlpHttpExporter } from "../src/common/otel.js";
 import { HTTP_DURATION_BOUNDS, MetricNames, Metrics } from "../src/common/metrics.js";
@@ -2102,6 +2102,24 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
     assert.equal(effectiveOutboxWorkers(0, 64, modules), 1);
     assert.equal(effectiveOutboxWorkers(-3, 64, modules), 1);
     assert.equal(effectiveOutboxWorkers(4, 64, 0), 4);
+  });
+
+  it("retries a failed outbox message soon while it is young", () => {
+    // [attempts, age, longest delay, attempts after it, delay], in seconds
+    const cases: [number, number, number, number, number][] = [
+      [0, 0, 30, 1, 1],
+      [0, -60, 30, 1, 1], // clocks of two instances can differ
+      [1, 10, 30, 1, 5],
+      [1, 58, 30, 1, 29],
+      [1, 60, 30, 2, 30], // from here on every attempt counts and waits the full delay
+      [9, 3600, 30, 10, 30],
+      [0, 0, 1, 1, 1],
+      [1, 0, 1, 2, 1],
+      [1, 0, 0, 2, 0],
+    ];
+    for (const [attempts, age, longest, expectedAttempts, delaySeconds] of cases) {
+      assert.deepEqual(nextOutboxAttempt(attempts, age, longest), { attempts: expectedAttempts, delaySeconds }, `age ${age}`);
+    }
   });
 
   it("Outbox__Workers and EventBus__ConsumerConcurrency default to 4 and never go below 1", () => {

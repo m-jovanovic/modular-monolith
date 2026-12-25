@@ -27,13 +27,15 @@ const (
 	batchSize      = 25
 	typeVersion    = ".v1"
 	maxErrorLength = 1900
+	minRetryDelay  = time.Second
 )
 
 // Options bound how often a failing message is retried, how long processed messages are kept and how
 // many workers dispatch one module's outbox.
 type Options struct {
 	MaxAttempts int
-	RetryDelay  time.Duration
+	// RetryDelay is the longest wait between two attempts, see nextAttempt.
+	RetryDelay time.Duration
 	// RetentionDays deletes processed outbox rows and inbox records older than this; zero or less keeps them.
 	RetentionDays int
 	// Workers is the number of outbox workers per module; below 1 means 1.
@@ -170,7 +172,7 @@ func queriesFor(schema string) queries {
 			common.QualifiedTable(schema, "inbox_message_consumers"),
 			"inbox_message_id"),
 		// Several instances can poll together: SKIP LOCKED hands each one a disjoint batch.
-		claim: `SELECT id, type, content, trace_parent, attempt_count
+		claim: `SELECT id, type, content, trace_parent, occurred_on_utc, attempt_count
 			FROM ` + messages + `
 			WHERE processed_on_utc IS NULL
 			  AND attempt_count < $2
@@ -189,7 +191,7 @@ func queriesFor(schema string) queries {
 			SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL
 			WHERE id = ANY($3::uuid[])`,
 		markFailed: `UPDATE ` + messages + `
-			SET attempt_count = attempt_count + 1, error = $2, next_attempt_on_utc = now() + $3::interval
+			SET attempt_count = $2, error = $3, next_attempt_on_utc = clock_timestamp() + $4::interval
 			WHERE id = $1`,
 		listFailed: `SELECT id, type, occurred_on_utc, attempt_count, next_attempt_on_utc, coalesce(error, '')
 			FROM ` + messages + `
@@ -204,7 +206,7 @@ func queriesFor(schema string) queries {
 }
 
 // Processor dispatches one module's outbox messages to its domain event handlers. Each message is
-// retried up to MaxAttempts times, RetryDelay apart; after that it stays in the table as a dead letter.
+// retried until it reaches MaxAttempts (see nextAttempt); after that it stays in the table as a dead letter.
 type Processor struct {
 	module   string
 	pool     *pgxpool.Pool
@@ -325,6 +327,7 @@ type message struct {
 	eventType   string
 	content     []byte
 	traceParent *string
+	occurredOn  time.Time
 	attempts    int
 }
 
@@ -342,7 +345,7 @@ func (p *Processor) processBatch(ctx context.Context) (bool, error) {
 	}
 	batch, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (message, error) {
 		var m message
-		err := row.Scan(&m.id, &m.eventType, &m.content, &m.traceParent, &m.attempts)
+		err := row.Scan(&m.id, &m.eventType, &m.content, &m.traceParent, &m.occurredOn, &m.attempts)
 		return m, err
 	})
 	if err != nil {
@@ -437,11 +440,12 @@ func (p *Processor) complete(ctx context.Context, tx pgx.Tx, batch []message, ou
 		if err := outcomes[i].err; err != nil {
 			failed++
 			p.tracer.Metrics().Add(common.MetricOutboxFailed, 1, map[string]string{"context": p.module})
-			if msg.attempts+1 >= p.opts.MaxAttempts {
+			attempts, retryIn := nextAttempt(msg.attempts, time.Since(msg.occurredOn), p.opts.RetryDelay)
+			if attempts >= p.opts.MaxAttempts {
 				p.tracer.Metrics().Add(common.MetricOutboxParked, 1, map[string]string{"context": p.module})
 			}
-			p.logFailure(ctx, msg, err)
-			writes.Queue(p.sql.markFailed, msg.id, truncate(err.Error()), p.opts.RetryDelay)
+			p.logFailure(ctx, msg, attempts, retryIn, err)
+			writes.Queue(p.sql.markFailed, msg.id, attempts, truncate(err.Error()), retryIn)
 			continue
 		}
 		processed = append(processed, msg.id)
@@ -509,15 +513,24 @@ func dispatchRecovering(ctx context.Context, h Handler, raw []byte) (err error) 
 	return h.Dispatch(ctx, raw)
 }
 
-func (p *Processor) logFailure(ctx context.Context, msg message, err error) {
-	attempt := msg.attempts + 1
-	if attempt >= p.opts.MaxAttempts {
+// nextAttempt returns the attempt count of a message that failed again and how long it waits for the next attempt.
+// A young message waits half its age, so it is handled soon after a short outage. Only the full retryDelay counts
+// as another attempt, so the quick retries do not use up MaxAttempts before a longer outage ends.
+func nextAttempt(attempts int, age, retryDelay time.Duration) (int, time.Duration) {
+	if delay := max(minRetryDelay, age/2); delay < retryDelay {
+		return max(1, attempts), delay
+	}
+	return attempts + 1, retryDelay
+}
+
+func (p *Processor) logFailure(ctx context.Context, msg message, attempts int, retryIn time.Duration, err error) {
+	if attempts >= p.opts.MaxAttempts {
 		slog.ErrorContext(ctx, "outbox message exhausted its attempts and stays parked",
-			"module", p.module, "messageId", msg.id, "type", msg.eventType, "attempts", attempt, "error", err)
+			"module", p.module, "messageId", msg.id, "type", msg.eventType, "attempts", attempts, "error", err)
 		return
 	}
 	slog.WarnContext(ctx, "outbox message failed; retrying later",
-		"module", p.module, "messageId", msg.id, "type", msg.eventType, "attempt", attempt, "retryIn", p.opts.RetryDelay, "error", err)
+		"module", p.module, "messageId", msg.id, "type", msg.eventType, "attempt", attempts, "retryIn", retryIn, "error", err)
 }
 
 // truncate cuts s to at most maxErrorLength bytes without splitting a UTF-8 sequence, and replaces any

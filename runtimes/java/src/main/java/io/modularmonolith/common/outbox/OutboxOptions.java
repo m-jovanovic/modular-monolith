@@ -2,7 +2,7 @@ package io.modularmonolith.common.outbox;
 
 /**
  * {@code Outbox__MaxAttempts}: dispatch attempts before a message is parked with its last error.
- * {@code Outbox__RetryDelaySeconds}: wait between attempts.
+ * {@code Outbox__RetryDelaySeconds}: the longest wait between attempts, see {@link #nextAttempt}.
  * {@code Outbox__RetentionDays}: processed outbox and inbox rows older than this are purged hourly; 0 or less
  * keeps them forever.
  * {@code Outbox__Workers}: outbox workers per module in this process, limited by {@link #effectiveWorkers}.
@@ -12,6 +12,11 @@ package io.modularmonolith.common.outbox;
 public record OutboxOptions(
         int maxAttempts, int retryDelaySeconds, int retentionDays, int workers, int dispatchConcurrency) {
     public static final int DEFAULT_WORKERS = 4;
+    private static final double MIN_RETRY_DELAY_SECONDS = 1;
+
+    /** The attempt count of a message that failed again, and how long it waits for the next attempt. */
+    public record NextAttempt(int attempts, double delaySeconds) {
+    }
 
     public OutboxOptions {
         maxAttempts = Math.max(1, maxAttempts);
@@ -30,6 +35,18 @@ public record OutboxOptions(
 
     public OutboxOptions(int maxAttempts, int retryDelaySeconds) {
         this(maxAttempts, retryDelaySeconds, 7);
+    }
+
+    /**
+     * A young message waits half its age, so it is handled soon after a short outage. Only the full
+     * {@code retryDelaySeconds} counts as another attempt, so the quick retries do not use up
+     * {@code maxAttempts} before a longer outage ends.
+     */
+    public NextAttempt nextAttempt(int attempts, double ageSeconds) {
+        double delay = Math.max(MIN_RETRY_DELAY_SECONDS, ageSeconds / 2);
+        return delay < retryDelaySeconds
+                ? new NextAttempt(Math.max(1, attempts), delay)
+                : new NextAttempt(attempts + 1, retryDelaySeconds);
     }
 
     public static OutboxOptions defaults() {

@@ -2039,6 +2039,24 @@ class ReviewHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("Dispatched in shipment SHP-1 after its order was cancelled", movement.reference)
         self.assertEqual(-2, item.dispatch_released(10, "SHP-2", now).quantity_delta)
 
+    def test_a_failed_outbox_message_is_retried_soon_while_it_is_young(self) -> None:
+        from modular_monolith.common.outbox import next_outbox_attempt
+
+        # (attempts, age, longest delay, attempts after it, delay), in seconds
+        for attempts, age, longest, expected_attempts, expected_delay in (
+            (0, 0, 30, 1, 1),
+            (0, -60, 30, 1, 1),  # clocks of two instances can differ
+            (1, 10, 30, 1, 5),
+            (1, 58, 30, 1, 29),
+            (1, 60, 30, 2, 30),  # from here on every attempt counts and waits the full delay
+            (9, 3600, 30, 10, 30),
+            (0, 0, 1, 1, 1),
+            (1, 0, 1, 2, 1),
+            (1, 0, 0, 2, 0),
+        ):
+            with self.subTest(attempts=attempts, age=age, longest=longest):
+                self.assertEqual((expected_attempts, expected_delay), next_outbox_attempt(attempts, age, longest))
+
     async def test_outbox_purge_is_disabled_when_retention_is_zero(self) -> None:
         from modular_monolith.common.database import ModuleDatabase
         from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor

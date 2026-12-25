@@ -31,10 +31,12 @@ use crate::telemetry::{
 
 pub const BATCH_SIZE: i64 = 25;
 const FALLBACK_POLL: Duration = Duration::from_secs(2);
+const MIN_RETRY_DELAY_SECONDS: f64 = 1.0;
 
 #[derive(Debug, Clone, Copy)]
 pub struct OutboxOptions {
     pub max_attempts: i32,
+    /// The longest wait between two attempts, see [`next_attempt`].
     pub retry_delay_seconds: i64,
     /// Processed outbox rows and inbox records older than this are deleted; zero or less keeps them.
     pub retention_days: i32,
@@ -169,6 +171,20 @@ pub async fn retry_failed(
     {
         Some(outbox) => outbox.retry_message(id).await,
         None => Ok(false),
+    }
+}
+
+/// The attempt count of a message that failed again, and how many seconds it waits for the next attempt.
+///
+/// A young message waits half its age, so it is handled soon after a short outage. Only the full
+/// `retry_delay_seconds` counts as another attempt, so the quick retries do not use up `max_attempts`
+/// before a longer outage ends.
+fn next_attempt(attempts: i32, age_seconds: f64, retry_delay_seconds: i64) -> (i32, f64) {
+    let delay = (age_seconds / 2.0).max(MIN_RETRY_DELAY_SECONDS);
+    if delay < retry_delay_seconds as f64 {
+        (attempts.max(1), delay)
+    } else {
+        (attempts + 1, retry_delay_seconds as f64)
     }
 }
 
@@ -440,7 +456,13 @@ impl OutboxProcessor {
                 1,
                 &[("context", self.context_name)],
             );
-            if message.attempt_count + 1 >= self.options.max_attempts {
+            let age = (Utc::now() - message.occurred_on_utc).as_seconds_f64();
+            let (attempts, retry_in_seconds) = next_attempt(
+                message.attempt_count,
+                age,
+                self.options.retry_delay_seconds,
+            );
+            if attempts >= self.options.max_attempts {
                 crate::metrics::metrics().add(
                     crate::metrics::OUTBOX_PARKED,
                     1,
@@ -451,17 +473,19 @@ impl OutboxProcessor {
             self.log_failure(
                 message.id,
                 &message.event_type,
-                message.attempt_count + 1,
+                attempts,
+                retry_in_seconds,
                 &error,
             );
             sqlx::query(AssertSqlSafe(format!(
-                "UPDATE {} SET attempt_count = attempt_count + 1, error = $2, \
-                 next_attempt_on_utc = now() + make_interval(secs => $3) WHERE id = $1",
+                "UPDATE {} SET attempt_count = $2, error = $3, \
+                 next_attempt_on_utc = clock_timestamp() + make_interval(secs => $4) WHERE id = $1",
                 self.messages_table
             )))
             .bind(message.id)
+            .bind(attempts)
             .bind(&error)
-            .bind(self.options.retry_delay_seconds as f64)
+            .bind(retry_in_seconds)
             .execute(&mut **tx)
             .await
             .map_err(|e| e.to_string())?;
@@ -606,7 +630,14 @@ impl OutboxProcessor {
         }
     }
 
-    fn log_failure(&self, id: Uuid, event_type: &str, attempt: i32, error: &str) {
+    fn log_failure(
+        &self,
+        id: Uuid,
+        event_type: &str,
+        attempt: i32,
+        retry_in_seconds: f64,
+        error: &str,
+    ) {
         if attempt >= self.options.max_attempts {
             tracing::error!(
                 context = self.context_name,
@@ -622,7 +653,7 @@ impl OutboxProcessor {
                 %id,
                 event_type,
                 attempt,
-                retry_in_seconds = self.options.retry_delay_seconds,
+                retry_in_seconds,
                 error,
                 "Outbox message failed; retrying"
             );
@@ -660,5 +691,24 @@ mod tests {
             );
         }
         assert_eq!(OutboxOptions::default().workers, 4);
+    }
+
+    #[test]
+    fn a_failed_message_is_retried_soon_while_it_is_young() {
+        // (attempts, age, longest delay) -> (attempts after it, delay), in seconds
+        let cases = [
+            ((0, 0.0, 30), (1, 1.0)),
+            ((0, -60.0, 30), (1, 1.0)), // clocks of two instances can differ
+            ((1, 10.0, 30), (1, 5.0)),
+            ((1, 58.0, 30), (1, 29.0)),
+            ((1, 60.0, 30), (2, 30.0)), // from here on every attempt counts and waits the full delay
+            ((9, 3600.0, 30), (10, 30.0)),
+            ((0, 0.0, 1), (1, 1.0)),
+            ((1, 0.0, 1), (2, 1.0)),
+            ((1, 0.0, 0), (2, 0.0)),
+        ];
+        for ((attempts, age, longest), expected) in cases {
+            assert_eq!(next_attempt(attempts, age, longest), expected, "age {age}");
+        }
     }
 }
