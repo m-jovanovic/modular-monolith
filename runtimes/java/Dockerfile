@@ -37,5 +37,6 @@ EXPOSE 8080
 # short, and requests do not pay for the concurrent marking and write barriers of the default collector.
 # An OutOfMemoryError ends the process so the orchestrator restarts it, instead of leaving threads half-dead.
 # Native access is enabled for libsodium, which is called through the Foreign Function and Memory API.
-# A JVM that cannot use the ahead-of-time cache logs a warning and starts without it.
-ENTRYPOINT ["java", "--enable-native-access=ALL-UNNAMED", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75", "-XX:+UseParallelGC", "-XX:+UseCompactObjectHeaders", "-XX:+ExitOnOutOfMemoryError", "-XX:AOTCache=/app/modular-monolith-api-java.aot", "-jar", "/app/modular-monolith-api-java.jar"]
+# A JVM that cannot use the ahead-of-time cache logs errors and starts without it. -XX:AOTCache would start 0.2 s faster,
+# but the JVM then refuses to start when JAVA_TOOL_OPTIONS holds -Xshare:off or another -XX:SharedArchiveFile.
+ENTRYPOINT ["java", "--enable-native-access=ALL-UNNAMED", "-XX:+UseContainerSupport", "-XX:MaxRAMPercentage=75", "-XX:+UseParallelGC", "-XX:+UseCompactObjectHeaders", "-XX:+ExitOnOutOfMemoryError", "-XX:SharedArchiveFile=/app/modular-monolith-api-java.aot", "-jar", "/app/modular-monolith-api-java.jar"]
