@@ -28,15 +28,11 @@ public union Result(Ok, Error)
     public static Result<TValue> Failure<TValue>(Error error)
         where TValue : notnull =>
         error;
-
-    public static Result<TValue> ValidationFailure<TValue>(Error error)
-        where TValue : notnull =>
-        error;
 }
 
 /// <summary>
 /// C# 15 closed generic discriminated union representing either <typeparamref name="TValue"/> or <see cref="Error"/>.
-/// Compiles to a non-boxing <see cref="System.Runtime.CompilerServices.IUnion"/> value type with exhaustive pattern matching.
+/// Supports exhaustive pattern matching.
 /// </summary>
 public union Result<TValue>(TValue, Error)
     where TValue : notnull

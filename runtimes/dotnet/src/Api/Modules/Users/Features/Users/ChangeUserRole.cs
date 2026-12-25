@@ -1,7 +1,4 @@
 using FluentValidation;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Caching.Memory;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
@@ -61,7 +58,7 @@ internal sealed class ChangeUserRoleCommandValidator : AbstractValidator<ChangeU
     public ChangeUserRoleCommandValidator()
     {
         RuleFor(c => c.UserId).NotEmpty();
-        RuleFor(c => c.RoleName).NotEmpty().MaximumLength(50);
+        RuleFor(c => c.RoleName).NotEmpty().MaxCodePoints(50);
     }
 }
 

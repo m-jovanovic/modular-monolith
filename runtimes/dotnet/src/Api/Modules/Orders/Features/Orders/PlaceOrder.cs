@@ -1,9 +1,6 @@
 using System.Security.Claims;
 using System.Text;
 using FluentValidation;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -84,7 +81,6 @@ internal sealed class PlaceOrderCommandHandler(
                 ?? throw new InvalidOperationException($"Customer {command.CustomerId} vanished after it was inserted.");
         }
 
-        // Consolidate duplicate product lines if present
         PlaceOrderLineRequest[] consolidatedLines = command.Items
             .GroupBy(i => i.ProductId)
             .Select(g => new PlaceOrderLineRequest(g.Key, g.Sum(x => x.Quantity)))
@@ -182,16 +178,16 @@ internal sealed class PlaceOrderCommandValidator : AbstractValidator<PlaceOrderC
             .WithErrorCode(ValidationRules.MaxLength)
             .WithMessage("Recipient name must be at most 200 characters.")
             .OverridePropertyName("RecipientName");
-        RuleFor(c => c.ShippingStreet).NotEmpty().MaximumLength(250);
-        RuleFor(c => c.ShippingCity).NotEmpty().MaximumLength(100);
-        RuleFor(c => c.ShippingCountry).NotEmpty().MaximumLength(100);
-        RuleFor(c => c.ShippingPostalCode).NotEmpty().MaximumLength(30);
+        RuleFor(c => c.ShippingStreet).NotEmpty().MaxCodePoints(250);
+        RuleFor(c => c.ShippingCity).NotEmpty().MaxCodePoints(100);
+        RuleFor(c => c.ShippingCountry).NotEmpty().MaxCodePoints(100);
+        RuleFor(c => c.ShippingPostalCode).NotEmpty().MaxCodePoints(30);
         RuleFor(c => c.Items).Cascade(CascadeMode.Stop)
             .NotEmpty()
             .Must(items => items.Count <= MaxLines)
             .WithErrorCode(ValidationRules.MaxLength)
             .WithMessage($"An order can have at most {MaxLines} lines.");
-        RuleFor(c => c.IdempotencyKey).MaximumLength(100).OverridePropertyName("IdempotencyKey");
+        RuleFor(c => c.IdempotencyKey).MaxCodePoints(100);
         RuleForEach(c => c.Items).ChildRules(line =>
         {
             line.RuleFor(x => x.ProductId).NotEmpty();

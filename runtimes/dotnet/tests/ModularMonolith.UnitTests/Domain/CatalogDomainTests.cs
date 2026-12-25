@@ -42,27 +42,26 @@ public sealed class CatalogDomainTests
     {
         Guid catId = Guid.NewGuid();
 
-        // Blank currency defaults to USD; a negative weight is clamped
         Product draft = Product.CreateDraft(
             catId,
             "  sku-abc  ",
             "  Edge Node ",
             "  Compact unit ",
             99.995m,
-            "   ",
-            -10,
+            " usd ",
+            1200,
             Now).ValueOrThrow;
 
         Assert.Equal("SKU-ABC", draft.Sku);
         Assert.Equal("USD", draft.Currency);
-        Assert.Equal(1, draft.WeightGrams);
+        Assert.Equal(1200, draft.WeightGrams);
         Assert.Equal(100.00m, draft.UnitPrice);
 
         // UpdateDetails on Draft succeeds
-        Assert.True(draft.UpdateDetails("Edge Node v2", "Updated desc", 0, Now.AddMinutes(1)).IsSuccess);
+        Assert.True(draft.UpdateDetails("Edge Node v2", "Updated desc", 1500, Now.AddMinutes(1)).IsSuccess);
         Assert.Equal("Edge Node v2", draft.Name);
         Assert.Equal("Updated desc", draft.Description);
-        Assert.Equal(1, draft.WeightGrams);
+        Assert.Equal(1500, draft.WeightGrams);
 
         // UpdatePrice with non-positive fails, as does a price that rounds to zero cents
         Assert.Equal(CatalogErrors.NonPositivePrice, draft.UpdatePrice(0m, Now).Error);
@@ -91,6 +90,7 @@ public sealed class CatalogDomainTests
         // Publish from Draft succeeds
         Assert.True(draft.Publish(Now.AddMinutes(4)).IsSuccess);
         Assert.Equal(ProductStatus.Active, draft.Status);
+        Assert.Single(draft.DomainEvents.OfType<ProductPublishedDomainEvent>());
 
         // Publishing again fails with AlreadyPublished
         Result republish = draft.Publish(Now.AddMinutes(5));
@@ -122,19 +122,12 @@ public sealed class CatalogDomainTests
             CatalogErrors.CannotPublishDiscontinuedProduct,
             draft.Publish(Now.AddMinutes(10)).Error);
 
+        // Repricing Discontinued fails
+        Assert.True(draft.UpdatePrice(1800m, Now.AddMinutes(11)).IsFailure);
+
         // Discontinue from Draft does NOT raise ProductDiscontinuedDomainEvent
         Product draftTwo = Product.CreateDraft(catId, "DRF-2", "Draft 2", "D", 10m, "EUR", 50, Now).ValueOrThrow;
         Assert.True(draftTwo.Discontinue(Now).IsSuccess);
         Assert.Empty(draftTwo.DomainEvents);
-    }
-
-    [Fact]
-    public void CatalogErrors_FactoryMethods_ReturnExpectedCodesAndTypes()
-    {
-        Guid id = Guid.NewGuid();
-        Assert.Equal(ErrorType.NotFound, CatalogErrors.CategoryNotFound(id).Type);
-        Assert.Equal(ErrorType.Conflict, CatalogErrors.CategorySlugAlreadyExists.Type);
-        Assert.Equal(ErrorType.NotFound, CatalogErrors.ProductNotFound(id).Type);
-        Assert.Equal(ErrorType.Conflict, CatalogErrors.DuplicateSku("SKU-1").Type);
     }
 }

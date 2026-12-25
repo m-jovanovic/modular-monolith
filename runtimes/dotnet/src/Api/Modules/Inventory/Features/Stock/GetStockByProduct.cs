@@ -1,8 +1,5 @@
 using System.Data.Common;
 using Dapper;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Inventory.Domain.Stock;
@@ -23,17 +20,10 @@ internal sealed class GetStockByProductQueryHandler(NpgsqlDataSource dataSource)
         const string sql =
             """
             SELECT
-                s.id AS Id,
-                s.product_id AS ProductId,
-                s.sku AS Sku,
-                s.product_name AS ProductName,
-                s.quantity_on_hand AS QuantityOnHand,
-                s.quantity_reserved AS QuantityReserved,
-                (s.quantity_on_hand - s.quantity_reserved) AS AvailableQuantity,
-                s.reorder_threshold AS ReorderThreshold,
-                ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued) AS IsLowStock,
-                s.is_discontinued AS IsDiscontinued,
-                s.updated_at_utc AS UpdatedAtUtc
+                s.id, s.product_id, s.sku, s.product_name, s.quantity_on_hand, s.quantity_reserved,
+                (s.quantity_on_hand - s.quantity_reserved) AS available_quantity, s.reorder_threshold,
+                ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued) AS is_low_stock,
+                s.is_discontinued, s.updated_at_utc
             FROM inventory.stock_items s
             WHERE s.product_id = @ProductId
             """;
