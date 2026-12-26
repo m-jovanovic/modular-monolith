@@ -137,6 +137,15 @@ export interface Order {
   items: OrderItem[];
 }
 
+export interface InventoryOverview {
+  quantityOnHand: number;
+  quantityReserved: number;
+  availableQuantity: number;
+  /** Only for callers who may read purchase orders. */
+  outstandingPurchaseOrderCount: number | null;
+  quantityOnOrder: number | null;
+}
+
 export interface OrdersOverview {
   totalOrders: number;
   pendingStockCount: number;
@@ -314,6 +323,14 @@ export function permissionsForRoles(roles: string[]): string[] {
   return Array.from(perms);
 }
 
+/** The query of one page of a list, without the filters that are not set. */
+function listQuery(params: Record<string, string | number | boolean | undefined>) {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries({ page: 1, pageSize: 100, ...params }))
+    if (value) query.set(name, String(value));
+  return query.toString();
+}
+
 export const api = {
   getDemoPersonas: () => request<DemoPersona[]>('/api/system/demo-personas'),
   getArchitecture: () => request<ArchitectureSnapshot>('/api/system/architecture'),
@@ -360,8 +377,11 @@ export const api = {
       body: JSON.stringify({ email, password, firstName, lastName })
     }),
 
-  getUsers: (token: string, page = 1, signal?: AbortSignal) =>
-    request<PagedList<UserProfile>>(`/api/users?page=${page}&pageSize=100`, { signal }, token),
+  getUsers: (
+    token: string,
+    params: { page?: number; search?: string; role?: string; status?: string } = {},
+    signal?: AbortSignal
+  ) => request<PagedList<UserProfile>>('/api/users?' + listQuery(params), { signal }, token),
 
   changeUserRole: (id: string, roleName: string, token: string) =>
     request<void>(`/api/users/${id}/role`, { method: 'PUT', body: JSON.stringify({ roleName }) }, token),
@@ -422,11 +442,20 @@ export const api = {
   discontinueProduct: (id: string, token: string) =>
     request<void>(`/api/catalog/products/${id}/discontinue`, { method: 'POST' }, token),
 
-  getStock: (page = 1, lowStockOnly = false, signal?: AbortSignal, pageSize = 100) =>
-    request<PagedList<StockItem>>(
-      `/api/inventory/stock?lowStockOnly=${lowStockOnly}&page=${page}&pageSize=${pageSize}`,
-      { signal }
-    ),
+  getInventoryOverview: (token: string) =>
+    request<InventoryOverview>('/api/inventory/overview', {}, token),
+
+  getStock: (
+    params: {
+      page?: number;
+      pageSize?: number;
+      lowStockOnly?: boolean;
+      lowStockFirst?: boolean;
+      status?: string;
+      search?: string;
+    } = {},
+    signal?: AbortSignal
+  ) => request<PagedList<StockItem>>('/api/inventory/stock?' + listQuery(params), { signal }),
 
   getStockItem: (productId: string) => request<StockItem>(`/api/inventory/stock/${productId}`),
 
@@ -451,8 +480,12 @@ export const api = {
   getMovements: (token: string, productId?: string) =>
     request<StockMovement[]>('/api/inventory/movements?limit=40' + (productId ? '&productId=' + encodeURIComponent(productId) : ''), {}, token),
 
-  getPurchaseOrders: (token: string, page = 1, signal?: AbortSignal) =>
-    request<PagedList<PurchaseOrder>>(`/api/inventory/purchase-orders?page=${page}&pageSize=100`, { signal }, token),
+  getPurchaseOrders: (
+    token: string,
+    params: { page?: number; search?: string; status?: string } = {},
+    signal?: AbortSignal
+  ) =>
+    request<PagedList<PurchaseOrder>>('/api/inventory/purchase-orders?' + listQuery(params), { signal }, token),
 
   createPurchaseOrder: (productId: string, supplier: string, quantity: number, token: string) =>
     request<{ purchaseOrderId: string }>('/api/inventory/purchase-orders', {
@@ -467,10 +500,11 @@ export const api = {
   cancelPurchaseOrder: (id: string, token: string) =>
     request<void>(`/api/inventory/purchase-orders/${id}/cancel`, { method: 'POST' }, token),
 
-  getOrders: (token: string, status?: string, page?: number, signal?: AbortSignal) => {
+  getOrders: (token: string, status?: string, page?: number, signal?: AbortSignal, search?: string) => {
     const qs = new URLSearchParams({ pageSize: '50' });
     if (status) qs.set('status', status);
     if (page) qs.set('page', String(page));
+    if (search) qs.set('search', search);
     return request<PagedList<Order>>(`/api/orders?${qs.toString()}`, { signal }, token);
   },
 
@@ -505,9 +539,10 @@ export const api = {
       token
     ),
 
-  getShipments: (token: string, status?: string, page = 1, signal?: AbortSignal, pageSize = 100) => {
+  getShipments: (token: string, status?: string, page = 1, signal?: AbortSignal, pageSize = 100, search?: string) => {
     const qs = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (status) qs.set('status', status);
+    if (search) qs.set('search', search);
     return request<PagedList<Shipment>>(`/api/shipments?${qs.toString()}`, { signal }, token);
   },
 

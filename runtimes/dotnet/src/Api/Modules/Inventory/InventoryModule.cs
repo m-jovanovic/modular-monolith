@@ -28,6 +28,7 @@ public static class InventoryModule
         services.AddScoped<CancelPurchaseOrderCommandHandler>();
         services.AddScoped<CommitDispatchedStockCommandHandler>();
         services.AddScoped<CreatePurchaseOrderCommandHandler>();
+        services.AddScoped<GetInventoryOverviewQueryHandler>();
         services.AddScoped<GetPurchaseOrdersQueryHandler>();
         services.AddScoped<GetStockByProductQueryHandler>();
         services.AddScoped<GetStockItemsQueryHandler>();
@@ -93,6 +94,7 @@ public static class InventoryModule
         GetPurchaseOrdersEndpoint.MapEndpoint(app);
         ReceivePurchaseOrderEndpoint.MapEndpoint(app);
         AdjustStockEndpoint.MapEndpoint(app);
+        GetInventoryOverviewEndpoint.MapEndpoint(app);
         GetStockByProductEndpoint.MapEndpoint(app);
         GetStockItemsEndpoint.MapEndpoint(app);
         RestockItemEndpoint.MapEndpoint(app);

@@ -734,10 +734,6 @@ select {
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
-progress {
-  width: 120px;
-  accent-color: var(--accent);
-}
 .picker small {
   font-weight: 400;
   color: var(--muted);

@@ -10,6 +10,7 @@ import {
   pagedResponse,
   PRODUCTS,
   productsResponse,
+  purchasesResponse,
   stockResponse
 } from './test/workspace';
 import type { ScreenProps } from './ui';
@@ -106,7 +107,15 @@ const props = (overrides: Partial<ScreenProps> = {}): ScreenProps => ({
 
 function warehouse(url: string) {
   if (url.startsWith('/api/inventory/stock?')) return stockResponse(url, data.stock);
-  if (url.startsWith('/api/inventory/purchase-orders?')) return pagedResponse(url, data.purchases);
+  if (url.startsWith('/api/inventory/purchase-orders?')) return purchasesResponse(url, data.purchases);
+  if (url === '/api/inventory/overview')
+    return jsonResponse({
+      quantityOnHand: 1600,
+      quantityReserved: 4,
+      availableQuantity: 1596,
+      outstandingPurchaseOrderCount: 1,
+      quantityOnOrder: 8
+    });
   if (url.startsWith('/api/shipments?')) return pagedResponse(url, []);
   if (url.startsWith('/api/catalog/products?'))
     return productsResponse(
@@ -158,15 +167,33 @@ describe('Inventory and supplier receiving', () => {
     expect(screen.queryByRole('button', { name: 'Purchase order' })).not.toBeInTheDocument();
   });
 
+  it('adds up the units on order of one product, without those of a similar SKU', async () => {
+    const other = { ...active, id: 'd0000004-004', productId: '9', sku: 'NET-100' };
+    const requests = installFetchMock((url) =>
+      url.startsWith('/api/inventory/purchase-orders?')
+        ? purchasesResponse(url, [...data.purchases, other])
+        : warehouse(url)
+    );
+    const user = userEvent.setup();
+    render(<Inventory {...props()} />);
+    await user.click(await screen.findByRole('button', { name: /Network cable/ }));
+    const onOrder = screen.getByText('On order').nextElementSibling;
+    await waitFor(() => expect(onOrder).toHaveTextContent('8'));
+    expect(requests).toHaveBeenCalledWith(
+      '/api/inventory/purchase-orders?page=1&pageSize=100&status=Outstanding&search=NET-10',
+      expect.anything()
+    );
+  });
+
   it('filters the ledger and keeps discontinued items and empty movement history read-only', async () => {
     const user = userEvent.setup();
     render(<Inventory {...props({ filter: 'low' })} />);
     expect(await screen.findByText('2 of 2 stock items')).toBeVisible();
     const status = screen.getByRole('combobox', { name: 'All stock statuses' });
     await user.selectOptions(status, 'Out of stock');
-    expect(await screen.findByText('1 of 2 stock items')).toBeVisible();
+    expect(await screen.findByText('1 of 1 stock items')).toBeVisible();
     await user.type(screen.getByRole('textbox', { name: 'Search products or SKUs' }), 'unknown');
-    expect(screen.getByText('No stock items match this view.')).toBeVisible();
+    expect(await screen.findByText('No stock items match this view.')).toBeVisible();
     await user.clear(screen.getByRole('textbox', { name: 'Search products or SKUs' }));
     await user.selectOptions(status, 'Discontinued');
     await user.click(await screen.findByRole('button', { name: /Legacy card/ }));
@@ -287,7 +314,7 @@ describe('Inventory and supplier receiving', () => {
     expect(screen.getByText('Depot')).toBeVisible();
     expect(screen.queryByText('Allied Electric')).not.toBeInTheDocument();
     await user.type(screen.getByLabelText('Search purchase orders'), 'xyz');
-    expect(screen.getByText('No purchase orders match this view.')).toBeVisible();
+    expect(await screen.findByText('No purchase orders match this view.')).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Purchase order' }));
     await user.click(
       within(screen.getByRole('dialog')).getByRole('button', { name: 'Close dialog' })

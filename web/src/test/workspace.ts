@@ -4,9 +4,11 @@ import type {
   AuthSession,
   Category,
   DemoPersona,
+  InventoryOverview,
   Order,
   OrdersOverview,
   Product,
+  PurchaseOrder,
   ReadinessReport,
   Shipment,
   StockItem,
@@ -185,7 +187,7 @@ export const PRODUCTS: Product[] = [
   }
 ];
 
-const STOCK_ITEMS: StockItem[] = [
+export const STOCK_ITEMS: StockItem[] = [
   {
     id: 'stk-1',
     productId: 'prod-1',
@@ -226,6 +228,14 @@ const STOCK_ITEMS: StockItem[] = [
     updatedAtUtc: '2026-01-05T00:00:00Z'
   }
 ];
+
+const INVENTORY_OVERVIEW: InventoryOverview = {
+  quantityOnHand: 31,
+  quantityReserved: 3,
+  availableQuantity: 28,
+  outstandingPurchaseOrderCount: 0,
+  quantityOnOrder: 0
+};
 
 const STOCK_MOVEMENTS: StockMovement[] = [
   {
@@ -396,7 +406,7 @@ const ORDERS_OVERVIEW: OrdersOverview = {
   confirmedRevenueByCurrency: [{ currency: 'USD', amount: 15600 }]
 };
 
-const SHIPMENTS: Shipment[] = [
+export const SHIPMENTS: Shipment[] = [
   {
     id: 'shp-1',
     shipmentNumber: 'SHP-5001',
@@ -519,9 +529,11 @@ const READINESS: ReadinessReport = {
   ]
 };
 
-/** Answers a list request the way the API does: one page of the rows, with the count of all of them. */
-export function pagedResponse<T>(url: string, rows: T[]): Response {
+/** Answers a list request the way the API does: one page of the matching rows, with the count of all of them. */
+export function pagedResponse<T extends object>(url: string, all: T[]): Response {
   const query = new URL(url, 'http://localhost').searchParams;
+  const search = (query.get('search') ?? '').toLowerCase();
+  const rows = all.filter((row) => Object.values(row).join(' ').toLowerCase().includes(search));
   const page = Number(query.get('page') ?? 1);
   const pageSize = Number(query.get('pageSize'));
   return jsonResponse({
@@ -535,7 +547,44 @@ export function pagedResponse<T>(url: string, rows: T[]): Response {
 }
 
 export function stockResponse(url: string, rows: StockItem[]) {
-  return pagedResponse(url, url.includes('lowStockOnly=true') ? rows.filter((s) => s.isLowStock) : rows);
+  const query = new URL(url, 'http://localhost').searchParams;
+  const status = query.get('status');
+  const found = rows.filter(
+    (s) =>
+      (!query.has('lowStockOnly') || s.isLowStock) &&
+      (!status ||
+        status ===
+          (s.isDiscontinued
+            ? 'Discontinued'
+            : !s.availableQuantity
+              ? 'OutOfStock'
+              : s.isLowStock
+                ? 'LowStock'
+                : 'InStock'))
+  );
+  return pagedResponse(
+    url,
+    query.has('lowStockFirst')
+      ? found.sort((a, b) => Number(b.isLowStock) - Number(a.isLowStock) || a.productName.localeCompare(b.productName))
+      : found
+  );
+}
+
+export function purchasesResponse(url: string, rows: PurchaseOrder[]) {
+  return url.includes('status=Outstanding')
+    ? pagedResponse(url, rows.filter((p) => p.status === 'Open' || p.status === 'PartiallyReceived'))
+    : withStatus(url, rows);
+}
+
+export function usersResponse(url: string, rows: UserProfile[]) {
+  const query = new URL(url, 'http://localhost').searchParams;
+  const [role, status] = [query.get('role'), query.get('status')];
+  return pagedResponse(
+    url,
+    rows.filter(
+      (u) => (!role || u.roles.includes(role)) && (!status || u.isActive === (status === 'Active'))
+    )
+  );
 }
 
 export function productsResponse(url: string, rows: Product[]) {
@@ -590,7 +639,7 @@ export function installFetchMock(override?: RouteOverride) {
       return jsonResponse(ADMIN_SESSION);
     }
 
-    if (url.startsWith('/api/users?')) return pagedResponse(url, USERS);
+    if (url.startsWith('/api/users?')) return usersResponse(url, USERS);
     if (url.match(/^\/api\/users\/[^/]+\/(role|status)$/) && method === 'PUT') return jsonResponse(null, 204);
 
     if (url.startsWith('/api/inventory/purchase-orders?') && method === 'GET') return pagedResponse(url, []);
@@ -603,6 +652,7 @@ export function installFetchMock(override?: RouteOverride) {
       return jsonResponse(null, 204);
     }
 
+    if (url === '/api/inventory/overview') return jsonResponse(INVENTORY_OVERVIEW);
     if (url.startsWith('/api/inventory/stock?')) return stockResponse(url, STOCK_ITEMS);
     if (url.match(/^\/api\/inventory\/stock\/[^/]+\/(restock|adjust)$/) && (method === 'POST' || method === 'PUT')) {
       return jsonResponse(null, 204);

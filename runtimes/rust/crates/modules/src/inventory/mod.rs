@@ -21,6 +21,7 @@ use features::adjust_stock::LowStockDetectedDomainEventHandler;
 use features::cancel_purchase_order::cancel_purchase_order;
 use features::commit_dispatched_stock::ShipmentDispatchedIntegrationEventHandler;
 use features::demo_opening_stock::DemoOpeningStock;
+use features::get_inventory_overview::get_inventory_overview;
 use features::get_purchase_orders::get_purchase_orders;
 use features::get_stock_by_product::get_stock_by_product;
 use features::get_stock_items::get_stock_items;
@@ -210,6 +211,7 @@ impl InventoryModule {
                 "/api/inventory/purchase-orders/{id}/cancel",
                 cancel_purchase_order,
             )
+            .get("/api/inventory/overview", get_inventory_overview)
             .get("/api/inventory/stock", get_stock_items)
             .get("/api/inventory/stock/{productId}", get_stock_by_product)
             .post("/api/inventory/stock/{productId}/restock", restock_item)

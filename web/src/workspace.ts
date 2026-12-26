@@ -26,6 +26,8 @@ export interface List<T> {
   retry: () => void;
 }
 
+/** How long a search waits for the next key before it asks the server. */
+export const typingPause = 250;
 const pagesAtOnce = 4;
 const pagesKeptOnRefresh = 10;
 
@@ -33,7 +35,7 @@ const pagesKeptOnRefresh = 10;
  * Reads the next few pages together, up to `last`. `total` is the count that the pages before them came with. When
  * it went down, rows left the list and the others moved up, so this reads again from where they may be now.
  */
-export async function readPages<T>(
+async function readPages<T>(
   read: ReadPage<T>,
   next: number,
   last: number,
@@ -59,6 +61,22 @@ export function append<T extends { id: string }>(rows: T[], added: T[]) {
 /** The newest copy of a row that is open in a dialog, which a refresh may have changed. */
 export const latest = <T extends { id: string }>(list: List<T>, row: T) =>
   list.loaded?.rows.find((other) => other.id === row.id) ?? row;
+
+/** The rows to show. Those of the previous filter stay while the next answer loads, but only if they match it. */
+export function shown<T>({ loaded, stale }: List<T>, match: (row: T) => boolean) {
+  const rows = loaded?.rows ?? [];
+  return stale ? rows.filter(match) : rows;
+}
+
+/** Every page of a list that is short in practice. */
+export async function everyPage<T extends { id: string }>(read: (page: number) => Promise<PagedList<T>>) {
+  let rows: T[] = [];
+  for (let page = 1; ; page++) {
+    const { items, hasNextPage } = await read(page);
+    rows = append(rows, items);
+    if (!hasNextPage) return rows;
+  }
+}
 
 /** An unpaged endpoint, read as a list of one page. */
 export async function onePage<T>(request: Promise<T[]>): Promise<PagedList<T>> {

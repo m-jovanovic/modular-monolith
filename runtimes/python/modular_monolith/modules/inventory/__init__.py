@@ -40,6 +40,10 @@ from modular_monolith.modules.inventory.features.create_purchase_order import (
     register_create_purchase_order,
 )
 from modular_monolith.modules.inventory.features.demo_opening_stock import DemoOpeningStock
+from modular_monolith.modules.inventory.features.get_inventory_overview import (
+    GetInventoryOverviewQueryHandler,
+    register_get_inventory_overview_endpoint,
+)
 from modular_monolith.modules.inventory.features.get_purchase_orders import (
     ListPurchaseOrdersHandler,
     register_list_purchase_orders,
@@ -174,6 +178,7 @@ def build_inventory_module(
     )
 
     router = APIRouter(tags=["Inventory"])
+    register_get_inventory_overview_endpoint(router, GetInventoryOverviewQueryHandler(query_executor).handle)
     register_get_stock_items_endpoint(router, get_items_q.handle)
     register_get_stock_by_product_endpoint(router, get_by_prod_q.handle)
     register_restock_item_endpoint(router, db.transactional(restock_h.handle))

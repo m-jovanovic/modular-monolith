@@ -14,8 +14,7 @@ import {
   words,
   type ScreenProps
 } from './ui';
-import { useSearch } from './scan';
-import { latest, useList } from './workspace';
+import { latest, shown, typingPause, useList } from './workspace';
 
 const fullName = (user: UserProfile) => user.firstName + ' ' + user.lastName;
 const statusOf = (user: UserProfile) => (user.isActive ? 'Active' : 'Deactivated');
@@ -25,10 +24,15 @@ export default function Users({ version, token, userId, done }: ScreenProps & { 
   const [query, setQuery] = useState('');
   const [role, setRole] = useState('');
   const [status, setStatus] = useState('');
-  const list = useList('users', version, (page, signal) => api.getUsers(token, page, signal));
-  const users = useSearch(
+  const search = query.trim();
+  const list = useList(
+    'users',
+    version,
+    (page, signal) => api.getUsers(token, { page, search, role, status }, signal),
+    { key: JSON.stringify([search, role, status]), delay: search ? typingPause : 0 }
+  );
+  const users = shown(
     list,
-    query.trim() || role || status ? [query.trim(), role, status].join('|') : '',
     (u) =>
       matches(query, fullName(u), u.email) &&
       (!role || u.roles.includes(role)) &&
@@ -53,7 +57,7 @@ export default function Users({ version, token, userId, done }: ScreenProps & { 
             options={['Active', 'Deactivated']}
           />
         </div>
-        <Listing list={list} search={users} empty="No users match this view.">
+        <Listing list={list} rows={users} empty="No users match this view.">
           <table>
             <thead>
               <tr>
@@ -64,7 +68,7 @@ export default function Users({ version, token, userId, done }: ScreenProps & { 
               </tr>
             </thead>
             <tbody>
-              {users.rows.map((u) => (
+              {users.map((u) => (
                 <tr key={u.id}>
                   <td>
                     <button className="product-cell" onClick={() => setActive(u)}>

@@ -108,7 +108,7 @@ public final class UsersModule implements IPermissionService {
     }
 
     public Result<PagedList<UserResponse>> getUsers(Integer page, Integer pageSize) {
-        return getUsersHandler.handle(new GetUsersQuery(page, pageSize));
+        return getUsersHandler.handle(new GetUsersQuery(null, null, null, page, pageSize));
     }
 
     @Override

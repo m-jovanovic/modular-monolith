@@ -42,6 +42,21 @@ func IsUniqueViolation(err error, constraint string) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == constraint
 }
 
+// tableScans has one place for each search of a whole table that may run at the same time. The scan is parallel, so
+// two of them already use most of a database server's processors, and more would only slow down everything else.
+var tableScans = make(chan struct{}, 2)
+
+// StartTableScan waits for its turn to scan a whole table. The caller takes no connection before it, or waiting
+// searches would empty the pool. Call done after the scan.
+func StartTableScan(ctx context.Context) (done func(), err error) {
+	select {
+	case tableScans <- struct{}{}:
+		return func() { <-tableScans }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // QueryFilter collects the conditions a list query applies and their arguments. A filter the caller did
 // not set stays out of the statement, so every statement has one plan that PostgreSQL can cache.
 // pgx requires exactly one argument per placeholder, so the two are built together.

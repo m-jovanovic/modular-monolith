@@ -12,8 +12,7 @@ import {
   X
 } from 'lucide-react';
 import { api, type Product } from './api';
-import type { Scan, Search as SearchResult } from './scan';
-import { useList, type List } from './workspace';
+import { typingPause, useList, type List } from './workspace';
 
 export type Page =
   'overview' | 'inventory' | 'purchasing' | 'orders' | 'shipments' | 'catalog' | 'users' | 'system';
@@ -261,52 +260,20 @@ export function LoadError({ lists }: { lists: List<unknown>[] }) {
   );
 }
 
-/** Starts, follows and stops reading the rest of a long list. */
-export function ScanControl({
-  scan,
-  label,
-  total
-}: {
-  scan: Scan<unknown>;
-  label: string;
-  total: number;
-}) {
-  if (scan.complete) return null;
-  if (scan.running)
-    return (
-      <>
-        <progress aria-label={label} value={scan.covered} max={total} />
-        <button className="secondary" onClick={scan.stop}>
-          Stop
-        </button>
-      </>
-    );
-  return (
-    <>
-      {scan.failed && <span role="alert">Could not load the next page.</span>}
-      <button className="secondary" onClick={scan.start}>
-        {scan.failed ? 'Retry' : label}
-      </button>
-    </>
-  );
-}
-
 /** A table with its loading, empty and failed states, and the way to its other rows. */
 export function Listing<T>({
   list,
-  search,
+  rows,
   empty,
   children
 }: {
   list: List<T>;
-  search: SearchResult<T>;
+  rows: T[];
   empty: string;
   children: ReactNode;
 }) {
-  const { rows, active, complete, covered } = search;
   const { name, loaded, stale, failed } = list;
   const total = number(loaded?.total ?? 0);
-  const partial = active && !complete;
   const summary = useRef<HTMLSpanElement>(null);
   const asked = useRef(false);
   // The button goes away with the last page. Focus then moves to the count, or a keyboard user would start again
@@ -327,41 +294,27 @@ export function Listing<T>({
           </div>
         )
       ) : (
-        <Empty>{partial ? 'No match so far.' : empty}</Empty>
+        <Empty>{empty}</Empty>
       )}
       {loaded && !stale && (
         <div className="table-foot">
           <span role="status" tabIndex={-1} ref={summary}>
-            {!partial
-              ? `${number(rows.length)} of ${total} ${name}`
-              : search.running
-                ? `${number(rows.length)} found so far, searching ${total} ${name}`
-                : `${number(rows.length)} found in the first ${number(covered)} of ${total} ${name}`}
+            {number(rows.length)} of {total} {name}
           </span>
-          {active ? (
-            <ScanControl
-              scan={search}
-              total={loaded.total}
-              label={
-                covered > loaded.pages * loaded.pageSize ? 'Keep searching' : `Search all ${total}`
-              }
-            />
-          ) : (
-            loaded.hasMore && (
-              <>
-                {failed === 'page' && <span role="alert">Could not load the next page.</span>}
-                <button
-                  className="secondary"
-                  aria-busy={list.loading}
-                  onClick={() => {
-                    asked.current = true;
-                    list.more();
-                  }}
-                >
-                  {list.loading ? 'Loading…' : failed === 'page' ? 'Retry' : 'Load more'}
-                </button>
-              </>
-            )
+          {loaded.hasMore && (
+            <>
+              {failed === 'page' && <span role="alert">Could not load the next page.</span>}
+              <button
+                className="secondary"
+                aria-busy={list.loading}
+                onClick={() => {
+                  asked.current = true;
+                  list.more();
+                }}
+              >
+                {list.loading ? 'Loading…' : failed === 'page' ? 'Retry' : 'Load more'}
+              </button>
+            </>
           )}
         </div>
       )}
@@ -385,7 +338,7 @@ export function ProductPicker({
     'products',
     0,
     (page, signal) => api.getProducts({ search: term.trim(), status: 'Active', page }, signal),
-    { key: term.trim(), delay: term ? 250 : 0 }
+    { key: term.trim(), delay: term ? typingPause : 0 }
   );
   const found = (list.loaded?.rows ?? []).filter(
     (p) => !list.stale || matches(term, p.name, p.sku)
