@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use super::{EventBus, RawIntegrationEvent, Subscription, SubscriptionDispatcher, Subscriptions};
 use crate::domain::{AppError, AppResult};
-use crate::telemetry::{record_publish_span, W3cTraceContext};
+use crate::telemetry::{PublishSpan, W3cTraceContext};
 
 const TRANSPORT: &str = "rabbitmq";
 
@@ -74,7 +74,7 @@ struct Inner {
     subscriptions: Arc<Subscriptions>,
     dispatcher: Arc<SubscriptionDispatcher>,
     subs: OnceLock<Vec<Arc<Subscription>>>,
-    topics: OnceLock<HashSet<String>>,
+    topics: OnceLock<HashMap<String, usize>>,
     publish_slots: Semaphore,
     state: Mutex<Option<Connected>>,
     unacked: AtomicUsize,
@@ -541,77 +541,76 @@ impl EventBus for RabbitMqEventBus {
         let inner = &self.inner;
         inner.dispatcher.record_published(&event.topic_name);
         let parent = W3cTraceContext::from_parent(event.trace_parent.as_deref());
-        let traceparent = record_publish_span(
+        let topics = inner.topics.get().ok_or_else(not_connected)?;
+        let subscriber_count = topics.get(&event.topic_name).copied().unwrap_or_default();
+        let span = PublishSpan::start(
             inner.dispatcher.span_sink(),
             &parent,
             TRANSPORT,
             &event.topic_name,
             event.id,
-            1,
+            subscriber_count,
         );
-        let body = serde_json::to_vec(&event.payload)
-            .map_err(|e| AppError::failure("EventBus.Serialize", e.to_string()))?;
-        let mut headers = FieldTable::default();
-        headers.insert(
-            "traceparent".into(),
-            AMQPValue::LongString(LongString::from(traceparent.as_str())),
-        );
-        let properties = BasicProperties::default()
-            .with_message_id(event.id.to_string().into())
-            .with_type(event.topic_name.as_str().into())
-            .with_content_type("application/json".into())
-            .with_delivery_mode(2)
-            .with_timestamp(Utc::now().timestamp().max(0) as u64)
-            .with_headers(headers);
+        let result = async {
+            let body = serde_json::to_vec(&event.payload)
+                .map_err(|e| AppError::failure("EventBus.Serialize", e.to_string()))?;
+            let mut headers = FieldTable::default();
+            headers.insert(
+                "traceparent".into(),
+                AMQPValue::LongString(LongString::from(span.traceparent.as_str())),
+            );
+            let properties = BasicProperties::default()
+                .with_message_id(event.id.to_string().into())
+                .with_type(event.topic_name.as_str().into())
+                .with_content_type("application/json".into())
+                .with_delivery_mode(2)
+                .with_timestamp(Utc::now().timestamp().max(0) as u64)
+                .with_headers(headers);
 
-        let _slot = inner
-            .publish_slots
-            .acquire()
-            .await
-            .map_err(|_| not_connected())?;
-        let (connection, channel) = inner.publish_channel(Duration::from_secs(10)).await?;
-        let topics = inner.topics.get_or_init(|| {
-            inner
-                .subs()
-                .iter()
-                .map(|sub| sub.topic_name.clone())
-                .collect()
-        });
-        let options = BasicPublishOptions {
-            mandatory: topics.contains(&event.topic_name),
-            ..Default::default()
-        };
-        let result = match channel
-            .basic_publish(
-                inner.options.exchange.as_str().into(),
-                event.topic_name.as_str().into(),
-                options,
-                &body,
-                properties,
-            )
-            .await
-        {
-            Ok(confirm) => confirm.await,
-            Err(error) => Err(error),
-        };
-        if let Some(state) = inner
-            .state
-            .lock()
-            .await
-            .as_mut()
-            .filter(|s| Arc::ptr_eq(&s.connection, &connection))
-        {
-            state.publishers.push(channel);
+            let _slot = inner
+                .publish_slots
+                .acquire()
+                .await
+                .map_err(|_| not_connected())?;
+            let (connection, channel) = inner.publish_channel(Duration::from_secs(10)).await?;
+            let options = BasicPublishOptions {
+                mandatory: subscriber_count > 0,
+                ..Default::default()
+            };
+            let result = match channel
+                .basic_publish(
+                    inner.options.exchange.as_str().into(),
+                    event.topic_name.as_str().into(),
+                    options,
+                    &body,
+                    properties,
+                )
+                .await
+            {
+                Ok(confirm) => confirm.await,
+                Err(error) => Err(error),
+            };
+            if let Some(state) = inner
+                .state
+                .lock()
+                .await
+                .as_mut()
+                .filter(|s| Arc::ptr_eq(&s.connection, &connection))
+            {
+                state.publishers.push(channel);
+            }
+            let confirmation =
+                result.map_err(|e| AppError::failure("EventBus.PublishFailed", e.to_string()))?;
+            if !matches!(confirmation, Confirmation::Ack(None)) {
+                return Err(AppError::failure(
+                    "EventBus.PublishRejected",
+                    format!("RabbitMQ rejected or returned event {}.", event.id),
+                ));
+            }
+            Ok(())
         }
-        let confirmation =
-            result.map_err(|e| AppError::failure("EventBus.PublishFailed", e.to_string()))?;
-        if !matches!(confirmation, Confirmation::Ack(None)) {
-            return Err(AppError::failure(
-                "EventBus.PublishRejected",
-                format!("RabbitMQ rejected or returned event {}.", event.id),
-            ));
-        }
-        Ok(())
+        .await;
+        span.finish(result)
     }
 
     async fn start(&self) -> AppResult<()> {
@@ -623,6 +622,11 @@ impl EventBus for RabbitMqEventBus {
         {
             return Ok(());
         }
+        let mut counts = HashMap::new();
+        for sub in self.inner.subs() {
+            *counts.entry(sub.topic_name.clone()).or_default() += 1;
+        }
+        let _ = self.inner.topics.set(counts);
         let handle = tokio::spawn(Arc::clone(&self.inner).supervise());
         if let Ok(mut supervisor) = self.supervisor.lock() {
             *supervisor = Some(handle);
