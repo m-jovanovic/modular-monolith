@@ -65,7 +65,7 @@ func TestRabbitMQOnlyAcceptsPublishesAfterTheWholeTopologyIsReady(t *testing.T) 
 		t.Fatal(err)
 	}
 	for _, name := range []string{queue + ".dead-letter", queue} {
-		if _, err := ch.QueueDeclare(name, false, false, false, false, nil); err != nil {
+		if _, err := ch.QueueDeclare(name, true, false, false, false, amqp.Table{"x-message-ttl": int32(60000)}); err != nil {
 			t.Fatal(err)
 		}
 	}
