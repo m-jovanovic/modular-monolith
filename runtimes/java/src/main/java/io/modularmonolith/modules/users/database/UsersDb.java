@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -81,6 +82,42 @@ public final class UsersDb {
     public Optional<User> getByEmail(String email) {
         List<FlatUserRow> rows = queryFlat(USER_WITH_ROLES + "WHERE u.email = ?", email);
         return toDomainUser(rows);
+    }
+    public record LoginProfile(String email, String firstName, String lastName, List<String> roles, List<String> permissions) {
+    }
+
+    /** One snapshot after password verification. The left joins retain active accounts with no grants. */
+    public Optional<LoginProfile> findActiveLogin(UUID userId, String identityId) {
+        return jdbc.query(
+                """
+                SELECT u.email, u.first_name, u.last_name, ur.role_name, rp.permission_code
+                FROM users.users u
+                LEFT JOIN users.user_roles ur ON ur.user_id = u.id
+                LEFT JOIN users.role_permissions rp ON rp.role_name = ur.role_name
+                WHERE u.id = ? AND u.identity_id = ? AND u.is_active
+                """,
+                rs -> {
+                    if (!rs.next()) {
+                        return Optional.empty();
+                    }
+                    String email = rs.getString("email");
+                    String firstName = rs.getString("first_name");
+                    String lastName = rs.getString("last_name");
+                    Set<String> roles = new TreeSet<>();
+                    Set<String> permissions = new TreeSet<>();
+                    do {
+                        Role role = Role.fromName(rs.getString("role_name"));
+                        if (role != null) {
+                            roles.add(role.name());
+                        }
+                        String permission = rs.getString("permission_code");
+                        if (permission != null) {
+                            permissions.add(permission);
+                        }
+                    } while (rs.next());
+                    return Optional.of(new LoginProfile(email, firstName, lastName, List.copyOf(roles), List.copyOf(permissions)));
+                },
+                userId, identityId);
     }
     public boolean existsByEmail(String email) {
         Boolean exists = jdbc.queryForObject(

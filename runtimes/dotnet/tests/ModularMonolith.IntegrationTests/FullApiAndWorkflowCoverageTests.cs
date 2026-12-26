@@ -275,8 +275,10 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         return problem.RootElement.TryGetProperty("detail", out JsonElement detail) ? detail.GetString()! : string.Empty;
     }
 
-    [Fact]
-    public async Task Login_DoesNotIssueATokenAfterConcurrentDeactivation()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Login_UsesCurrentStatusRolesAndPermissionsAfterVerification(bool deactivate)
     {
         using HttpClient client = factory.CreateClient();
         string email = $"login-race-{Guid.NewGuid():N}@example.test";
@@ -287,26 +289,38 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
 
         await using NpgsqlConnection connection = await factory.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync();
-        // The user row is read before the separate roles query. Hold that query until deactivation commits.
-        await connection.ExecuteAsync("LOCK TABLE users.user_roles IN ACCESS EXCLUSIVE MODE", transaction: transaction);
+        // Hold the grant lookup until the change commits, after the password has already been checked.
+        await connection.ExecuteAsync("LOCK TABLE users.role_permissions IN ACCESS EXCLUSIVE MODE", transaction: transaction);
         var login = new { email, credentials.password };
         Task<HttpResponseMessage> pending = client.PostAsJsonAsync("/api/users/login", login);
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
         while (!await connection.ExecuteScalarAsync<bool>(
             """
-            SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'users.user_roles'::regclass
+            SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'users.role_permissions'::regclass
                            AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))
             """, transaction: transaction))
         {
             await Task.Delay(10, timeout.Token);
         }
 
-        Assert.Equal(1, await connection.ExecuteAsync(
-            "UPDATE users.users SET is_active = FALSE WHERE email = @email", new { email }, transaction));
+        string change = deactivate
+            ? "UPDATE users.users SET is_active = FALSE WHERE email = @email"
+            : "UPDATE users.user_roles SET role_name = 'CatalogManager' WHERE user_id = (SELECT id FROM users.users WHERE email = @email)";
+        Assert.Equal(1, await connection.ExecuteAsync(change, new { email }, transaction));
         await transaction.CommitAsync();
-        using HttpResponseMessage denied = await pending;
-        await AssertProblemAsync(denied, HttpStatusCode.BadRequest, "Users.Deactivated");
+        using HttpResponseMessage response = await pending;
+        if (!deactivate)
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            AuthTokenResponse auth = (await response.Content.ReadFromJsonAsync<AuthTokenResponse>())!;
+            Assert.Equal("CatalogManager", Assert.Single(auth.Roles));
+            Assert.Contains("catalog:modify", auth.Permissions);
+            JsonWebToken token = new(auth.AccessToken);
+            Assert.Equal("CatalogManager", Assert.Single(token.Claims, c => c.Type == ClaimTypes.Role).Value);
+            return;
+        }
 
+        await AssertProblemAsync(response, HttpStatusCode.BadRequest, "Users.Deactivated");
         await connection.ExecuteAsync("UPDATE users.users SET is_active = TRUE WHERE email = @email", new { email });
         await connection.ExecuteAsync(
             "DELETE FROM users.user_roles WHERE user_id = (SELECT id FROM users.users WHERE email = @email)", new { email });

@@ -4,12 +4,11 @@ import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.ValidationSupport;
 import io.modularmonolith.common.auth.AppJwtCodec;
 import io.modularmonolith.common.auth.Argon2idPasswordHasher;
-import io.modularmonolith.common.auth.IPermissionService.PermissionsResponse;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
 import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.users.database.UsersDb;
-import io.modularmonolith.modules.users.domain.users.Role;
+import io.modularmonolith.modules.users.database.UsersDb.LoginProfile;
 import io.modularmonolith.modules.users.domain.users.User;
 import io.modularmonolith.modules.users.domain.users.UserErrors;
 import java.util.List;
@@ -67,27 +66,15 @@ public final class LoginUser {
             if (!hasher.verify(cmd.password(), user.passwordHash())) {
                 return Result.failure(UserErrors.INVALID_CREDENTIALS);
             }
-            if (!user.isActive()) {
+            Optional<LoginProfile> current = uow.findActiveLogin(user.id(), user.identityId());
+            if (current.isEmpty()) {
                 return Result.failure(UserErrors.DEACTIVATED);
             }
 
-            Optional<PermissionsResponse> permissions = uow.findActivePermissions(user.identityId());
-            if (permissions.isEmpty()) {
-                // An active user without grants is different from one disabled during password verification.
-                Optional<User> current = uow.getByIdentityId(user.identityId());
-                if (current.isEmpty() || !current.get().id().equals(user.id()) || !current.get().isActive()) {
-                    return Result.failure(UserErrors.DEACTIVATED);
-                }
-                user = current.get();
-            }
-            List<String> roles = user.roles().stream().map(Role::name).sorted().toList();
-            String token = jwtProvider.createToken(user.id(), user.identityId(), user.email(), roles);
-            List<String> perms = permissions
-                    .map(p -> p.permissions().stream().sorted().toList())
-                    .orElse(List.of());
-
+            LoginProfile profile = current.get();
+            String token = jwtProvider.createToken(user.id(), user.identityId(), profile.email(), profile.roles());
             return Result.success(new AuthTokenResponse(
-                    token, user.id(), user.email(), user.firstName(), user.lastName(), roles, perms));
+                    token, user.id(), profile.email(), profile.firstName(), profile.lastName(), profile.roles(), profile.permissions()));
         }
     }
 

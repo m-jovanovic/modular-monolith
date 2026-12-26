@@ -6,11 +6,10 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Options;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
+using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
-using ModularMonolith.Modules.Users.Database;
 using ModularMonolith.Modules.Users.Domain.Users;
-using ModularMonolith.Modules.Users.Features.Users;
 
 namespace ModularMonolith.Modules.Users.Features.Authentication;
 
@@ -27,9 +26,8 @@ public sealed record AuthTokenResponse(
 
 internal sealed class LoginUserCommandHandler(
     JwtProvider jwtProvider,
-    GetUserPermissionsQueryHandler permissionsQueryHandler,
     IValidator<LoginUserCommand> validator,
-    UsersDb db)
+    DbSession session)
 {
     private const string DummyArgon2idHash =
         "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY";
@@ -43,12 +41,13 @@ internal sealed class LoginUserCommandHandler(
             return validationError;
         }
 
-        string normalizedEmail = command.Email.Trim().ToLowerInvariant();
-        User? user = await db.GetByEmailAsync(normalizedEmail, cancellationToken);
+        Credentials? user = await session.QuerySingleOrDefaultAsync<Credentials>(
+            "SELECT id, identity_id, password_hash FROM users.users WHERE email = @Email",
+            new { Email = command.Email.Trim().ToLowerInvariant() },
+            cancellationToken);
 
-        // Argon2id takes tens of milliseconds of CPU: the connection goes back to the pool first, and the
-        // permissions query below then never asks for a second connection while this request holds one.
-        await db.Session.ReleaseConnectionAsync();
+        // Return the pooled connection while Argon2id verifies the password.
+        await session.ReleaseConnectionAsync();
 
         if (user is null || string.IsNullOrWhiteSpace(user.PasswordHash))
         {
@@ -62,42 +61,41 @@ internal sealed class LoginUserCommandHandler(
             return Result.Failure<AuthTokenResponse>(UserErrors.InvalidCredentials);
         }
 
-        if (!user.IsActive)
+        // Read the account and grants in one snapshot after hashing. Active users may have no grants.
+        List<LoginRow> rows = await session.QueryAsync<LoginRow>(
+            """
+            SELECT u.email, u.first_name, u.last_name, ur.role_name, rp.permission_code
+            FROM users.users u
+            LEFT JOIN users.user_roles ur ON ur.user_id = u.id
+            LEFT JOIN users.role_permissions rp ON rp.role_name = ur.role_name
+            WHERE u.id = @Id AND u.identity_id = @IdentityId AND u.is_active
+            """,
+            new { user.Id, user.IdentityId },
+            cancellationToken);
+        if (rows.Count == 0)
         {
             return Result.Failure<AuthTokenResponse>(UserErrors.Deactivated);
         }
 
-        Result<PermissionsResponse> permissionsResult = await permissionsQueryHandler.Handle(
-            new GetUserPermissionsQuery(user.IdentityId),
-            cancellationToken);
-        if (permissionsResult.IsFailure)
-        {
-            // An account may have no grants, or it may have been deactivated during password verification.
-            User? current = await db.GetByIdentityIdAsync(user.IdentityId, cancellationToken);
-            if (current is null || current.Id != user.Id || !current.IsActive)
-            {
-                return Result.Failure<AuthTokenResponse>(UserErrors.Deactivated);
-            }
-
-            user = current;
-        }
-
-        string[] roles = user.Roles.Select(r => r.Name).OrderBy(r => r, StringComparer.Ordinal).ToArray();
-        string token = jwtProvider.CreateToken(user.Id, user.IdentityId, user.Email, roles);
-
-        string[] permissions = permissionsResult is PermissionsResponse perms
-            ? perms.Permissions.OrderBy(p => p, StringComparer.Ordinal).ToArray()
-            : [];
+        LoginRow current = rows[0];
+        string[] roles = rows.Select(r => r.RoleName).OfType<string>().Distinct(StringComparer.Ordinal)
+            .Where(name => Role.FromName(name) is not null).Order(StringComparer.Ordinal).ToArray();
+        string[] permissions = rows.Select(r => r.PermissionCode).OfType<string>().Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal).ToArray();
+        string token = jwtProvider.CreateToken(user.Id, user.IdentityId, current.Email, roles);
 
         return new AuthTokenResponse(
             token,
             user.Id,
-            user.Email,
-            user.FirstName,
-            user.LastName,
+            current.Email,
+            current.FirstName,
+            current.LastName,
             roles,
             permissions);
     }
+
+    private sealed record Credentials(Guid Id, string IdentityId, string? PasswordHash);
+    private sealed record LoginRow(string Email, string FirstName, string LastName, string? RoleName, string? PermissionCode);
 }
 
 internal sealed class LoginUserCommandValidator : AbstractValidator<LoginUserCommand>

@@ -2705,7 +2705,7 @@ class FullStackIntegrationTests {
 
     @Test
     @Order(30)
-    void loginRejectsDeactivationBetweenThePasswordAndPermissionReads() {
+    void loginUsesCurrentStatusRolesAndPermissionsAfterVerification() {
         String email = "login-race-" + UUID.randomUUID() + "@example.com";
         var registration = postForEntity("/api/users/register", Map.of(
                 "email", email, "password", "Demo!Race1234", "firstName", "Login", "lastName", "Race"), JsonNode.class);
@@ -2714,9 +2714,13 @@ class FullStackIntegrationTests {
         JdbcTemplate loginJdbc = new JdbcTemplate(new DelegatingDataSource(jdbcTemplate.getDataSource()) {
             @Override
             public java.sql.Connection getConnection() throws java.sql.SQLException {
-                if (reads.incrementAndGet() == 2) {
+                int read = reads.incrementAndGet();
+                if (read == 2) {
                     // A separate transaction commits the change before the grant lookup gets its connection.
                     assertEquals(1, jdbcTemplate.update("UPDATE users.users SET is_active = false WHERE email = ?", email));
+                } else if (read == 4) {
+                    assertEquals(1, jdbcTemplate.update("UPDATE users.user_roles SET role_name = 'CatalogManager' "
+                            + "WHERE user_id = (SELECT id FROM users.users WHERE email = ?)", email));
                 }
                 return super.getConnection();
             }
@@ -2724,10 +2728,16 @@ class FullStackIntegrationTests {
         UsersDb db = new UsersDb(loginJdbc, transactionTemplate, new ModuleOutboxSupport(
                 loginJdbc, outboxSerializer, new OutboxWakeupSignal(), "users"));
         try (Argon2idPasswordHasher hasher = new Argon2idPasswordHasher()) {
-            var handler = new LoginUserCommandHandler(hasher, new AppJwtCodec(appConfig), db);
+            AppJwtCodec jwt = new AppJwtCodec(appConfig);
+            var handler = new LoginUserCommandHandler(hasher, jwt, db);
             var login = new LoginUserCommand(email, "Demo!Race1234");
             assertEquals("Users.Deactivated", handler.handle(login).error().code());
+            assertEquals(2, reads.get());
             jdbcTemplate.update("UPDATE users.users SET is_active = true WHERE email = ?", email);
+            var promoted = handler.handle(login).value();
+            assertEquals(List.of("CatalogManager"), promoted.roles());
+            assertTrue(promoted.permissions().contains("catalog:modify"));
+            assertEquals(Set.of("CatalogManager"), jwt.verifyToken(promoted.accessToken()).orElseThrow().roles());
             jdbcTemplate.update("DELETE FROM users.user_roles WHERE user_id = (SELECT id FROM users.users WHERE email = ?)", email);
             var active = handler.handle(login).value();
             assertTrue(active.roles().isEmpty());
