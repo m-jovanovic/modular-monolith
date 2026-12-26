@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
 import pg from "pg";
 import { pooledRandomBytes } from "../src/common/random.js";
-import { toIsoUtc } from "../src/common/timestamps.js";
+import { parseEventTimestamp, toIsoUtc } from "../src/common/timestamps.js";
 import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
 import { INT32_MAX, isValidEmail, isValidUuid, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
 import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
@@ -1123,7 +1123,13 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     // The event goes through the outbox as JSON and is published with the user's email, named as in user-registered.
     const raised = user.domainEvents[0];
     assert.ok(raised);
-    const restored = createUsersOutboxSerializer().deserialize(outboxWireName(raised.eventType), JSON.stringify(raised));
+    const serializer = createUsersOutboxSerializer();
+    const restored = serializer.deserialize(outboxWireName(raised.eventType), JSON.stringify(raised));
+    for (const name of ["UserRegistered", "UserProfileUpdated"]) {
+      const occurredOnUtc = "2026-12-10T10:00:00.123456Z";
+      const event = serializer.deserialize(name + "DomainEvent.v1", JSON.stringify({ ...raised, occurredOnUtc }));
+      assert.equal(toIsoUtc(event.occurredOnUtc), occurredOnUtc);
+    }
     const published: IIntegrationEvent[] = [];
     const capturingBus = { publish: async (event: IIntegrationEvent) => void published.push(event) } as unknown as IEventBus;
     await createUserProfileUpdatedDomainEventHandler({ eventBus: capturingBus }).handle(restored as UserProfileUpdatedDomainEvent);
@@ -1538,19 +1544,14 @@ describe("Pooled random bytes and PostgreSQL timestamps", () => {
     }
   });
 
-  it("registration and profile event timestamps survive outbox and broker decoding", () => {
-    for (const name of ["UserRegistered", "UserProfileUpdated"]) {
-      const eventTypeName = name + "IntegrationEvent";
-      const subscriptions = new EventBusSubscriptions();
-      subscriptions.subscribe({ eventTypeName, name, handler: { handlerTypeName: name, async handle() {} } });
-      const subscriber = subscriptions.byName(name)!;
-      for (const occurredOnUtc of ["2026-12-10T10:00:00.123456Z", "2026-12-10T10:00:00.123789Z"]) {
-        const event = createUsersOutboxSerializer().deserialize(
-          name + "DomainEvent.v1", JSON.stringify({ id: newUuid(), userId: newUuid(), occurredOnUtc }),
-        );
-        const body = serializeIntegrationEvent({ id: event.id, eventTypeName, occurredOnUtc: event.occurredOnUtc });
-        assert.equal(toIsoUtc(subscriber.decode(body).occurredOnUtc), occurredOnUtc);
-      }
+  it("preserves distinct instants within a millisecond through broker serialization and decoding", () => {
+    const eventTypeName = "UserProfileUpdatedIntegrationEvent";
+    const subscriptions = new EventBusSubscriptions();
+    subscriptions.subscribe({ eventTypeName, name: "profiles", handler: { handlerTypeName: "profiles", async handle() {} } });
+    const subscriber = subscriptions.byName("profiles")!;
+    for (const instant of ["2026-12-10T10:00:00.123456Z", "2026-12-10T10:00:00.123789Z"]) {
+      const body = serializeIntegrationEvent({ id: newUuid(), eventTypeName, occurredOnUtc: parseEventTimestamp(instant) });
+      assert.equal(toIsoUtc(subscriber.decode(body).occurredOnUtc), instant);
     }
   });
 });
