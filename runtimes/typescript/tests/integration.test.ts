@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createSign, generateKeyPairSync } from "node:crypto";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { type AppRuntimeInstance, bootstrapModularMonolithApp } from "../src/api/app.js";
@@ -10,7 +10,7 @@ import { getSpanExporter, setSpanExporter } from "../src/common/telemetry.js";
 import { Money, newUuid } from "../src/common/domain/index.js";
 import { HmacJwtProvider } from "../src/common/auth/jwt.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
-import { createPgPool, type PgPool, type PgPoolClient, runInSchemaTransaction, verifyZeroPublicSchemaTables } from "../src/common/database.js";
+import { createPgPool, type PgPool, type PgPoolClient, runInSchemaTransaction, setSilenceLimit, verifyZeroPublicSchemaTables } from "../src/common/database.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
 import type { IDomainEvent } from "../src/common/domain/index.js";
 import { listFailedOutboxMessages, ModuleOutboxProcessor, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal, retryFailedOutboxMessage } from "../src/common/outbox/outbox.js";
@@ -265,6 +265,47 @@ describe(
     after(async () => {
       if (runtime) {
         await runtime.shutdown();
+      }
+    });
+
+    it("closes a connection whose statement gets no answer, but not a silent transaction or a migration", async () => {
+      const url = new URL(TEST_DATABASE_URL);
+      const { hostname, port } = url;
+      let forwarding = true;
+      const proxy = net.createServer((client) => {
+        const server = net.connect(Number(port || 5432), hostname);
+        client.on("data", (bytes) => forwarding && server.write(bytes));
+        server.on("data", (bytes) => forwarding && client.write(bytes));
+        client.on("error", () => undefined).on("close", () => server.destroy());
+        server.on("error", () => undefined).on("close", () => client.destroy());
+      });
+      await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+      url.hostname = "127.0.0.1";
+      url.port = String((proxy.address() as AddressInfo).port);
+      const pool = createPgPool({ connectionString: url.href }, 3, 300);
+      try {
+        await runInSchemaTransaction(pool, "users", async ({ client }) => {
+          await delay(700);
+          assert.equal((await client.query("SELECT 1 AS one")).rows[0].one, 1);
+        });
+        const migration = await pool.connect();
+        setSilenceLimit(migration, 0);
+        await migration.query("SELECT pg_sleep(0.7)");
+        setSilenceLimit(migration, 300);
+        migration.release();
+
+        forwarding = false;
+        const started = performance.now();
+        await assert.rejects(
+          runInSchemaTransaction(pool, "users", ({ client }) => client.query("SELECT 1")),
+          /PostgreSQL did not answer in time/,
+        );
+        assert.ok(performance.now() - started < 5_000);
+        forwarding = true;
+        assert.equal((await pool.query("SELECT 1 AS one")).rows[0].one, 1);
+      } finally {
+        await pool.end();
+        proxy.close();
       }
     });
 
