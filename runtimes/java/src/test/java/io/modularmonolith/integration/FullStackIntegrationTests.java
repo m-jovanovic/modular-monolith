@@ -2450,6 +2450,33 @@ class FullStackIntegrationTests {
                 getForEntity("/api/catalog/products/not-a-uuid", JsonNode.class));
     }
 
+    @Test
+    @Order(29)
+    void publishImmediatelyDefaultsToTrueOnlyWhenOmitted() {
+        String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
+        String categoryId = getForEntity("/api/catalog/categories", JsonNode.class).getBody().get(0).get("id").asString();
+        String sku = "OPT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
+        Map<String, Object> body = new HashMap<>(Map.of("categoryId", categoryId, "sku", sku,
+                "name", "Optical adapter", "unitPrice", 20, "currency", "USD", "weightGrams", 10));
+        body.put("publishImmediately", null);
+        ResponseEntity<JsonNode> invalid = postForEntity("/api/catalog/products", authEntity(catalog, body), JsonNode.class);
+        assertProblem(HttpStatus.BAD_REQUEST, "General.Validation", invalid);
+        JsonNode errors = invalid.getBody().get("errors");
+        assertEquals(1, errors.size());
+        assertEquals("Request.InvalidJson", errors.get(0).get("code").asString());
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM catalog.products WHERE sku = ?", Integer.class, sku));
+        String events = "SELECT COUNT(*) FROM catalog.outbox_messages WHERE content::jsonb ->> 'sku' = ?";
+        assertEquals(0, jdbcTemplate.queryForObject(events, Integer.class, sku));
+
+        body.remove("publishImmediately");
+        ResponseEntity<JsonNode> created = postForEntity("/api/catalog/products", authEntity(catalog, body), JsonNode.class);
+        assertEquals(HttpStatus.CREATED, created.getStatusCode());
+        String id = created.getBody().get("productId").asString();
+        assertEquals("Active", getForEntity("/api/catalog/products/" + id, JsonNode.class).getBody().get("status").asString());
+        assertEquals(1, jdbcTemplate.queryForObject(events, Integer.class, sku));
+        awaitAllMessagingIdle();
+    }
+
     private static void assertProblem(HttpStatus status, String title, ResponseEntity<JsonNode> response) {
         assertEquals(status, response.getStatusCode());
         assertEquals(title, response.getBody().get("title").asString());

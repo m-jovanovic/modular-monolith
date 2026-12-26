@@ -1,5 +1,6 @@
 package io.modularmonolith.common.web;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -90,7 +91,8 @@ public final class MissingFieldDefaults extends RequestBodyAdviceAdapter {
                 if (type == int.class || type == long.class) {
                     object.put(name, 0);
                 } else if (type == boolean.class) {
-                    object.put(name, false);
+                    JsonProperty property = component.getAccessor().getAnnotation(JsonProperty.class);
+                    object.put(name, property != null && Boolean.parseBoolean(property.defaultValue()));
                 } else if (type == BigDecimal.class) {
                     object.put(name, BigDecimal.ZERO);
                 } else if (type == UUID.class) {
