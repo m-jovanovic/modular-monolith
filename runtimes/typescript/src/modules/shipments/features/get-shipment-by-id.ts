@@ -1,8 +1,9 @@
 import { type DbQueryExecutor } from "../../../common/database.js";
 import { Result } from "../../../common/domain/index.js";
 import { ShipmentErrors } from "../domain/index.js";
-import { mapShipmentHead, type ShipmentHeadSqlRow, type ShipmentItemSqlRow } from "./shipment-row.js";
-import type { ShipmentItemResponse, ShipmentResponse } from "./get-shipments.js";
+import {
+  mapShipmentHead, SHIPMENT_COLUMNS, shipmentItemsJson, type ShipmentHeadSqlRow, type ShipmentResponse,
+} from "./shipment-row.js";
 import type { Hono } from "hono";
 import { type AppHttpEnv, requirePermission, resultProblemResponse, uuidParam } from "../../../common/web/api-results.js";
 import { SHIPMENTS_MANAGE_PERMISSION, SHIPMENTS_READ_PERMISSION } from "./permissions.js";
@@ -19,22 +20,7 @@ export class GetShipmentByIdQueryHandler {
 
   public async handle(query: GetShipmentByIdQuery): Promise<Result<ShipmentResponse>> {
     const headSql = `
-      SELECT
-        s.id,
-        s.shipment_number,
-        s.order_id,
-        s.order_number,
-        s.recipient_name,
-        s.shipping_street,
-        s.shipping_city,
-        s.shipping_country,
-        s.shipping_postal_code,
-        s.status,
-        s.carrier,
-        s.tracking_code,
-        s.created_at_utc,
-        s.dispatched_at_utc,
-        s.delivered_at_utc
+      SELECT ${SHIPMENT_COLUMNS}, ${shipmentItemsJson("s.id")} AS items
       FROM shipments.shipments s
       WHERE s.id = $1::uuid AND ($2::uuid IS NULL OR s.customer_id = $2)
     `;
@@ -44,28 +30,7 @@ export class GetShipmentByIdQueryHandler {
       return Result.fail<ShipmentResponse>(ShipmentErrors.notFound(query.shipmentId));
     }
 
-    const itemsSql = `
-      SELECT
-        si.shipment_id,
-        si.id,
-        si.product_id,
-        si.sku,
-        si.product_name,
-        si.quantity
-      FROM shipments.shipment_items si
-      WHERE si.shipment_id = $1::uuid
-      ORDER BY si.sku ASC
-    `;
-    const itemRows = await this.db.query<ShipmentItemSqlRow>(itemsSql, [query.shipmentId]);
-    const items: ShipmentItemResponse[] = itemRows.map((r) => ({
-      id: r.id,
-      productId: r.product_id,
-      sku: r.sku,
-      productName: r.product_name,
-      quantity: Number(r.quantity),
-    }));
-
-    return Result.ok(mapShipmentHead(head, items));
+    return Result.ok(mapShipmentHead(head));
   }
 }
 

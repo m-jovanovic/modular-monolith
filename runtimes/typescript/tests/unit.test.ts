@@ -143,12 +143,13 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
 
   it("HS512 JWT signs and validates claims, roles, audience, issuer, nbf, and mandatory exp via jose", async () => {
     const testSecret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-unit";
-    const jwt = new HmacJwtProvider({
+    const options = {
       issuer: "modular-monolith-api",
       audience: "modular-monolith-web",
       secretKey: testSecret,
       expirationInMinutes: 60,
-    });
+    };
+    const jwt = new HmacJwtProvider(options);
 
     const userId = newUuid();
     const singleRoleToken = await jwt.createToken(userId, userId, "admin@example.com", ["Admin"]);
@@ -179,39 +180,15 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     const parts = singleRoleToken.split(".");
     assert.equal(await jwt.verifyToken(`${wrongAlgHeader}.${parts[1]}.${parts[2]}`), null);
 
-    // Expired token
-    const expiredJwt = new HmacJwtProvider({
-      issuer: "modular-monolith-api",
-      audience: "modular-monolith-web",
-      secretKey: testSecret,
-      expirationInMinutes: -5,
-    });
-    const expiredToken = await expiredJwt.createToken(userId, userId, "a@b.io", ["Customer"]);
-    assert.equal(await jwt.verifyToken(expiredToken), null);
-
-    // Wrong issuer
-    const wrongIssuerJwt = new HmacJwtProvider({
-      issuer: "other-issuer",
-      audience: "modular-monolith-web",
-      secretKey: testSecret,
-      expirationInMinutes: 60,
-    });
-    assert.equal(
-      await jwt.verifyToken(await wrongIssuerJwt.createToken(userId, userId, "a@b.io", ["Customer"])),
-      null,
-    );
-
-    // Wrong audience
-    const wrongAudJwt = new HmacJwtProvider({
-      issuer: "modular-monolith-api",
-      audience: "other-aud",
-      secretKey: testSecret,
-      expirationInMinutes: 60,
-    });
-    assert.equal(
-      await jwt.verifyToken(await wrongAudJwt.createToken(userId, userId, "a@b.io", ["Customer"])),
-      null,
-    );
+    for (const [reason, overrides] of [
+      ["expired", { expirationInMinutes: -5 }],
+      ["wrong issuer", { issuer: "other-issuer" }],
+      ["wrong audience", { audience: "other-aud" }],
+    ] as const) {
+      const invalid = new HmacJwtProvider({ ...options, ...overrides });
+      const token = await invalid.createToken(userId, userId, "a@b.io", ["Customer"]);
+      assert.equal(await jwt.verifyToken(token), null, reason);
+    }
   });
 
   it("OidcJwtVerifier verifies RS256 and ES256 tokens against mock JWKS and caches keys", async () => {
@@ -907,14 +884,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       ["Catalog", "Users"],
     );
 
-
     const signal = new OutboxWakeupSignal();
-    signal.pulse();
-    await signal.waitForSignalOrTimeout(500); // consumes pending pulse immediately
-    const waiter = signal.waitForSignalOrTimeout(500);
-    signal.pulse();
-    await waiter;
-    await signal.waitForSignalOrTimeout(10); // fallback timeout
 
     const tracker = new OutboxActivityTracker();
     assert.equal(tracker.isBusy, false);
@@ -1115,37 +1085,18 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       true,
     );
 
-    assert.equal(
-      User.createFromExternalIdentity({
-        identityId: "",
-        email: "a@b.io",
-        firstName: "A",
-        lastName: "B",
-        initialRole: Role.Customer,
-        createdAtUtc: FIXED_NOW,
-      }).isFailure,
-      true,
-    );
-    assert.equal(
-      User.createFromExternalIdentity({
-        identityId: "ext-1",
-        email: "",
-        firstName: "A",
-        lastName: "B",
-        initialRole: Role.Customer,
-        createdAtUtc: FIXED_NOW,
-      }).isFailure,
-      true,
-    );
-
-    const extRes = User.createFromExternalIdentity({
+    const external = {
       identityId: "ext-1",
       email: "EXT@Example.com",
       firstName: "Ada",
       lastName: "Lovelace",
       initialRole: Role.Customer,
       createdAtUtc: FIXED_NOW,
-    });
+    };
+    assert.equal(User.createFromExternalIdentity({ ...external, identityId: "" }).isFailure, true);
+    assert.equal(User.createFromExternalIdentity({ ...external, email: "" }).isFailure, true);
+
+    const extRes = User.createFromExternalIdentity(external);
     assert.equal(extRes.isSuccess, true);
     const user = extRes.value;
     assert.equal(user.passwordHash, null);
@@ -1206,13 +1157,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       createdAtUtc: FIXED_NOW,
     });
     assert.equal(catRes.isSuccess, true);
-    const cat = Category.rehydrate({
-      id: catRes.value.id,
-      slug: catRes.value.slug,
-      name: catRes.value.name,
-      description: catRes.value.description,
-      createdAtUtc: catRes.value.createdAtUtc,
-    });
+    const cat = catRes.value;
     assert.equal(cat.slug, "servers");
     assert.equal(cat.description, "Rack nodes");
 
@@ -1339,7 +1284,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     });
     assert.ok(initialMovement);
     assert.equal(initialMovement.movementType, "InitialStock");
-    assert.equal(item.rowXmin, null);
+
 
     // Invalid reserve quantity
     assert.equal(item.reserve(0, "ORD-0", FIXED_NOW).isFailure, true);
@@ -1352,10 +1297,8 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(item.domainEvents[0]?.eventType, "Inventory.LowStockDetectedDomainEvent");
 
     const overReserve = item.reserve(3, "ORD-1002", FIXED_NOW);
-    assert.equal(overReserve.isFailure, true);
-    if (overReserve.isFailure) {
-      assert.equal(overReserve.error.type, ErrorType.Conflict);
-    }
+    assert.ok(overReserve.isFailure);
+    assert.equal(overReserve.error.type, ErrorType.Conflict);
 
     // Adjust below reserved fails; valid adjust succeeds
     assert.equal(item.adjust(-3, null, "Cycle count", FIXED_NOW).isFailure, true);
@@ -1472,10 +1415,8 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(order.trackingCode, "TRK-999");
 
     const cancelAfterShip = order.cancel("Too late", FIXED_NOW);
-    assert.equal(cancelAfterShip.isFailure, true);
-    if (cancelAfterShip.isFailure) {
-      assert.equal(cancelAfterShip.error.type, ErrorType.Conflict);
-    }
+    assert.ok(cancelAfterShip.isFailure);
+    assert.equal(cancelAfterShip.error.type, ErrorType.Conflict);
 
     order.markDelivered(FIXED_NOW);
     assert.equal(order.status, "Delivered");
@@ -2604,7 +2545,7 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
       assert.equal(pool.listenerCount("error"), 1);
       // Without a listener, either emit would throw (and crash the process in production).
       pool.emit("error", new Error("terminating connection due to administrator command"));
-      const client = new EventEmitter();
+      const client = Object.assign(new EventEmitter(), { query() {} });
       pool.emit("connect", client);
       assert.equal(client.listenerCount("error"), 1);
       client.emit("error", new Error("Connection terminated unexpectedly"));

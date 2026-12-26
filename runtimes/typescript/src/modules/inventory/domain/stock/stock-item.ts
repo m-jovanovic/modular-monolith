@@ -16,7 +16,6 @@ export interface StockItemProps {
   reorderThreshold: number;
   isDiscontinued: boolean;
   updatedAtUtc: Date;
-  readonly rowXmin?: string | null;
 }
 
 export class StockItem extends Entity {
@@ -56,9 +55,6 @@ export class StockItem extends Entity {
   }
   public get updatedAtUtc(): Date {
     return this.props.updatedAtUtc;
-  }
-  public get rowXmin(): string | null {
-    return this.props.rowXmin ?? null;
   }
 
   public static provision(params: {

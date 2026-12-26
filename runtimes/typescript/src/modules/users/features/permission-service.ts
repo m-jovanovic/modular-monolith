@@ -21,13 +21,7 @@ export function createPermissionService(deps: {
     async getOrProvisionExternalUser(
       externalIdentity: ExternalIdentityInfo,
     ): Promise<Result<PermissionsResponse>> {
-      const provisioned = await deps.provisionExternalUserHandler.handle({
-        identityId: externalIdentity.identityId,
-        email: externalIdentity.email,
-        firstName: externalIdentity.firstName,
-        lastName: externalIdentity.lastName,
-        firstAdmin: externalIdentity.firstAdmin,
-      });
+      const provisioned = await deps.provisionExternalUserHandler.handle(externalIdentity);
       if (provisioned.isFailure) {
         return Result.fail<PermissionsResponse>(provisioned.error);
       }

@@ -1,10 +1,9 @@
-import type { ShipmentItemResponse } from "./shipment-row.js";
-import type { ShipmentResponse } from "./shipment-row.js";
 import { type DbQueryExecutor, runTableScan } from "../../../common/database.js";
 import { Result } from "../../../common/domain/index.js";
 import { createPagedList, normalizePaging, type PagedList, pagingFromQuery } from "../../../common/kernel.js";
-import { mapShipmentHead, type ShipmentHeadSqlRow } from "./shipment-row.js";
-export type { ShipmentItemResponse, ShipmentResponse } from "./shipment-row.js";
+import {
+  mapShipmentHead, SHIPMENT_COLUMNS, shipmentItemsJson, type ShipmentHeadSqlRow, type ShipmentResponse,
+} from "./shipment-row.js";
 import type { Hono } from "hono";
 import { type AppHttpEnv, requirePermission, resultProblemResponse, storableQuery } from "../../../common/web/api-results.js";
 import { SHIPMENTS_MANAGE_PERMISSION, SHIPMENTS_READ_PERMISSION } from "./permissions.js";
@@ -61,44 +60,23 @@ export class GetShipmentsQueryHandler {
     // The count, the page and each shipment's lines in one statement: one pooled connection and one round trip.
     // A page past the end still returns the count row, with NULL shipment columns.
     const sql = `
-      SELECT t.total_count, p.*,
-        (SELECT json_agg(json_build_object(
-                  'id', si.id, 'productId', si.product_id, 'sku', si.sku,
-                  'productName', si.product_name, 'quantity', si.quantity
-                ) ORDER BY si.sku)
-         FROM shipments.shipment_items si
-         WHERE si.shipment_id = p.id) AS items
+      SELECT t.total_count, p.*, ${shipmentItemsJson("p.id")} AS items
       FROM (
         SELECT COUNT(*)::int AS total_count${foundIds}
         FROM shipments.shipments s
         ${where}
       ) t
       LEFT JOIN ${lateral}(
-        SELECT
-          s.id,
-          s.shipment_number,
-          s.order_id,
-          s.order_number,
-          s.recipient_name,
-          s.shipping_street,
-          s.shipping_city,
-          s.shipping_country,
-          s.shipping_postal_code,
-          s.status,
-          s.carrier,
-          s.tracking_code,
-          s.created_at_utc,
-          s.dispatched_at_utc,
-          s.delivered_at_utc
+        SELECT ${SHIPMENT_COLUMNS}
         FROM shipments.shipments s
         ${paged}
       ) p ON true
       ORDER BY p.created_at_utc DESC, p.id DESC
     `;
-    const read = () => this.db.query<ShipmentHeadSqlRow & { total_count: number; items: ShipmentItemResponse[] | null }>(sql, params);
+    const read = () => this.db.query<ShipmentHeadSqlRow & { total_count: number }>(sql, params);
     const rows = await (search !== "" && !query.customerId ? runTableScan(read) : read());
     const totalCount = Number(rows[0]?.total_count ?? 0);
-    const items = rows.filter((r) => r.id !== null).map((r) => mapShipmentHead(r, r.items ?? []));
+    const items = rows.filter((r) => r.id !== null).map(mapShipmentHead);
     return Result.ok(createPagedList(items, page, pageSize, totalCount));
   }
 }

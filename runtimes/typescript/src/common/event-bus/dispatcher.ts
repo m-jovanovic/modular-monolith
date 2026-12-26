@@ -75,7 +75,6 @@ export class SubscriptionDispatcher {
     };
   }
 
-  /** Resolves true once the handler succeeds, or false after the last attempt is dead-lettered. */
   /** Counts a publish for the architecture endpoint and the eventbus.published metric. */
   public recordPublished(topicName: string): void {
     this.published += 1;
@@ -86,6 +85,7 @@ export class SubscriptionDispatcher {
     metrics.add(name, 1, { topic: subscription.topicName, subscription: subscription.name });
   }
 
+  /** Resolves true once the handler succeeds, or false after the last attempt is dead-lettered. */
   public async deliver(
     subscription: EventBusSubscription,
     event: IIntegrationEvent,
