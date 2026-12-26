@@ -148,8 +148,9 @@ try {
 set -eu
 go vet ./...
 go test -count=1 -parallel 12 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
-go tool cover -func=/tmp/coverage.out
-TOTAL=$(go tool cover -func=/tmp/coverage.out | awk '/^total:/ { gsub(/%/, "", $NF); print $NF }')
+REPORT=$(go tool cover -func=/tmp/coverage.out)
+printf "%s\n" "$REPORT"
+TOTAL=$(printf "%s\n" "$REPORT" | awk '/^total:/ { gsub(/%/, "", $NF); print $NF }')
 echo "==> Go total statement coverage: ${TOTAL}%"
 awk -v t="$TOTAL" -v min="$MIN_COVERAGE" 'BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }' || {
   echo "ERROR: Go statement coverage ${TOTAL}% is below the required ${MIN_COVERAGE}% threshold!" >&2

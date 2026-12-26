@@ -55,22 +55,22 @@ func New(
 		features.NewUserProfileUpdatedIntegrationEventHandler(features.NewUpsertCustomerHandler(db, clock)).Handle)
 	inbox.Subscribe(subs, pool, database.SchemaName,
 		"orders.order-stock-reserved", "OrderStockReservedIntegrationEventHandler",
-		features.NewOrderStockReservedIntegrationEventHandler(features.NewConfirmOrderStockHandler(db, clock)).Handle)
+		features.NewConfirmOrderStockHandler(db, clock).Handle)
 	inbox.Subscribe(subs, pool, database.SchemaName,
 		"orders.order-stock-rejected", "OrderStockRejectedIntegrationEventHandler",
-		features.NewOrderStockRejectedIntegrationEventHandler(features.NewRejectOrderStockHandler(db, clock)).Handle)
+		features.NewRejectOrderStockHandler(db, clock).Handle)
 	inbox.Subscribe(subs, pool, database.SchemaName,
 		"orders.shipment-dispatched", "ShipmentDispatchedIntegrationEventHandler",
-		features.NewShipmentDispatchedIntegrationEventHandler(features.NewMarkOrderShippedHandler(db, clock)).Handle)
+		features.NewMarkOrderShippedHandler(db, clock).Handle)
 	inbox.Subscribe(subs, pool, database.SchemaName,
 		"orders.order-cancellation-accepted", "OrderCancellationAcceptedIntegrationEventHandler",
-		features.NewOrderCancellationAcceptedIntegrationEventHandler(features.NewConfirmOrderCancellationHandler(db, clock)).Handle)
+		features.NewConfirmOrderCancellationHandler(db, clock).Handle)
 	inbox.Subscribe(subs, pool, database.SchemaName,
 		"orders.shipment-fulfilment-started", "ShipmentFulfilmentStartedIntegrationEventHandler",
-		features.NewShipmentFulfilmentStartedIntegrationEventHandler(features.NewMarkOrderFulfilmentStartedHandler(db, clock)).Handle)
+		features.NewMarkOrderFulfilmentStartedHandler(db, clock).Handle)
 	inbox.Subscribe(subs, pool, database.SchemaName,
 		"orders.shipment-delivered", "ShipmentDeliveredIntegrationEventHandler",
-		features.NewShipmentDeliveredIntegrationEventHandler(features.NewMarkOrderDeliveredHandler(db, clock)).Handle)
+		features.NewMarkOrderDeliveredHandler(db, clock).Handle)
 
 	domainEventHandlers := map[string][]outbox.Handler{
 		orddomain.EventTypeOrderPlaced: {

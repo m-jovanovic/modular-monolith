@@ -47,7 +47,6 @@ use modular_monolith_common::outbox::OutboxRoutes;
 use modular_monolith_common::web::ApiRouter;
 use sqlx::PgPool;
 use std::sync::Arc;
-use std::sync::OnceLock;
 
 /// Everything the inventory handlers need, shared by endpoints, inbox consumers and the outbox.
 pub struct InventoryModule {
@@ -56,7 +55,7 @@ pub struct InventoryModule {
     pub clock: Clock,
     pub event_bus: Arc<dyn EventBus>,
     opening_stock: DemoOpeningStock,
-    outbox: OnceLock<Arc<OutboxProcessor>>,
+    outbox: Arc<OutboxProcessor>,
 }
 
 fn lock_failed(error: String) -> AppError {
@@ -71,21 +70,8 @@ impl InventoryModule {
 
     pub fn new(ctx: &ModuleContext) -> Arc<Self> {
         let wakeup = OutboxWakeupSignal::new();
-        let module = Arc::new(Self {
-            db: InventoryDb {
-                pool: ctx.pool.clone(),
-                wakeup: wakeup.clone(),
-            },
-            pool: ctx.pool.clone(),
-            clock: ctx.clock,
-            event_bus: Arc::clone(&ctx.event_bus),
-            opening_stock: DemoOpeningStock::default(),
-            outbox: OnceLock::new(),
-        });
-        module.subscribe(ctx, &wakeup);
-
         let mut routes = OutboxRoutes::default();
-        let bus = Arc::clone(&module.event_bus);
+        let bus = Arc::clone(&ctx.event_bus);
         routes.on(
             OrderStockReservedDomainEvent::EVENT_TYPE,
             "OrderStockReservedDomainEventHandler",
@@ -96,7 +82,7 @@ impl InventoryModule {
                 }
             },
         );
-        let bus = Arc::clone(&module.event_bus);
+        let bus = Arc::clone(&ctx.event_bus);
         routes.on(
             OrderStockRejectedDomainEvent::EVENT_TYPE,
             "OrderStockRejectedDomainEventHandler",
@@ -107,7 +93,7 @@ impl InventoryModule {
                 }
             },
         );
-        let bus = Arc::clone(&module.event_bus);
+        let bus = Arc::clone(&ctx.event_bus);
         routes.on(
             LowStockDetectedDomainEvent::EVENT_TYPE,
             "LowStockDetectedDomainEventHandler",
@@ -116,15 +102,27 @@ impl InventoryModule {
                 async move { LowStockDetectedDomainEventHandler::handle(bus.as_ref(), id, at, ev).await }
             },
         );
-        let _ = module.outbox.set(Arc::new(OutboxProcessor::new(
+        let outbox = Arc::new(OutboxProcessor::new(
             ctx.pool.clone(),
             SCHEMA,
             "InventoryDbContext",
             routes,
-            wakeup,
+            wakeup.clone(),
             ctx.outbox_options,
             ctx.span_sink.clone(),
-        )));
+        ));
+        let module = Arc::new(Self {
+            db: InventoryDb {
+                pool: ctx.pool.clone(),
+                wakeup: wakeup.clone(),
+            },
+            pool: ctx.pool.clone(),
+            clock: ctx.clock,
+            event_bus: Arc::clone(&ctx.event_bus),
+            opening_stock: DemoOpeningStock::default(),
+            outbox,
+        });
+        module.subscribe(ctx, &wakeup);
         module
     }
 
@@ -221,7 +219,7 @@ impl InventoryModule {
     }
 
     pub fn outbox(&self) -> Arc<OutboxProcessor> {
-        Arc::clone(self.outbox.get().expect("outbox is built in new()"))
+        Arc::clone(&self.outbox)
     }
 
     pub fn schema_descriptor() -> RegisteredModuleSchema {

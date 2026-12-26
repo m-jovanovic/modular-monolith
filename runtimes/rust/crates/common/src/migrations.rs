@@ -19,10 +19,9 @@ impl Migration {
     /// every runtime get the same value.
     fn checksum(&self) -> String {
         let sql = self.sql.replace("\r\n", "\n");
-        Sha256::digest(sql.trim_matches([' ', '\t', '\n']).as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        hex::encode(Sha256::digest(
+            sql.trim_matches([' ', '\t', '\n']).as_bytes(),
+        ))
     }
 }
 

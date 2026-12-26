@@ -378,15 +378,7 @@ func TestRabbitMQBusDeliversAndDeadLetters(t *testing.T) {
 	}
 
 	// A body that is not the event's JSON never reaches a handler: the broker dead-letters it.
-	conn, err := amqp.Dial(url)
-	if err != nil {
-		t.Fatalf("dial broker: %v", err)
-	}
-	defer conn.Close()
-	ch, err := conn.Channel()
-	if err != nil {
-		t.Fatalf("open channel: %v", err)
-	}
+	ch := openRabbitChannel(t, url)
 	defer cleanupRabbitTopology(ch, prefix, []string{prefix + ".ok", prefix + ".fails"})
 	if err := ch.PublishWithContext(ctx, prefix+"-events", "order-stock-reserved", false, false,
 		amqp.Publishing{ContentType: "application/json", Body: []byte("{not json")}); err != nil {
@@ -454,15 +446,7 @@ func TestRabbitMQBusRetriesUntilTheTopologyCanBeDeclared(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	prefix := "go-test-" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	conn, err := amqp.Dial(url)
-	if err != nil {
-		t.Fatalf("dial broker: %v", err)
-	}
-	defer conn.Close()
-	ch, err := conn.Channel()
-	if err != nil {
-		t.Fatalf("open channel: %v", err)
-	}
+	ch := openRabbitChannel(t, url)
 	defer cleanupRabbitTopology(ch, prefix, []string{prefix + ".ok"})
 	if err := ch.ExchangeDeclare(prefix+"-events", amqp.ExchangeFanout, false, true, false, false, nil); err != nil {
 		t.Fatalf("declare clashing exchange: %v", err)
@@ -509,6 +493,20 @@ func waitForQueueDepth(t *testing.T, ch *amqp.Channel, queue string, want int) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+func openRabbitChannel(t *testing.T, url string) *amqp.Channel {
+	t.Helper()
+	conn, err := amqp.Dial(url)
+	if err != nil {
+		t.Fatalf("dial broker: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	ch, err := conn.Channel()
+	if err != nil {
+		t.Fatalf("open channel: %v", err)
+	}
+	return ch
 }
 
 func cleanupRabbitTopology(ch *amqp.Channel, prefix string, subscriptions []string) {
@@ -565,15 +563,7 @@ func TestRabbitMQBusRetriesWhileASubscriptionQueueIsLocked(t *testing.T) {
 	defer cancel()
 	prefix := "go-test-" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
 	queue := prefix + ".ok"
-	conn, err := amqp.Dial(url)
-	if err != nil {
-		t.Fatalf("dial broker: %v", err)
-	}
-	defer conn.Close()
-	ch, err := conn.Channel()
-	if err != nil {
-		t.Fatalf("open channel: %v", err)
-	}
+	ch := openRabbitChannel(t, url)
 	defer cleanupRabbitTopology(ch, prefix, []string{queue})
 	args := amqp.Table{"x-dead-letter-exchange": prefix + "-events.dead-letter", "x-dead-letter-routing-key": queue}
 	if _, err := ch.QueueDeclare(queue, true, false, false, false, args); err != nil {
@@ -772,15 +762,7 @@ func TestRabbitMQBusHandlesOneSubscriptionConcurrently(t *testing.T) {
 	diagnostics := eventbus.NewDiagnostics(bus, subs, dispatcher)
 	bus.Start(ctx)
 
-	conn, err := amqp.Dial(url)
-	if err != nil {
-		t.Fatalf("dial broker: %v", err)
-	}
-	defer conn.Close()
-	ch, err := conn.Channel()
-	if err != nil {
-		t.Fatalf("open channel: %v", err)
-	}
+	ch := openRabbitChannel(t, url)
 	defer cleanupRabbitTopology(ch, prefix, []string{queue})
 
 	published := make(chan error, n)
@@ -855,15 +837,7 @@ func TestRabbitMQBusLeavesInFlightDeliveriesInTheQueueOnShutdown(t *testing.T) {
 	bus := eventbus.NewRabbitMQBus(eventbus.RabbitMQOptions{URL: url, Exchange: prefix + "-events"}, subs, dispatcher, nil)
 	bus.Start(ctx)
 
-	conn, err := amqp.Dial(url)
-	if err != nil {
-		t.Fatalf("dial broker: %v", err)
-	}
-	defer conn.Close()
-	ch, err := conn.Channel()
-	if err != nil {
-		t.Fatalf("open channel: %v", err)
-	}
+	ch := openRabbitChannel(t, url)
 	defer cleanupRabbitTopology(ch, prefix, []string{queue})
 
 	if err := bus.Publish(ctx, newEvent()); err != nil {
@@ -1060,15 +1034,7 @@ func TestRabbitMQBusReconnectsAndHandlesTheInterruptedDeliveryAgain(t *testing.T
 	bus := eventbus.NewRabbitMQBus(eventbus.RabbitMQOptions{URL: link.url, Exchange: prefix + "-events"}, subs, dispatcher, nil)
 	bus.Start(ctx)
 
-	conn, err := amqp.Dial(brokerURL)
-	if err != nil {
-		t.Fatalf("dial broker: %v", err)
-	}
-	defer conn.Close()
-	ch, err := conn.Channel()
-	if err != nil {
-		t.Fatalf("open channel: %v", err)
-	}
+	ch := openRabbitChannel(t, brokerURL)
 	defer cleanupRabbitTopology(ch, prefix, []string{queue})
 
 	expect := func(want uuid.UUID, what string) {
@@ -1121,15 +1087,7 @@ func TestRabbitMQBusRecoversFromAClosedChannel(t *testing.T) {
 	bus := eventbus.NewRabbitMQBus(eventbus.RabbitMQOptions{URL: brokerURL, Exchange: prefix + "-events"}, subs, eventbus.NewDispatcher(fastOptions(), nil), nil)
 	bus.Start(ctx)
 
-	conn, err := amqp.Dial(brokerURL)
-	if err != nil {
-		t.Fatalf("dial broker: %v", err)
-	}
-	defer conn.Close()
-	ch, err := conn.Channel()
-	if err != nil {
-		t.Fatalf("open channel: %v", err)
-	}
+	ch := openRabbitChannel(t, brokerURL)
 	defer cleanupRabbitTopology(ch, prefix, []string{queue})
 
 	// Events published while the queue is missing are lost with it, so keep publishing until one arrives.
@@ -1182,15 +1140,7 @@ func TestRabbitMQPublishChecksTheRouteForEachConcurrentEvent(t *testing.T) {
 	if url == "" {
 		t.Skip("APP_TEST_RABBITMQ_URL not set")
 	}
-	conn, err := amqp.Dial(url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	ch, err := conn.Channel()
-	if err != nil {
-		t.Fatal(err)
-	}
+	ch := openRabbitChannel(t, url)
 	prefix := "go-test-" + uuid.NewString()
 	orders, users := prefix+".orders", prefix+".users"
 	defer cleanupRabbitTopology(ch, prefix, []string{orders, users})

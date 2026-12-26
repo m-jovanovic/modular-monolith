@@ -82,28 +82,20 @@ func (s *DB) LockOtherAdministrators(ctx context.Context, userID uuid.UUID) (boo
 	return others, err
 }
 
-func (s *DB) GetByID(ctx context.Context, id uuid.UUID) (*usersdomain.User, error) {
-	const sql = `
+const selectUser = `
 		SELECT id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc
-		FROM users.users
-		WHERE id = $1`
-	return s.loadUser(ctx, sql, id)
+		FROM users.users`
+
+func (s *DB) GetByID(ctx context.Context, id uuid.UUID) (*usersdomain.User, error) {
+	return s.loadUser(ctx, selectUser+" WHERE id = $1", id)
 }
 
 func (s *DB) GetByEmail(ctx context.Context, email string) (*usersdomain.User, error) {
-	const sql = `
-		SELECT id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc
-		FROM users.users
-		WHERE email = $1`
-	return s.loadUser(ctx, sql, email)
+	return s.loadUser(ctx, selectUser+" WHERE email = $1", email)
 }
 
 func (s *DB) GetByIdentityID(ctx context.Context, identityID string) (*usersdomain.User, error) {
-	const sql = `
-		SELECT id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc
-		FROM users.users
-		WHERE identity_id = $1`
-	return s.loadUser(ctx, sql, identityID)
+	return s.loadUser(ctx, selectUser+" WHERE identity_id = $1", identityID)
 }
 
 // loadUser reads the user and then its roles on one connection: the ambient transaction's, with the user row

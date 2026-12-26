@@ -293,6 +293,18 @@ pub fn parse_uuid_param(raw: &str, name: &str) -> Result<Uuid, Response> {
     })
 }
 
+pub fn parse_optional_uuid_query(
+    raw: Option<&str>,
+    code: &str,
+    message: &str,
+) -> Result<Option<Uuid>, Response> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(|_| api_problem(AppError::single_validation(code, message)))
+}
+
 struct FixedWindow {
     start: Instant,
     count: u32,
@@ -949,23 +961,13 @@ mod tests {
         assert_eq!(json["errors"][0]["code"], "Request.InvalidJson");
         assert!(!json.to_string().contains("secret-input"));
 
-        let opt_empty = Request::builder().body(Body::from("   ")).unwrap();
-        let OptionalJson(none_empty) = OptionalJson::<SampleBody>::from_request(opt_empty, &())
-            .await
-            .expect("empty optional");
-        assert!(none_empty.is_none());
-
-        let opt_null = Request::builder().body(Body::from("null")).unwrap();
-        let OptionalJson(none_null) = OptionalJson::<SampleBody>::from_request(opt_null, &())
-            .await
-            .expect("null optional");
-        assert!(none_null.is_none());
-
-        let padded_null = Request::builder().body(Body::from("  null\n")).unwrap();
-        let OptionalJson(none_padded) = OptionalJson::<SampleBody>::from_request(padded_null, &())
-            .await
-            .expect("null surrounded by whitespace");
-        assert!(none_padded.is_none());
+        for input in ["   ", "null", "  null\n"] {
+            let request = Request::builder().body(Body::from(input)).unwrap();
+            let OptionalJson(value) = OptionalJson::<SampleBody>::from_request(request, &())
+                .await
+                .expect(input);
+            assert!(value.is_none(), "{input:?}");
+        }
 
         let opt_some = Request::builder()
             .body(Body::from(r#"{"name":"x"}"#))

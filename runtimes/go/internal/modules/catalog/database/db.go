@@ -33,24 +33,11 @@ func IsDuplicateSKU(err error) bool {
 	return common.IsUniqueViolation(err, "ix_products_sku")
 }
 
-func (s *DB) CategoryExistsBySlug(ctx context.Context, slug string) (bool, error) {
-	const sql = `SELECT EXISTS (SELECT 1 FROM catalog.categories WHERE slug = $1)`
+func (s *DB) CategoryExists(ctx context.Context, id uuid.UUID) (bool, error) {
+	const sql = `SELECT EXISTS (SELECT 1 FROM catalog.categories WHERE id = $1)`
 	var exists bool
-	err := s.pool.QueryRow(ctx, sql, slug).Scan(&exists)
+	err := s.pool.QueryRow(ctx, sql, id).Scan(&exists)
 	return exists, err
-}
-
-func (s *DB) GetCategoryByID(ctx context.Context, id uuid.UUID) (*catdomain.Category, error) {
-	const sql = `SELECT id, slug, name, description, created_at_utc FROM catalog.categories WHERE id = $1`
-	var c catdomain.Category
-	err := s.pool.QueryRow(ctx, sql, id).Scan(&c.ID, &c.Slug, &c.Name, &c.Description, &c.CreatedAtUTC)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &c, nil
 }
 
 func (s *DB) InsertCategory(ctx context.Context, cat *catdomain.Category) error {
@@ -59,13 +46,6 @@ func (s *DB) InsertCategory(ctx context.Context, cat *catdomain.Category) error 
 		VALUES ($1, $2, $3, $4, $5)`
 	_, err := s.pool.Exec(ctx, sql, cat.ID, cat.Slug, cat.Name, cat.Description, cat.CreatedAtUTC)
 	return err
-}
-
-func (s *DB) ProductExistsBySKU(ctx context.Context, sku string) (bool, error) {
-	const sql = `SELECT EXISTS (SELECT 1 FROM catalog.products WHERE sku = $1)`
-	var exists bool
-	err := s.pool.QueryRow(ctx, sql, sku).Scan(&exists)
-	return exists, err
 }
 
 // ChangeProduct loads the product with a row lock, applies change and writes it back with its outbox events,

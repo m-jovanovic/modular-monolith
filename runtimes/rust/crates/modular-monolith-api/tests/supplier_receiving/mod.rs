@@ -1,46 +1,33 @@
+use super::assert_status;
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 pub async fn verify(client: &Client, base: &str, token: &str, buyer_token: &str, product_id: Uuid) {
     let url = format!("{base}/api/inventory/purchase-orders");
-    assert_eq!(
-        client
-            .get(&url)
-            .bearer_auth(buyer_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
+    assert_status(
+        client.get(&url).bearer_auth(buyer_token),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
     for payload in [
         json!({"productId": product_id, "supplier":" ", "quantity":1}),
         json!({"productId": product_id, "supplier":"Allied", "quantity":1_000_001}),
     ] {
-        assert_eq!(
-            client
-                .post(&url)
-                .bearer_auth(token)
-                .json(&payload)
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::BAD_REQUEST
-        );
+        assert_status(
+            client.post(&url).bearer_auth(token).json(&payload),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
     }
     let unknown = Uuid::now_v7();
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{url}/{unknown}/cancel"))
-            .bearer_auth(token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
+            .bearer_auth(token),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
     let open = || {
         client.post(&url).bearer_auth(token).json(&json!({
             "productId":product_id,"supplier":"  Allied Supply  ","quantity":5
@@ -104,16 +91,13 @@ pub async fn verify(client: &Client, base: &str, token: &str, buyer_token: &str,
         .await
         .unwrap();
     assert_eq!(full.status(), StatusCode::NO_CONTENT);
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{url}/{complete_id}/cancel"))
-            .bearer_auth(token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
+            .bearer_auth(token),
+        StatusCode::CONFLICT,
+    )
+    .await;
 
     let page: Value = client
         .get(url)

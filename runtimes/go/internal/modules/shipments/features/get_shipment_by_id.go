@@ -41,11 +41,7 @@ func (h *GetShipmentByIDHandler) Handle(ctx context.Context, query GetShipmentBy
 		FROM shipments.shipment_items si
 		WHERE si.shipment_id = $1`
 
-	var sid, oid uuid.UUID
 	var r ShipmentResponse
-	var createdAt time.Time
-	var dispatchedAt, deliveredAt *time.Time
-	r.Items = make([]ShipmentItemResponse, 0)
 
 	// The shipment and its lines go in one batch: one pooled connection and one round trip.
 	batch := &pgx.Batch{}
@@ -57,11 +53,8 @@ func (h *GetShipmentByIDHandler) Handle(ctx context.Context, query GetShipmentBy
 	}
 	itemsSQL += " ORDER BY si.sku ASC"
 	batch.Queue(headSQL, args...).QueryRow(func(row pgx.Row) error {
-		return row.Scan(
-			&sid, &r.ShipmentNumber, &oid, &r.OrderNumber, &r.RecipientName,
-			&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
-			&r.Status, &r.Carrier, &r.TrackingCode, &createdAt, &dispatchedAt, &deliveredAt,
-		)
+		_, err := scanShipmentHeader(row, &r)
+		return err
 	})
 	batch.Queue(itemsSQL, args...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
@@ -83,12 +76,27 @@ func (h *GetShipmentByIDHandler) Handle(ctx context.Context, query GetShipmentBy
 	if err != nil {
 		return domain.Result[ShipmentResponse]{}, err
 	}
+	return domain.Success(r), nil
+}
+
+func scanShipmentHeader(row pgx.Row, r *ShipmentResponse) (uuid.UUID, error) {
+	var sid, oid uuid.UUID
+	var createdAt time.Time
+	var dispatchedAt, deliveredAt *time.Time
+	if err := row.Scan(
+		&sid, &r.ShipmentNumber, &oid, &r.OrderNumber, &r.RecipientName,
+		&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
+		&r.Status, &r.Carrier, &r.TrackingCode, &createdAt, &dispatchedAt, &deliveredAt,
+	); err != nil {
+		return uuid.Nil, err
+	}
 	r.ID = sid.String()
 	r.OrderID = oid.String()
 	r.CreatedAtUTC = domain.FormatUTC(createdAt)
 	r.DispatchedAtUTC = formatOptionalUTC(dispatchedAt)
 	r.DeliveredAtUTC = formatOptionalUTC(deliveredAt)
-	return domain.Success(r), nil
+	r.Items = make([]ShipmentItemResponse, 0)
+	return sid, nil
 }
 
 func GetShipmentByIDEndpoint(h *GetShipmentByIDHandler) http.HandlerFunc {

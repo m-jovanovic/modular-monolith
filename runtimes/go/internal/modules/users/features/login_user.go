@@ -131,19 +131,7 @@ func LoginUserEndpoint(h *LoginUserHandler, authMode string) http.HandlerFunc {
 			return
 		}
 
-		res, err := h.Handle(r.Context(), LoginUserCommand{
-			Email:    req.Email,
-			Password: req.Password,
-		})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-
-		web.WriteJSON(w, http.StatusOK, res.Value())
+		res, err := h.Handle(r.Context(), LoginUserCommand(req))
+		web.WriteOK(w, res, err)
 	}
 }

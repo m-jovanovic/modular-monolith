@@ -206,13 +206,8 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 	}
 }
 
-func startMockOidcProvider(t *testing.T) (*httptest.Server, *ecdsa.PrivateKey, string) {
-	t.Helper()
-	return startMockOidcProviderWithIssuerSuffix(t, "")
-}
-
-// startMockOidcProviderWithIssuerSuffix serves discovery with issuer = server URL + suffix (Auth0 issuers end in "/").
-func startMockOidcProviderWithIssuerSuffix(t *testing.T, issuerSuffix string) (*httptest.Server, *ecdsa.PrivateKey, string) {
+// startMockOidcProvider serves discovery with issuer = server URL + suffix (Auth0 issuers end in "/").
+func startMockOidcProvider(t *testing.T, issuerSuffix string) (*httptest.Server, *ecdsa.PrivateKey, string) {
 	t.Helper()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -321,7 +316,7 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 	}
 
 	// OIDC mode with real JWKS asymmetric verification (ES256)
-	idp, privKey, kid := startMockOidcProvider(t)
+	idp, privKey, kid := startMockOidcProvider(t, "")
 
 	// RequireHttpsMetadata=true rejects http:// authority
 	strictHttpsMgr := auth.NewJWTManager(common.Config{
@@ -417,7 +412,7 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 }
 
 func TestOIDCAuthorityWithTrailingSlashIsTheExactIssuer(t *testing.T) {
-	idp, privKey, kid := startMockOidcProviderWithIssuerSuffix(t, "/")
+	idp, privKey, kid := startMockOidcProvider(t, "/")
 	issuer := idp.URL + "/"
 	mgr := auth.NewJWTManager(common.Config{AuthMode: "Oidc", OidcAuthority: issuer, OidcAudience: "modular-monolith-api-oidc"})
 

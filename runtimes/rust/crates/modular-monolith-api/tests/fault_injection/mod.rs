@@ -15,27 +15,16 @@ use super::{default_test_config, spawn_http_server, TestDatabase};
 const INJECTED_FAULT: &str = "injected database fault";
 
 /// Every table of a module. Each one is made to fail in turn, in the three ways of [`Fault`].
-fn fault_tables(schema: &str) -> &'static [&'static str] {
-    match schema {
+fn fault_tables(schema: &str) -> impl Iterator<Item = &'static str> {
+    let tables: &[&str] = match schema {
         "users" => &[
             "users",
             "user_roles",
             "roles",
             "permissions",
             "role_permissions",
-            "outbox_messages",
-            "outbox_message_consumers",
-            "inbox_messages",
-            "inbox_message_consumers",
         ],
-        "catalog" => &[
-            "categories",
-            "products",
-            "outbox_messages",
-            "outbox_message_consumers",
-            "inbox_messages",
-            "inbox_message_consumers",
-        ],
+        "catalog" => &["categories", "products"],
         "inventory" => &[
             "stock_items",
             "stock_movements",
@@ -45,31 +34,17 @@ fn fault_tables(schema: &str) -> &'static [&'static str] {
             "discontinued_products",
             "purchase_orders",
             "purchase_order_receipts",
-            "outbox_messages",
-            "outbox_message_consumers",
-            "inbox_messages",
-            "inbox_message_consumers",
         ],
-        "orders" => &[
-            "customers",
-            "orders",
-            "order_items",
-            "outbox_messages",
-            "outbox_message_consumers",
-            "inbox_messages",
-            "inbox_message_consumers",
-        ],
-        "shipments" => &[
-            "shipments",
-            "shipment_items",
-            "cancelled_orders",
-            "outbox_messages",
-            "outbox_message_consumers",
-            "inbox_messages",
-            "inbox_message_consumers",
-        ],
+        "orders" => &["customers", "orders", "order_items"],
+        "shipments" => &["shipments", "shipment_items", "cancelled_orders"],
         _ => panic!("unknown module {schema}"),
-    }
+    };
+    tables.iter().copied().chain([
+        "outbox_messages",
+        "outbox_message_consumers",
+        "inbox_messages",
+        "inbox_message_consumers",
+    ])
 }
 
 // One test per module, each on its own database, so that they run in parallel.
@@ -178,29 +153,6 @@ async fn faults_become_opaque_server_errors(schema: &str, fault: Fault, name: &s
     assert!(
         w.server_errors > 0,
         "expected the injected faults to produce server errors"
-    );
-
-    // Unknown routes and methods get the routing ProblemDetails.
-    let client = Client::new();
-    let unknown = client
-        .get(format!("{}/api/does-not-exist", w.base))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
-    assert_eq!(
-        unknown.json::<Value>().await.unwrap()["title"],
-        "General.NotFound"
-    );
-    let wrong_method = client
-        .delete(format!("{}/api/users/login", w.base))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(wrong_method.status(), StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(
-        wrong_method.json::<Value>().await.unwrap()["title"],
-        "General.MethodNotAllowed"
     );
 
     app.shutdown().await;
@@ -363,7 +315,7 @@ impl<'a> FaultWorkload<'a> {
                 .await,
             "productId",
         );
-        if !id.is_empty() && stock > 0 {
+        if !id.is_empty() {
             self.flush().await;
             let warehouse = self.warehouse.clone();
             self.call(

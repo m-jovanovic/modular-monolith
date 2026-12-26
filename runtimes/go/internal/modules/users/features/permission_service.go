@@ -45,13 +45,7 @@ func (s *PermissionService) AdminExists(ctx context.Context) (bool, error) {
 }
 
 func (s *PermissionService) GetOrProvisionExternalUser(ctx context.Context, ext auth.ExternalIdentity) (domain.Result[auth.UserPermissions], error) {
-	provisioned, err := s.provisionExternalUser.Handle(ctx, ProvisionExternalUserCommand{
-		IdentityID: ext.IdentityID,
-		Email:      ext.Email,
-		FirstName:  ext.FirstName,
-		LastName:   ext.LastName,
-		FirstAdmin: ext.FirstAdmin,
-	})
+	provisioned, err := s.provisionExternalUser.Handle(ctx, ProvisionExternalUserCommand(ext))
 	if err != nil {
 		return domain.Result[auth.UserPermissions]{}, err
 	}

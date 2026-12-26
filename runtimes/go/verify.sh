@@ -136,9 +136,10 @@ if command -v go >/dev/null 2>&1; then
     echo "==> Running local go test with coverage (unit + PostgreSQL + RabbitMQ integration)..."
     # The integration tests mostly wait for PostgreSQL, so more of them run at once than there are cores.
     go test -race -count=1 -parallel 12 -coverprofile="${COVERAGE_FILE}" -coverpkg=./internal/... ./...
-    go tool cover -func="${COVERAGE_FILE}"
+    REPORT=$(go tool cover -func="${COVERAGE_FILE}")
+    printf "%s\n" "$REPORT"
 
-    TOTAL="$(go tool cover -func="${COVERAGE_FILE}" | awk '/^total:/ { gsub(/%/, "", $NF); print $NF }')"
+    TOTAL="$(printf "%s\n" "$REPORT" | awk '/^total:/ { gsub(/%/, "", $NF); print $NF }')"
     echo "==> Go total statement coverage: ${TOTAL}%"
     awk -v t="${TOTAL}" -v min="${MIN_COVERAGE}" 'BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }' || {
         echo "ERROR: Go statement coverage ${TOTAL}% is below the required ${MIN_COVERAGE}% threshold!" >&2
@@ -194,8 +195,9 @@ else
 set -eu
 go vet ./...
 go test -count=1 -parallel 12 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
-go tool cover -func=/tmp/coverage.out
-TOTAL=$(go tool cover -func=/tmp/coverage.out | awk "/^total:/ { gsub(/%/, \"\", \$NF); print \$NF }")
+REPORT=$(go tool cover -func=/tmp/coverage.out)
+printf "%s\n" "$REPORT"
+TOTAL=$(printf "%s\n" "$REPORT" | awk "/^total:/ { gsub(/%/, \"\", \$NF); print \$NF }")
 echo "==> Go total statement coverage: ${TOTAL}%"
 awk -v t="$TOTAL" -v min="$MIN_COVERAGE" "BEGIN { exit (t + 0 < min + 0) ? 1 : 0 }" || {
   echo "ERROR: Go statement coverage ${TOTAL}% is below the required ${MIN_COVERAGE}% threshold!" >&2
