@@ -366,9 +366,11 @@ describe('event delivery and recovery', () => {
   it('shows readiness, replays a dead letter and recovers from a failed diagnostics read', async () => {
     let unavailable = false;
     let unreachable = false;
+    let badGateway = false;
     let dead = true;
     localStorage.setItem(SESSION_KEY, JSON.stringify(ADMIN_SESSION));
     const requests = installFetchMock((url) => {
+      if (url === '/ready' && badGateway) return jsonResponse({ status: 'Healthy', checks: [] }, 502);
       if (url === '/ready' && unavailable)
         return jsonResponse(
           {
@@ -437,6 +439,12 @@ describe('event delivery and recovery', () => {
     expect(screen.queryByText('No failed events.')).toBeNull();
     expect(screen.getByText('inventory.order-placed')).toBeVisible();
     unreachable = false;
+    badGateway = true;
+    click('Refresh diagnostics');
+    expect(await screen.findByText('No failed events.')).toBeVisible();
+    expect(screen.getByRole('alert')).toHaveTextContent('HTTP 502');
+    expect(screen.queryByText('Healthy')).toBeNull();
+    badGateway = false;
     click('Refresh diagnostics');
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });

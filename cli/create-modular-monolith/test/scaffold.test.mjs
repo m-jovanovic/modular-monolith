@@ -326,14 +326,17 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
     assert.equal(JSON.parse(value), '_R&D $$& "shop" \\ $$' + '{PRICE}.Api');
   });
 
-  it("fails before creating a project if a required gateway or UI file is missing", async () => {
+  it("fails before creating a project if a required gateway, Keycloak or UI file is missing", async () => {
     const fromLocal = path.join(TMP_ROOT, "partial");
     const targetDir = path.join(TMP_ROOT, "incomplete");
     const options = { targetDir, projectName: "test", fromLocal, runtime: "go", initGit: false };
     fs.cpSync(path.join(REPO_ROOT, "runtimes", "go"), path.join(fromLocal, "runtimes", "go"), { recursive: true });
     await assert.rejects(scaffoldProject({ ...options, includeUi: false }), /infra\/gateway\/traefik\.yml/);
     fs.cpSync(path.join(REPO_ROOT, "infra", "gateway"), path.join(fromLocal, "infra", "gateway"), { recursive: true });
+    await assert.rejects(scaffoldProject({ ...options, authMode: "oidc", includeUi: false }), /modular-monolith-realm\.json/);
     await assert.rejects(scaffoldProject({ ...options, includeUi: true }), /web\/Dockerfile/);
+    fs.cpSync(path.join(REPO_ROOT, "web", "Dockerfile"), path.join(fromLocal, "web", "Dockerfile"));
+    await assert.rejects(scaffoldProject({ ...options, includeUi: true }), /nginx\.conf/);
     assert.equal(fs.existsSync(targetDir), false);
   });
 

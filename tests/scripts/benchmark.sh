@@ -67,7 +67,7 @@ if run missing-capacity go,rust; then echo "Published a partial run" >&2; exit 1
 grep -qx original "$fixture/results/latest.json"
 jq -e '.runtimes | length == 1 and .[0].id == "rust"' "$fixture"/results/runs/*-missing-capacity-go,rust/results.json
 
-for runtime in python typescript; do
+for runtime in python typescript "go, python"; do
   if BENCH_API_WORKERS=3 run uneven "$runtime" --api-cpus 3 > "$fixture/processes.log" 2>&1; then
     echo "Accepted an uneven worker split for $runtime" >&2
     exit 1

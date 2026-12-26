@@ -145,13 +145,16 @@ API_WORKERS="${BENCH_API_CPUS%%.*}"
 export BENCH_API_WORKERS="${BENCH_API_WORKERS:-$(( API_WORKERS > 0 ? API_WORKERS : 1 ))}"
 
 # A partially filled last process would give these runtimes more consumers than the profile records.
-case ",$RUNTIMES," in
-  *,typescript,*|*,python,*)
-    case "$BENCH_API_WORKERS" in
-      1|2|4) ;;
-      *) echo "Set BENCH_API_WORKERS to 1, 2 or 4 to share $SAGA_CONCURRENCY background workers evenly." >&2; exit 2 ;;
-    esac ;;
-esac
+LIST="$(echo "$RUNTIMES" | tr ',' ' ')"
+for runtime in $LIST; do
+  case "$runtime" in
+    typescript|python)
+      case "$BENCH_API_WORKERS" in
+        1|2|4) ;;
+        *) echo "Set BENCH_API_WORKERS to 1, 2 or 4 to share $SAGA_CONCURRENCY background workers evenly." >&2; exit 2 ;;
+      esac ;;
+  esac
+done
 
 if [ -n "$K6_HOST" ] && [ -z "$API_ADDRESS" ]; then
   echo "--k6-host needs --api-address (this machine's address as the k6 machine sees it)" >&2; exit 2
@@ -684,7 +687,6 @@ fi
 
 # Every runtime is measured once per round, and each round starts one runtime further down the list, so no
 # runtime is always measured first or last.
-LIST="$(echo "$RUNTIMES" | tr ',' ' ')"
 COUNT="$(echo "$LIST" | wc -w | tr -d ' ')"
 FAILED=0
 for round in $(seq 1 "$REPEATS"); do

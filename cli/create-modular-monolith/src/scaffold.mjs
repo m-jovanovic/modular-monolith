@@ -306,7 +306,11 @@ export async function scaffoldProject({
     }
 
     const required = ["infra/gateway/traefik.yml", "infra/gateway/dynamic/routes.yml"];
-    if (includeUi) required.push("web/Dockerfile", "web/package.json", "web/package-lock.json", "web/src/main.tsx");
+    if (oidcProviderDescriptor?.localDocker) required.push("infra/keycloak/modular-monolith-realm.json");
+    if (includeUi) {
+      required.push("web/Dockerfile", "web/nginx.conf", "web/package.json", "web/package-lock.json",
+        "web/tsconfig.json", "web/index.html", "web/src/main.tsx");
+    }
     for (const file of required) {
       if (!fs.statSync(path.join(sourceRoot, file), { throwIfNoEntry: false })?.isFile()) {
         throw new Error(`Incomplete template: missing required file '${file}'.`);
