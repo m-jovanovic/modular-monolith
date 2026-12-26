@@ -1,5 +1,6 @@
 package io.modularmonolith.modules.orders.database;
 
+import io.modularmonolith.common.SqlErrors;
 import io.modularmonolith.common.SqlFilters;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
@@ -7,7 +8,6 @@ import io.modularmonolith.modules.orders.domain.customers.Customer;
 import io.modularmonolith.modules.orders.domain.orders.Order;
 import io.modularmonolith.modules.orders.domain.orders.OrderStatus;
 import java.sql.Connection;
-import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
@@ -111,13 +111,7 @@ public final class OrdersDb {
 
     /** True when the failure is the unique violation of (customer_id, idempotency_key). */
     public static boolean isIdempotencyKeyConflict(Throwable error) {
-        for (Throwable t = error; t != null; t = t.getCause()) {
-            if (t instanceof SQLException sql && "23505".equals(sql.getSQLState())
-                    && String.valueOf(sql.getMessage()).contains(IDEMPOTENCY_KEY_INDEX)) {
-                return true;
-            }
-        }
-        return false;
+        return SqlErrors.isUniqueViolation(error, IDEMPOTENCY_KEY_INDEX);
     }
 
     /** The order this customer already placed with {@code key}, if any. */

@@ -5,7 +5,6 @@ import io.modularmonolith.common.auth.IPermissionService;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.modules.users.domain.users.Role;
 import io.modularmonolith.modules.users.domain.users.User;
-import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -36,17 +35,6 @@ public final class UsersDb {
     public static final String EMAIL_INDEX = "ix_users_email";
     /** The unique index on identity_id. */
     public static final String IDENTITY_ID_INDEX = "ix_users_identity_id";
-
-    /** True when {@code error} is PostgreSQL's unique violation (23505) of the index {@code indexName}. */
-    public static boolean isUniqueViolation(Throwable error, String indexName) {
-        for (Throwable t = error; t != null; t = t.getCause()) {
-            if (t instanceof SQLException sql && "23505".equals(sql.getSQLState())
-                    && String.valueOf(sql.getMessage()).contains(indexName)) {
-                return true;
-            }
-        }
-        return false;
-    }
 
     public <T> T inTransaction(Supplier<T> action) {
         return transactionTemplate.execute(status -> action.get());

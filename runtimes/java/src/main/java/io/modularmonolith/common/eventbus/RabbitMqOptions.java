@@ -13,8 +13,4 @@ public record RabbitMqOptions(String connectionString, String exchange, int cons
         exchange = exchange == null || exchange.isBlank() ? "integration-events" : exchange.trim();
         consumerConcurrency = Math.max(1, consumerConcurrency);
     }
-
-    public static RabbitMqOptions defaults() {
-        return new RabbitMqOptions(null, null, EventBusOptions.DEFAULT_CONSUMER_CONCURRENCY);
-    }
 }

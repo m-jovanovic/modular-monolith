@@ -46,7 +46,7 @@ public final class AppEnvironmentConfig {
     private final TrustedProxies trustedProxies;
     private final List<String> corsAllowedOrigins;
     private final String otelServiceName;
-    private final String otlpHttpTracesUrl;
+    private final String otlpHttpEndpoint;
     private final String otlpReportedEndpoint;
     private final long otelMetricExportIntervalMillis;
 
@@ -187,14 +187,8 @@ public final class AppEnvironmentConfig {
         String genericEndpoint = firstNonBlank(env, "OTEL_EXPORTER_OTLP_ENDPOINT");
         String protocol = firstNonBlankOrDefault(env, "", "OTEL_EXPORTER_OTLP_PROTOCOL");
 
-        String chosenHttpBase = null;
-        if (httpEndpoint != null) {
-            chosenHttpBase = httpEndpoint;
-        } else if (genericEndpoint != null && !"grpc".equalsIgnoreCase(protocol)) {
-            chosenHttpBase = genericEndpoint;
-        }
-        this.otlpHttpTracesUrl = chosenHttpBase != null ? normalizeTracesUrl(chosenHttpBase) : null;
         this.otlpReportedEndpoint = httpEndpoint != null ? httpEndpoint : genericEndpoint;
+        this.otlpHttpEndpoint = httpEndpoint == null && "grpc".equalsIgnoreCase(protocol) ? null : otlpReportedEndpoint;
         this.otelMetricExportIntervalMillis = Math.max(100, parseInt(env, 60_000, "OTEL_METRIC_EXPORT_INTERVAL"));
     }
 
@@ -284,17 +278,6 @@ public final class AppEnvironmentConfig {
                     + "' in ConnectionStrings:Database is not supported; use Disable, Allow, Prefer, Require, VerifyCA"
                     + " or VerifyFull.");
         };
-    }
-
-    private static String normalizeTracesUrl(String base) {
-        String trimmed = base.trim();
-        while (trimmed.endsWith("/")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1);
-        }
-        if (trimmed.endsWith("/v1/traces")) {
-            return trimmed;
-        }
-        return trimmed + "/v1/traces";
     }
 
     private static String firstNonBlank(Map<String, String> env, String... keys) {
@@ -460,8 +443,8 @@ public final class AppEnvironmentConfig {
         return otelMetricExportIntervalMillis;
     }
 
-    public String otlpHttpTracesUrl() {
-        return otlpHttpTracesUrl;
+    public String otlpHttpEndpoint() {
+        return otlpHttpEndpoint;
     }
 
     public String otlpReportedEndpoint() {

@@ -1,5 +1,6 @@
 package io.modularmonolith.modules.users.features;
 
+import io.modularmonolith.common.SqlErrors;
 import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.AppException;
 import io.modularmonolith.common.Clock;
@@ -74,7 +75,7 @@ public final class RegisterUser {
             try {
                 return register(cmd, role, normalizedEmail, pwdHash);
             } catch (DataIntegrityViolationException e) {
-                if (!UsersDb.isUniqueViolation(e, UsersDb.EMAIL_INDEX)) {
+                if (!SqlErrors.isUniqueViolation(e, UsersDb.EMAIL_INDEX)) {
                     throw e;
                 }
                 // A concurrent registration with the same email committed first.

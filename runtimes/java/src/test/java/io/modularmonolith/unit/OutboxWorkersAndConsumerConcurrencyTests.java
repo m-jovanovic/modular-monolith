@@ -129,7 +129,11 @@ class OutboxWorkersAndConsumerConcurrencyTests {
         CommonInfrastructureConfiguration configuration = new CommonInfrastructureConfiguration();
         try (HikariDataSource pool = new HikariDataSource()) {
             pool.setMaximumPoolSize(64);
-            assertEquals(4, configuration.outboxOptions(config(Map.of()), pool, modules).workers());
+            AppEnvironmentConfig defaults = config(Map.of());
+            assertEquals(1024, defaults.eventBusOptions().channelCapacity());
+            assertEquals(4, defaults.rabbitMqOptions().consumerConcurrency());
+            assertEquals(4, defaults.outboxOptions().dispatchConcurrency());
+            assertEquals(4, configuration.outboxOptions(defaults, pool, modules).workers());
             assertEquals(6, configuration.outboxOptions(config(Map.of("Outbox__Workers", "9")), pool, modules).workers());
             pool.setMaximumPoolSize(10);
             OutboxOptions guarded = configuration.outboxOptions(

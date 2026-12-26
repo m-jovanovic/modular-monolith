@@ -2124,7 +2124,7 @@ class FullStackIntegrationTests {
     @Order(18)
     void customerProjectionKeepsTheNewestProfileWhateverOrderUsersEventsAreHandledIn() {
         var registered = new UserRegisteredIntegrationEventHandler(ordersFacade::upsertCustomer);
-        var profileUpdated = new UserProfileUpdatedIntegrationEventHandler(ordersFacade::updateCustomerProfile);
+        var profileUpdated = new UserProfileUpdatedIntegrationEventHandler(ordersFacade::upsertCustomer);
         Instant t1 = Instant.parse("2026-03-01T10:00:00Z");
         Instant t2 = t1.plusSeconds(60);
         Instant t3 = t2.plusSeconds(60);

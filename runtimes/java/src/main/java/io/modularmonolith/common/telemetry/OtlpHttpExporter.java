@@ -43,10 +43,6 @@ public final class OtlpHttpExporter implements TraceContext.Exporter, AutoClosea
     private volatile CountDownLatch stopping;
     private Thread exporterThread;
 
-    public OtlpHttpExporter(String serviceName, String endpoint, ObjectMapper objectMapper) {
-        this(serviceName, endpoint, objectMapper, Metrics.global(), 60_000);
-    }
-
     public OtlpHttpExporter(
             String serviceName, String endpoint, ObjectMapper objectMapper, Metrics metrics, long metricIntervalMillis) {
         String trimmed = endpoint != null ? endpoint.strip().replaceAll("/+$", "") : "";

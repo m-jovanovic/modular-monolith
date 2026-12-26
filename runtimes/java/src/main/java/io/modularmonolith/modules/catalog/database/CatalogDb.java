@@ -6,7 +6,6 @@ import io.modularmonolith.modules.catalog.domain.categories.Category;
 import io.modularmonolith.modules.catalog.domain.products.Product;
 import io.modularmonolith.modules.catalog.domain.products.ProductErrors;
 import io.modularmonolith.modules.catalog.domain.products.ProductStatus;
-import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.List;
 import java.util.Optional;
@@ -32,17 +31,6 @@ public final class CatalogDb {
     public static final String SLUG_INDEX = "ix_categories_slug";
     /** The unique index on the product SKU. */
     public static final String SKU_INDEX = "ix_products_sku";
-
-    /** True when {@code error} is PostgreSQL's unique violation (23505) of the index {@code indexName}. */
-    public static boolean isUniqueViolation(Throwable error, String indexName) {
-        for (Throwable t = error; t != null; t = t.getCause()) {
-            if (t instanceof SQLException sql && "23505".equals(sql.getSQLState())
-                    && String.valueOf(sql.getMessage()).contains(indexName)) {
-                return true;
-            }
-        }
-        return false;
-    }
 
     public <T> T inTransaction(Supplier<T> action) {
         return transactionTemplate.execute(status -> action.get());

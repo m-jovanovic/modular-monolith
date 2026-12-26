@@ -26,7 +26,7 @@ class ReviewHardeningUnitTests {
 
     @Test
     void trustedProxiesResolveTheRightmostUntrustedHop() {
-        TrustedProxies loopback = TrustedProxies.loopbackOnly();
+        TrustedProxies loopback = TrustedProxies.parse(null);
         assertEquals("203.0.113.9", loopback.clientIp("127.0.0.1", "198.51.100.1, 203.0.113.9"));
         assertEquals("203.0.113.9", loopback.clientIp("::ffff:127.0.0.1", " 203.0.113.9 "));
         assertEquals("127.0.0.1", loopback.clientIp("127.0.0.1", null));

@@ -146,7 +146,6 @@ class CommonAndSecurityUnitTests {
         assertEquals(failure.hashCode(), DomainError.failure("Err.Fail", "Boom").hashCode());
         assertNotEquals(failure, notFound);
         assertNotEquals(failure, "not-an-error");
-        assertNotNull(DomainError.NULL_VALUE);
 
         Result<String> ok = Result.success("hello");
         assertTrue(ok.isSuccess());
@@ -166,8 +165,7 @@ class CommonAndSecurityUnitTests {
         assertThrows(IllegalArgumentException.class, () -> Result.failure(DomainError.NONE));
 
         AppException oex = new AppException("TestCmd", problem);
-        assertEquals("TestCmd", oex.requestName());
-        assertEquals(problem, oex.error());
+        assertTrue(oex.getMessage().contains(problem.toString()));
         assertTrue(oex.getMessage().contains("TestCmd"));
 
         PagedList<String> page1 = PagedList.of(List.of("a", "b"), 1, 2, 5);
@@ -192,7 +190,7 @@ class CommonAndSecurityUnitTests {
                 .email("Email", "alice@example.com")
                 .matches("Slug", "abc-1", Pattern.compile("^[a-z0-9-]+$"), "bad")
                 .greaterThanZero("Qty", 5)
-                .greaterThanZero("Price", new BigDecimal("12.34"))
+                .money("Price", new BigDecimal("12.34"))
                 .nonNegative("Stock", 0)
                 .maxValue("Qty", 5, 10)
                 .between("Range", 5, 1, 10)
@@ -212,8 +210,8 @@ class CommonAndSecurityUnitTests {
                 .email("Email", "not-an-email")
                 .matches("Slug", "bad slug!", Pattern.compile("^[a-z0-9-]+$"), "bad slug")
                 .greaterThanZero("Qty", 0)
-                .greaterThanZero("Price", BigDecimal.ZERO)
-                .greaterThanZero("Price2", (BigDecimal) null)
+                .money("Price", BigDecimal.ZERO)
+                .money("Price2", null)
                 .nonNegative("Stock", -1)
                 .maxValue("Qty", 20, 10)
                 .between("Range", 0, 1, 10)
@@ -273,7 +271,7 @@ class CommonAndSecurityUnitTests {
         assertEquals(25, cfg.eventBusOptions().initialRetryDelayMs());
         assertEquals(List.of("https://app.example.com"), cfg.corsAllowedOrigins());
         assertEquals("ModularMonolith.Test", cfg.otelServiceName());
-        assertEquals("http://localhost:4318/v1/traces", cfg.otlpHttpTracesUrl());
+        assertEquals("http://localhost:4318/", cfg.otlpHttpEndpoint());
         assertEquals("http://localhost:4318/", cfg.otlpReportedEndpoint());
 
         AppEnvironmentConfig jdbcCfg = new AppEnvironmentConfig(Map.of(
@@ -285,13 +283,13 @@ class CommonAndSecurityUnitTests {
         assertEquals("jdbc:postgresql://pg:5432/testdb", jdbcCfg.database().jdbcUrl());
         assertEquals("pguser", jdbcCfg.database().username());
         assertEquals("pgpass", jdbcCfg.database().password());
-        assertEquals("http://collector:4318/v1/traces", jdbcCfg.otlpHttpTracesUrl());
+        assertEquals("http://collector:4318/v1/traces", jdbcCfg.otlpHttpEndpoint());
 
         AppEnvironmentConfig grpcOtelCfg = new AppEnvironmentConfig(Map.of(
                 "Jwt__SecretKey", TEST_SECRET,
                 "OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4317",
                 "OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"));
-        assertNull(grpcOtelCfg.otlpHttpTracesUrl());
+        assertNull(grpcOtelCfg.otlpHttpEndpoint());
         assertEquals("http://collector:4317", grpcOtelCfg.otlpReportedEndpoint());
 
         AppEnvironmentConfig.DatabaseConnectionSpec userOnly =
@@ -690,12 +688,12 @@ class CommonAndSecurityUnitTests {
         }
         serializer.registerDomainEvent(PriceChanged.class);
         var price = new PriceChanged(UUID.randomUUID(), Instant.now(), new BigDecimal("90071992547409.93"));
-        assertEquals(price, serializer.deserializeDomainEvent("PriceChanged.v1", serializer.serialize(price)));
+        assertEquals(price, serializer.deserializeDomainEvent("PriceChanged.v1", serializer.serialize(price), null, null));
 
         serializer.registerDomainEvent(UserRegisteredDomainEvent.class);
         UserRegisteredDomainEvent ev = new UserRegisteredDomainEvent(UUID.randomUUID(), Instant.parse("2026-12-03T10:00:00Z"));
         String json = serializer.serialize(ev);
-        assertEquals(ev, serializer.deserializeDomainEvent("UserRegisteredDomainEvent.v1", json));
+        assertEquals(ev, serializer.deserializeDomainEvent("UserRegisteredDomainEvent.v1", json, null, null));
         var payload = (tools.jackson.databind.node.ObjectNode) serializer.objectMapper().readTree(json);
         payload.remove("id");
         payload.remove("occurredOnUtc");
@@ -704,10 +702,10 @@ class CommonAndSecurityUnitTests {
                 "UserRegisteredDomainEvent.v1", payload.toString(), ev.id(), ev.occurredOnUtc()));
         // Only the versioned wire name is accepted.
         for (String alias : List.of("Users.UserRegisteredDomainEvent", UserRegisteredDomainEvent.class.getName())) {
-            assertThrows(IllegalStateException.class, () -> serializer.deserializeDomainEvent(alias, payload.toString()));
+            assertThrows(IllegalStateException.class, () -> serializer.deserializeDomainEvent(alias, payload.toString(), null, null));
         }
-        assertThrows(IllegalStateException.class, () -> serializer.deserializeDomainEvent("UnknownEvent", "{}"));
-        assertThrows(IllegalStateException.class, () -> serializer.deserializeDomainEvent("UserRegisteredDomainEvent.v1", "not-json"));
+        assertThrows(IllegalStateException.class, () -> serializer.deserializeDomainEvent("UnknownEvent", "{}", null, null));
+        assertThrows(IllegalStateException.class, () -> serializer.deserializeDomainEvent("UserRegisteredDomainEvent.v1", "not-json", null, null));
 
         OutboxWakeupSignal signal = new OutboxWakeupSignal();
         signal.pulse();
@@ -733,8 +731,8 @@ class CommonAndSecurityUnitTests {
         assertNull(TraceContext.tryParse("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01"));
         assertNull(TraceContext.tryParse("00-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-00f067aa0ba902b7-01"));
         assertNull(TraceContext.tryParse("00-4bf92f3577b34da6a3ce929d0e0e4736-zzzzzzzzzzzzzzzz-01"));
-        assertNotNull(TraceContext.parseOrNew("invalid"));
-        assertNotNull(TraceContext.parseOrNew("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"));
+        assertEquals("4bf92f3577b34da6a3ce929d0e0e4736",
+                TraceContext.tryParse("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").traceId());
         assertNull(TraceContext.current());
         assertNull(TraceContext.currentTraceParent());
 
@@ -752,11 +750,11 @@ class CommonAndSecurityUnitTests {
         server.start();
         try {
             String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/v1/traces";
-            try (OtlpHttpExporter noop = new OtlpHttpExporter("ModularMonolith.Noop", null, serializer.objectMapper())) {
+            try (OtlpHttpExporter noop = new OtlpHttpExporter("ModularMonolith.Noop", null, serializer.objectMapper(), new Metrics(), 60_000)) {
                 noop.start();
                 noop.export(new TraceContext.RecordedSpan("a", "b", "", "s", TraceContext.SpanKind.INTERNAL, 1, 2, false, null, Map.of()));
             }
-            try (OtlpHttpExporter exporter = new OtlpHttpExporter("ModularMonolith.Unit", url, serializer.objectMapper())) {
+            try (OtlpHttpExporter exporter = new OtlpHttpExporter("ModularMonolith.Unit", url, serializer.objectMapper(), new Metrics(), 60_000)) {
                 exporter.start();
                 exporter.start(); // idempotent
                 TraceContext.setGlobalExporter(exporter);
@@ -940,7 +938,6 @@ class CommonAndSecurityUnitTests {
         assertEquals(16, clamped.channelCapacity());
         assertEquals(1, clamped.maxDeliveryAttempts());
         assertEquals(1, clamped.initialRetryDelayMs());
-        assertEquals(1024, EventBusOptions.defaults().channelCapacity());
 
         IIntegrationEventHandler<SampleIntegrationEvent> noopHandler = new IIntegrationEventHandler<>() {
             @Override

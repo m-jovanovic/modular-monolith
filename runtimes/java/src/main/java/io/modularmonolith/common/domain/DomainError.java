@@ -4,10 +4,6 @@ import java.util.Objects;
 
 public sealed class DomainError permits ValidationDomainError {
     public static final DomainError NONE = new DomainError("", "", ErrorType.FAILURE);
-    public static final DomainError NULL_VALUE = new DomainError(
-            "General.Null",
-            "Null value was provided.",
-            ErrorType.FAILURE);
 
     private final String code;
     private final String description;

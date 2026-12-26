@@ -10,9 +10,6 @@ public final class Result<T> {
     private final DomainError error;
 
     private Result(boolean success, T value, DomainError error) {
-        if (success && error != DomainError.NONE) {
-            throw new IllegalArgumentException("Successful result must have DomainError.NONE.");
-        }
         if (!success && error == DomainError.NONE) {
             throw new IllegalArgumentException("Failed result must carry a non-empty DomainError.");
         }
