@@ -59,6 +59,22 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# The architecture tests search every source file with regular expressions, which takes 9 s unoptimized and 1 s optimized.
+[profile.dev.package.regex]
+opt-level = 3
+
+[profile.dev.package.regex-automata]
+opt-level = 3
+
+[profile.dev.package.regex-syntax]
+opt-level = 3
+
+[profile.dev.package.aho-corasick]
+opt-level = 3
+
+[profile.dev.package.memchr]
+opt-level = 3
+
 # Fast unoptimized profile for CI black-box conformance containers (default Dockerfile build still uses --profile release).
 [profile.ci]
 inherits = "dev"
