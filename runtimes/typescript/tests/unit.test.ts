@@ -18,6 +18,9 @@ import { buildTopicName, type IEventBus, type IIntegrationEvent } from "../src/c
 import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, Money, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
+import { SubscriptionDispatcher } from "../src/common/event-bus/dispatcher.js";
+import { InMemoryEventBus } from "../src/common/event-bus/in-memory-event-bus.js";
+import { EventBusSubscriptions } from "../src/common/event-bus/subscriptions.js";
 import { createSystemRouter } from "../src/api/system.js";
 import { ModuleSchemaRegistry } from "../src/common/migration.js";
 import { Argon2idPasswordHasher } from "../src/common/auth/crypto.js";
@@ -25,7 +28,7 @@ import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inb
 import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString } from "../src/common/auth/jwt.js";
 import { InMemoryCacheService } from "../src/common/auth/cache.js";
 import { systemClock } from "../src/common/kernel.js";
-import { effectiveOutboxWorkers, insertOutboxMessages, ModuleOutboxProcessor, outboxWireName, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
+import { effectiveOutboxWorkers, insertOutboxMessages, ModuleOutboxProcessor, nextOutboxAttempt, outboxWireName, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
 import { isKnownInsecureJwtSecret, loadAppConfig, parseDatabaseConnection, parseSslMode } from "../src/common/config.js";
 import { OtlpHttpExporter } from "../src/common/otel.js";
 import { HTTP_DURATION_BOUNDS, MetricNames, Metrics } from "../src/common/metrics.js";
@@ -2183,6 +2186,25 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
     assert.equal(effectiveOutboxWorkers(4, 64, 0), 4);
   });
 
+  it("retries a failed outbox message soon while it is young", () => {
+    // [attempts, age, longest delay, attempts after it, delay], in seconds
+    const cases: [number, number, number, number, number][] = [
+      [0, 0, 30, 1, 1],
+      [0, -60, 30, 1, 1], // clocks of two instances can differ
+      [1, 20, 30, 1, 5],
+      [1, 44, 30, 2, 11],
+      [3, 116, 30, 4, 29],
+      [4, 120, 30, 5, 30], // from here on every attempt counts and waits the full delay
+      [9, 3600, 30, 10, 30],
+      [0, 0, 1, 1, 1],
+      [1, 0, 1, 2, 1],
+      [1, 0, 0, 2, 0],
+    ];
+    for (const [attempts, age, longest, expectedAttempts, delaySeconds] of cases) {
+      assert.deepEqual(nextOutboxAttempt(attempts, age, longest), { attempts: expectedAttempts, delaySeconds }, `age ${age}`);
+    }
+  });
+
   it("Outbox__Workers and EventBus__ConsumerConcurrency default to 4 and never go below 1", () => {
     const env = { ASPNETCORE_ENVIRONMENT: "Development" };
     const defaults = loadAppConfig(env);
@@ -2359,6 +2381,60 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
       for (const g of release) {
         g.open();
       }
+      await bus.stop();
+    }
+  });
+
+  // A subscription that fails every event must not make the outbox wait through its retries on each of them.
+  it("a failing subscription gets one attempt per delivery until it succeeds again", async () => {
+    const subscriptions = new EventBusSubscriptions();
+    let healthy = 0;
+    let calls = 0;
+    let failing = true;
+    const subscribe = (name: string, handle: () => void): void =>
+      subscriptions.subscribe<SequencedEvent>({
+        eventTypeName: "SequencedIntegrationEvent",
+        name,
+        handler: { handlerTypeName: name, handle: async () => handle() },
+      });
+    subscribe("sequenced.healthy", () => { healthy += 1; });
+    subscribe("sequenced.failing", () => {
+      calls += 1;
+      if (failing) {
+        throw new Error("Schema unavailable");
+      }
+    });
+    const dispatcher = new SubscriptionDispatcher({ maxDeliveryAttempts: 3, initialRetryDelayMs: 0, consumerConcurrency: 1 });
+    const bus = new InMemoryEventBus(subscriptions, dispatcher);
+    bus.start();
+    const attempts = async (): Promise<number> => {
+      calls = 0;
+      const published = await bus.publish(sequenced(0)).then(() => true, () => false);
+      assert.equal(published, !failing);
+      return calls;
+    };
+
+    try {
+      // One consumer: 20 dead letters in a row make the subscription count as failing.
+      for (let i = 0; i < 20; i += 1) {
+        assert.equal(await attempts(), 3);
+      }
+      assert.equal(await attempts(), 1);
+      assert.equal(healthy, 21);
+      assert.equal(dispatcher.deadLetterList().length, 21);
+      assert.equal(dispatcher.deadLetterList().at(-1)!.attempts, 1);
+
+      // RabbitMQ rejects an exhausted message into a queue that only an operator empties, and nobody waits there.
+      calls = 0;
+      assert.equal(await dispatcher.deliver(subscriptions.byName("sequenced.failing")!, sequenced(0), null, "rabbitmq"), false);
+      assert.equal(calls, 3);
+
+      // The first success brings the retries back.
+      failing = false;
+      assert.equal(await attempts(), 1);
+      failing = true;
+      assert.equal(await attempts(), 3);
+    } finally {
       await bus.stop();
     }
   });

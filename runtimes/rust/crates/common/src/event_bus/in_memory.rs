@@ -10,6 +10,8 @@ use super::{EventBus, RawIntegrationEvent, Subscription, SubscriptionDispatcher,
 use crate::domain::{AppError, AppResult};
 use crate::telemetry::{record_publish_span, W3cTraceContext};
 
+pub(super) const IN_MEMORY_TRANSPORT: &str = "in-memory";
+
 struct Delivery {
     event: RawIntegrationEvent,
     receipt: oneshot::Sender<bool>,
@@ -54,7 +56,7 @@ impl InMemoryEventBus {
 #[async_trait]
 impl EventBus for InMemoryEventBus {
     fn transport_name(&self) -> &'static str {
-        "in-memory"
+        IN_MEMORY_TRANSPORT
     }
 
     async fn publish_raw(&self, mut event: RawIntegrationEvent) -> AppResult<()> {
@@ -135,7 +137,9 @@ impl EventBus for InMemoryEventBus {
                             break;
                         };
                         queued.fetch_sub(1, Ordering::SeqCst);
-                        let delivered = dispatcher.deliver(&sub, delivery.event, "in-memory").await;
+                        let delivered = dispatcher
+                            .deliver(&sub, delivery.event, IN_MEMORY_TRANSPORT)
+                            .await;
                         let _ = delivery.receipt.send(delivered.is_ok());
                     }
                 }));

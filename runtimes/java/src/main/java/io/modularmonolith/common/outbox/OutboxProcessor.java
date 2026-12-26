@@ -31,8 +31,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * Dispatches one module's outbox with {@code Outbox__Workers} competing workers. Each batch is claimed with
  * {@code FOR UPDATE SKIP LOCKED}, so several workers (or app instances) never dispatch the same row. A failed
- * row gets {@code attempt_count + 1}, its error and a {@code next_attempt_on_utc}; after {@code maxAttempts}
- * it stays parked with its last error. Only {@code <EventName>.v1} rows are dispatched.
+ * row gets its error, a new {@code attempt_count} and a {@code next_attempt_on_utc} (see
+ * {@link OutboxOptions#nextAttempt}); after {@code maxAttempts} it stays parked with its last error. Only {@code <EventName>.v1} rows are dispatched.
  *
  * <p>A commit wakes one idle worker, and a worker that claims a full batch wakes one more before it
  * dispatches, so the number of busy workers follows the backlog. Only the first worker also polls every
@@ -304,19 +304,21 @@ public final class OutboxProcessor implements AutoCloseable {
 
     private void recordFailure(OutboxRow row, String error) {
         Metrics.global().add(Metrics.OUTBOX_FAILED, 1, Map.of("context", contextName));
-        int attempt = row.attemptCount() + 1;
-        if (attempt >= options.maxAttempts()) {
+        double ageSeconds = Duration.between(row.occurredOnUtc(), Instant.now()).toMillis() / 1000.0;
+        OutboxOptions.NextAttempt next = options.nextAttempt(row.attemptCount(), ageSeconds);
+        if (next.attempts() >= options.maxAttempts()) {
             Metrics.global().add(Metrics.OUTBOX_PARKED, 1, Map.of("context", contextName));
             LOG.error("Outbox message {} ({}) in {} exhausted {} attempts and stays parked: {}",
-                    row.id(), row.type(), contextName, attempt, error);
+                    row.id(), row.type(), contextName, next.attempts(), error);
         } else {
-            LOG.warn("Outbox message {} ({}) in {} failed attempt {}/{}: {}",
-                    row.id(), row.type(), contextName, attempt, options.maxAttempts(), error);
+            LOG.warn("Outbox message {} ({}) in {} failed attempt {}/{}; retrying in {}s: {}",
+                    row.id(), row.type(), contextName, next.attempts(), options.maxAttempts(), next.delaySeconds(),
+                    error);
         }
         jdbcTemplate.update(
-                "UPDATE " + messagesTable + " SET attempt_count = attempt_count + 1, error = ?,"
-                        + " next_attempt_on_utc = now() + make_interval(secs => ?) WHERE id = ?",
-                error, (double) options.retryDelaySeconds(), row.id());
+                "UPDATE " + messagesTable + " SET attempt_count = ?, error = ?,"
+                        + " next_attempt_on_utc = clock_timestamp() + make_interval(secs => ?) WHERE id = ?",
+                next.attempts(), error, next.delaySeconds(), row.id());
     }
 
     /** The module this outbox belongs to, e.g. {@code Orders}. */

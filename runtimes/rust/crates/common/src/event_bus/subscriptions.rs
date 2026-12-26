@@ -18,6 +18,8 @@ pub struct Subscription {
     pub(crate) delivered: AtomicU64,
     pub(crate) retried: AtomicU64,
     pub(crate) dead_lettered: AtomicU64,
+    /// Dead-lettered deliveries since the last one that succeeded.
+    pub(crate) failed_in_a_row: AtomicU64,
 }
 
 /// The subscription table. Modules add to it while they are built; the bus freezes it on start.
@@ -72,6 +74,7 @@ impl Subscriptions {
             delivered: AtomicU64::new(0),
             retried: AtomicU64::new(0),
             dead_lettered: AtomicU64::new(0),
+            failed_in_a_row: AtomicU64::new(0),
         }));
     }
 

@@ -25,7 +25,7 @@ Domain aggregate raises a domain event
 ## 1. Outbox: at-least-once publishing
 
 - Rows are claimed with `SELECT … FOR UPDATE SKIP LOCKED` inside a transaction, so any number of workers or replicas can poll the same schema without double-publishing a row.
-- Only rows with `attempt_count < Outbox__MaxAttempts` (default `10`) and `next_attempt_on_utc` due are claimed. A failure increments `attempt_count` and schedules the next attempt `Outbox__RetryDelaySeconds` (default `30`) later. A row that reaches the limit stays in the table, unprocessed, until someone [retries it](#5-recovering-failed-events).
+- Only rows with `attempt_count < Outbox__MaxAttempts` (default `10`) and `next_attempt_on_utc` due are claimed. The next attempt after a failure waits a quarter of the message's age, at least 1 second and at most `Outbox__RetryDelaySeconds` (default `30`). An event of a short outage is therefore handled soon after it. The quick retries raise `attempt_count` only once per `Outbox__RetryDelaySeconds` of the message's age, so a failing message is still parked after about 5 minutes. A row that reaches the limit stays in the table, unprocessed, until someone [retries it](#5-recovering-failed-events).
 - Only versioned wire types (`<Event>.v1`) are dispatched. An unknown or unversioned type is parked the same way instead of crashing the worker.
 - Each module runs `Outbox__Workers` workers per process (default `4`). A commit wakes one idle worker, a worker that claims a full batch of 25 wakes one more, and one worker per module also polls every 2 seconds, so idle workers add no database load. Each worker starts the messages of its batch in claim order, with at most `EventBus__ConsumerConcurrency` of them in flight, so one slow handler does not hold up the rest of the batch.
 - What a batch did is written once, at the end: one statement records every handler that ran in `<schema>.outbox_message_consumers` and marks every successful message processed. A failed message only gets its own retry scheduled. If the process dies before that commit, the batch is dispatched again and the inbox skips what was already handled.
@@ -66,7 +66,7 @@ Every runtime uses the same O(1) frozen topic → subscription table with one bo
 
 Each channel is read by `EventBus__ConsumerConcurrency` consumers, and a publish still completes only after every subscriber handled that event.
 
-Settings: `EventBus__ChannelCapacity` (default `1024`), `EventBus__ConsumerConcurrency` (default `4`), `EventBus__MaxDeliveryAttempts` (default `3`), `EventBus__InitialRetryDelayMs` (default `75`, doubled per attempt). A delivery that exhausts its attempts goes to the dead-letter list at `GET /api/system/event-bus/dead-letters` (`system:read`) and can be replayed with `POST /api/system/event-bus/dead-letters/{id}/replay` (`system:manage`).
+Settings: `EventBus__ChannelCapacity` (default `1024`), `EventBus__ConsumerConcurrency` (default `4`), `EventBus__MaxDeliveryAttempts` (default `3`), `EventBus__InitialRetryDelayMs` (default `75`, doubled per attempt). A subscription that dead-lettered `20 × EventBus__ConsumerConcurrency` deliveries in a row gets one attempt per delivery until one succeeds, so it does not hold up the outbox for the other modules. A delivery that exhausts its attempts goes to the dead-letter list at `GET /api/system/event-bus/dead-letters` (`system:read`) and can be replayed with `POST /api/system/event-bus/dead-letters/{id}/replay` (`system:manage`).
 
 ## 4. RabbitMQ transport
 

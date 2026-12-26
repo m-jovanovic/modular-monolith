@@ -20,6 +20,12 @@ from modular_monolith.common.telemetry import trace_span
 
 logger = logging.getLogger("modular_monolith.event_bus")
 
+IN_MEMORY_TRANSPORT = "in-memory"
+
+# How many deliveries per consumer must be dead-lettered in a row before a subscription counts as failing. Under
+# load that takes about 4.5 seconds with the default retries, so a short outage is still waited out.
+_FAIL_FAST_AFTER = 20
+
 
 def _count(name: str, subscription: Subscription) -> None:
     metrics.add(name, 1, {"topic": subscription.topic_name, "subscription": subscription.name})
@@ -100,6 +106,14 @@ class SubscriptionDispatcher:
         error = self._dead_letters[key].item.error_message
         return Result.failure(Error.conflict("EventBus.ReplayFailed", f"The handler failed again: {error}"))
 
+    def _attempts_for(self, subscription: Subscription, transport_name: str) -> int:
+        """How often a delivery is tried. The in-memory bus keeps the publisher, and so the event's other
+        subscribers, waiting while a delivery is retried. A subscription that fails every event therefore gets
+        one attempt per delivery until one succeeds; the outbox delivers the event again later. With RabbitMQ
+        nobody waits for the handler, so it always gets every attempt."""
+        failing = subscription.failed_in_a_row >= _FAIL_FAST_AFTER * self.options.consumer_concurrency
+        return 1 if failing and transport_name == IN_MEMORY_TRANSPORT else self.options.max_delivery_attempts
+
     async def _deliver_with_retry(
         self,
         subscription: Subscription,
@@ -108,7 +122,7 @@ class SubscriptionDispatcher:
         transport_name: str,
     ) -> bool:
         key = f"{subscription.name}:{event.id}"
-        attempts = self.options.max_delivery_attempts
+        attempts = self._attempts_for(subscription, transport_name)
         for attempt in range(1, attempts + 1):
             try:
                 with trace_span(
@@ -125,6 +139,7 @@ class SubscriptionDispatcher:
                 ):
                     await subscription.handler(event)
                 self._dead_letters.pop(key, None)
+                subscription.failed_in_a_row = 0
                 subscription.delivered += 1
                 _count(EVENT_BUS_DELIVERED, subscription)
                 return True
@@ -154,6 +169,7 @@ class SubscriptionDispatcher:
                         subscription=subscription,
                         event=event,
                     )
+                    subscription.failed_in_a_row += 1
                     subscription.dead_lettered += 1
                     _count(EVENT_BUS_DEAD_LETTERED, subscription)
                     return False

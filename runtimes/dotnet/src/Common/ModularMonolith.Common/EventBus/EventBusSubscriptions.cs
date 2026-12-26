@@ -27,6 +27,7 @@ internal sealed class SubscriptionMetrics
     private long _delivered;
     private long _retried;
     private long _deadLettered;
+    private long _failedInARow;
 
     public long Delivered => Interlocked.Read(ref _delivered);
 
@@ -34,11 +35,22 @@ internal sealed class SubscriptionMetrics
 
     public long DeadLettered => Interlocked.Read(ref _deadLettered);
 
-    public void RecordDelivered() => Interlocked.Increment(ref _delivered);
+    /// <summary>Dead-lettered deliveries since the last one that succeeded.</summary>
+    public long FailedInARow => Interlocked.Read(ref _failedInARow);
+
+    public void RecordDelivered()
+    {
+        Interlocked.Exchange(ref _failedInARow, 0);
+        Interlocked.Increment(ref _delivered);
+    }
 
     public void RecordRetry() => Interlocked.Increment(ref _retried);
 
-    public void RecordDeadLetter() => Interlocked.Increment(ref _deadLettered);
+    public void RecordDeadLetter()
+    {
+        Interlocked.Increment(ref _failedInARow);
+        Interlocked.Increment(ref _deadLettered);
+    }
 }
 
 /// <summary>Frozen routing table: event type -> its subscriptions, built once at startup.</summary>

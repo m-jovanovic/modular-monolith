@@ -19,6 +19,7 @@ public final class EventBusSubscriptions {
         private final AtomicLong delivered = new AtomicLong();
         private final AtomicLong retried = new AtomicLong();
         private final AtomicLong deadLettered = new AtomicLong();
+        private final AtomicLong failedInARow = new AtomicLong();
 
         Subscription(
                 Class<? extends IIntegrationEvent> eventType,
@@ -64,7 +65,13 @@ public final class EventBusSubscriptions {
             return deadLettered.get();
         }
 
+        /** Dead-lettered deliveries since the last one that succeeded. */
+        long failedInARow() {
+            return failedInARow.get();
+        }
+
         void recordDelivered() {
+            failedInARow.set(0);
             delivered.incrementAndGet();
         }
 
@@ -73,6 +80,7 @@ public final class EventBusSubscriptions {
         }
 
         void recordDeadLetter() {
+            failedInARow.incrementAndGet();
             deadLettered.incrementAndGet();
         }
     }
