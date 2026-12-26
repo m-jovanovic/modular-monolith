@@ -65,17 +65,18 @@ class InMemoryEventBus(
     private suspend fun consume(queue: Queue) {
         for (envelope in queue.channel) {
             queue.pending.decrementAndGet()
-            var succeeded = false
-            try {
-                succeeded = dispatcher.deliver(queue.subscription, envelope.event, envelope.traceParent, transportName)
+            val succeeded = try {
+                dispatcher.deliver(queue.subscription, envelope.event, envelope.traceParent, transportName)
             } catch (e: CancellationException) {
+                // The consumer and the publisher's deferred are siblings. Either can be cancelled first.
+                envelope.handled.cancel(e)
                 throw e
             } catch (e: Throwable) {
                 // An Error from a handler must neither end this consumer nor leave the publisher waiting.
                 log.error("Subscription {} failed event {} unexpectedly.", queue.subscription.name, envelope.event.id, e)
-            } finally {
-                envelope.handled.complete(succeeded)
+                false
             }
+            envelope.handled.complete(succeeded)
         }
     }
 
