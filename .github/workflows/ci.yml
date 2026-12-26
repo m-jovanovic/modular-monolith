@@ -516,6 +516,8 @@ jobs:
         if: matrix.runtime == 'rust'
         with:
           workspaces: "${{ env.PROJECT }} -> target"
+          # Cargo profile changes invalidate compiled dependencies even when Cargo.lock is unchanged.
+          key: ${{ hashFiles('runtimes/rust/Cargo.toml') }}
 
       - uses: actions/cache@v6
         if: matrix.runtime == 'rust'
@@ -527,7 +529,9 @@ jobs:
         if: matrix.runtime == 'go'
         with:
           go-version-file: runtimes/go/go.mod
-          cache-dependency-path: runtimes/go/go.sum
+          cache-dependency-path: |
+            runtimes/go/go.mod
+            runtimes/go/go.sum
 
       - uses: actions/setup-python@v7
         if: matrix.runtime == 'python'
@@ -608,6 +612,8 @@ jobs:
         if: matrix.runtime == 'rust'
         with:
           workspaces: "runtimes/rust -> target"
+          # Cargo profile changes invalidate compiled dependencies even when Cargo.lock is unchanged.
+          key: ${{ hashFiles('runtimes/rust/Cargo.toml') }}
 
       - uses: actions/cache@v6
         if: matrix.runtime == 'rust'
@@ -619,7 +625,11 @@ jobs:
         if: matrix.runtime == 'go'
         with:
           go-version-file: runtimes/go/go.mod
-          cache-dependency-path: runtimes/go/go.sum
+          # Keep the race-instrumented runtime build separate from the generated module.
+          cache-dependency-path: |
+            runtimes/go/go.mod
+            runtimes/go/go.sum
+            runtimes/go/verify.sh
 
       - uses: actions/setup-node@v7
         if: matrix.runtime == 'typescript'
