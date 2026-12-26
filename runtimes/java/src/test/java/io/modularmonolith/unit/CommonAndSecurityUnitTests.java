@@ -670,17 +670,20 @@ class CommonAndSecurityUnitTests {
         assertTrue(cache.get("expired", String.class).isEmpty());
 
         Argon2idPasswordHasher hasher = new Argon2idPasswordHasher();
-        String hashed = hasher.hash("SuperSecret!99");
-        assertTrue(hashed.startsWith("$argon2id$v=19$m=19456,t=2,p=1$"));
-        assertTrue(hasher.verify("SuperSecret!99", hashed));
-        hasher.verifyDummy("SuperSecret!99");
-        assertFalse(hasher.verify(null, hashed));
-        assertFalse(hasher.verify("SuperSecret!99", null));
-        assertFalse(hasher.verify("SuperSecret!99", "no-dash-format-invalid-parts-here"));
-        assertFalse(hasher.verify("SuperSecret!99", "ZZZZ-1234"));
-        assertFalse(hasher.verify("SuperSecret!99", "$argon2id$v=99$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
-        assertFalse(hasher.verify("SuperSecret!99", "$argon2id$bad"));
-        assertFalse(hasher.verify("SuperSecret!99", "$argon2id$v=19$m=1,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
+        try (hasher) {
+            String hashed = hasher.hash("SuperSecret!99");
+            assertTrue(hashed.startsWith("$argon2id$v=19$m=19456,t=2,p=1$"));
+            assertTrue(hasher.verify("SuperSecret!99", hashed));
+            hasher.verifyDummy("SuperSecret!99");
+            assertFalse(hasher.verify(null, hashed));
+            assertFalse(hasher.verify("SuperSecret!99", null));
+            assertFalse(hasher.verify("SuperSecret!99", "no-dash-format-invalid-parts-here"));
+            assertFalse(hasher.verify("SuperSecret!99", "ZZZZ-1234"));
+            assertFalse(hasher.verify("SuperSecret!99", "$argon2id$v=99$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
+            assertFalse(hasher.verify("SuperSecret!99", "$argon2id$bad"));
+            assertFalse(hasher.verify("SuperSecret!99", "$argon2id$v=19$m=1,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
+        }
+        assertThrows(java.util.concurrent.RejectedExecutionException.class, () -> hasher.verifyDummy("after-close"));
 
         OutboxSerializer serializer = new OutboxSerializer();
         record PriceChanged(UUID id, Instant occurredOnUtc, BigDecimal price)
@@ -849,6 +852,46 @@ class CommonAndSecurityUnitTests {
         assertTrue(hasher.verify("SuperSecret!99", hashed));
         hasher.close();
         assertThrows(java.util.concurrent.RejectedExecutionException.class, () -> hasher.hash("SuperSecret!99"));
+    }
+
+    @Test
+    void continuousTracesDoNotStarveLogsOrMetrics() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String base = "http://127.0.0.1:" + server.getAddress().getPort();
+        Metrics metrics = new Metrics();
+        List<String> sent = new CopyOnWriteArrayList<>();
+        CountDownLatch traces = new CountDownLatch(5);
+        var span = new TraceContext.RecordedSpan("a", "b", "", "load", TraceContext.SpanKind.INTERNAL, 1, 2, false, null, Map.of());
+        try (OtlpHttpExporter exporter = new OtlpHttpExporter(
+                "test", base, new OutboxSerializer().objectMapper(), metrics, 100)) {
+            server.createContext("/", exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                String path = exchange.getRequestURI().getPath();
+                sent.add(path);
+                if (path.equals("/v1/traces")) {
+                    // Refill the queue before the blocked exporter can finish sending this batch.
+                    if (traces.getCount() == 5) {
+                        org.slf4j.LoggerFactory.getLogger("io.modularmonolith.test.telemetry").warn("busy collector");
+                        metrics.add(Metrics.OUTBOX_PARKED, 1, Map.of("context", "users"));
+                    }
+                    traces.countDown();
+                    if (traces.getCount() > 0) {
+                        exporter.export(span);
+                    }
+                }
+                exchange.sendResponseHeaders(200, -1);
+                exchange.close();
+            });
+            server.start();
+            exporter.start();
+            exporter.export(span);
+            assertTrue(traces.await(10, TimeUnit.SECONDS), sent.toString());
+        } finally {
+            server.stop(0);
+        }
+        List<String> busy = sent.subList(sent.indexOf("/v1/traces"), sent.lastIndexOf("/v1/traces"));
+        assertTrue(busy.contains("/v1/logs"), sent.toString());
+        assertTrue(busy.contains("/v1/metrics"), sent.toString());
     }
 
     @Test

@@ -15,6 +15,7 @@ from modular_monolith.common.web import (
     JsonDecimal,
     RequestModel,
     exact_json_body,
+    exact_json_schema,
     no_content_response,
     problem_response,
     require_permission,
@@ -82,7 +83,11 @@ class UpdateProductPriceRequest(RequestModel):
 def register_update_product_price_endpoint(
     router: APIRouter, handler: Callable[[UpdateProductPriceCommand], Awaitable[Result[None]]]
 ) -> None:
-    @router.put("/api/catalog/products/{product_id}/price", status_code=204)
+    @router.put(
+        "/api/catalog/products/{product_id}/price",
+        status_code=204,
+        openapi_extra=exact_json_schema(UpdateProductPriceRequest, "unitPrice"),
+    )
     async def update_product_price(
         product_id: UUID,
         _auth: AuthContext = Depends(require_permission(CATALOG_MODIFY)),

@@ -49,7 +49,11 @@ const isAdministration = (p: (typeof pages)[number]) => p.page === 'users' || p.
 function readSession(): AuthSession | null {
   try {
     const session: AuthSession = JSON.parse(localStorage.getItem(sessionKey) || 'null');
-    return session?.accessToken &&
+    return typeof session?.accessToken === 'string' && session.accessToken &&
+      typeof session.userId === 'string' &&
+      typeof session.email === 'string' &&
+      typeof session.firstName === 'string' &&
+      typeof session.lastName === 'string' &&
       Array.isArray(session.permissions) &&
       Array.isArray(session.roles)
       ? session

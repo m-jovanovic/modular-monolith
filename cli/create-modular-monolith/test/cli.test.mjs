@@ -90,6 +90,21 @@ async function runVerifyScriptAsync(dir, extraArgs = []) {
 
 after(() => fs.rmSync(TMP_ROOT, { recursive: true, force: true }));
 
+async function scaffoldSkeleton(runtime, prefix = "skel") {
+  const targetDir = path.join(TMP_ROOT, `${prefix}-${runtime}`);
+  await scaffoldProject({
+    targetDir,
+    projectName: `skel-${runtime}`,
+    runtime,
+    mode: "skeleton",
+    authMode: "oidc",
+    includeUi: false,
+    initGit: false,
+    fromLocal: REPO_ROOT,
+  });
+  return targetDir;
+}
+
 describe("create-modular-monolith CLI", () => {
   it("renders ASCII art banner with and without ANSI colors", () => {
     const plain = renderBanner({ color: false });
@@ -136,6 +151,21 @@ describe("create-modular-monolith CLI", () => {
       });
 
       checkProjectInstructions(targetDir);
+      if (runtime === "dotnet") {
+        const ps = fs.readFileSync(path.join(targetDir, "scripts/new-module.ps1"), "utf8");
+        assert.match(ps, /\[ValidateSet\("dotnet"\)\]/);
+        if (process.platform !== "win32") {
+          const script = path.join(targetDir, "scripts/new-module.sh");
+          await assert.rejects(execFileAsync("bash", [script]), (err) =>
+            err.stdout.includes("--runtime <dotnet>") && !err.stdout.includes("rust"));
+          await assert.rejects(execFileAsync("bash", [script, "Invoices", "--runtime", "go"]), /Only --runtime dotnet/);
+        }
+      }
+      if (runtime === "python") {
+        const lock = fs.readFileSync(path.join(targetDir, "uv.lock"), "utf8");
+        assert.match(lock, /name = "ref-python"\r?\nversion = "[^"]+"\r?\nsource = \{ editable = "\." \}/);
+        assert.doesNotMatch(lock, /name = "modular-monolith-python"/);
+      }
 
       // Must NOT leak multi-runtime folder
       assert.equal(fs.existsSync(path.join(targetDir, "runtimes")), false);
@@ -170,17 +200,7 @@ describe("create-modular-monolith CLI", () => {
     });
 
     it(`scaffolds clean single-language '${runtime}' project in skeleton mode`, async () => {
-      const targetDir = path.join(TMP_ROOT, `skel-${runtime}`);
-      await scaffoldProject({
-        targetDir,
-        projectName: `skel-${runtime}`,
-        runtime,
-        mode: "skeleton",
-        authMode: "oidc",
-        includeUi: false,
-        initGit: false,
-        fromLocal: REPO_ROOT,
-      });
+      const targetDir = await scaffoldSkeleton(runtime);
 
       assert.equal(fs.existsSync(path.join(targetDir, "DOMAIN_BRIEF.md")), true);
       assert.equal(fs.existsSync(path.join(targetDir, "infra", "keycloak", "modular-monolith-realm.json")), true);
@@ -284,7 +304,7 @@ describe("create-modular-monolith CLI", () => {
   // the same seven projects.
   describe("skeleton runtime verification", { concurrency: true, skip: !!process.env.SKIP_SKELETON_BUILDS }, () => {
     it("compiles and passes Architecture & Unit Guardrails on scaffolded .NET 11 skeleton project", async () => {
-      const skelDotnet = path.join(TMP_ROOT, "skel-dotnet");
+      const skelDotnet = await scaffoldSkeleton("dotnet", "verify");
       await runVerifyScriptAsync(
         skelDotnet,
         process.platform === "win32" ? ["-Fast", "-SkipWeb"] : ["--fast", "--skip-web"],
@@ -292,29 +312,29 @@ describe("create-modular-monolith CLI", () => {
     });
 
     it("typechecks, builds and tests the generated TypeScript skeleton", async () => {
-      const skelTs = path.join(TMP_ROOT, "skel-typescript");
+      const skelTs = await scaffoldSkeleton("typescript", "verify");
       await runVerifyScriptAsync(skelTs, process.platform === "win32" ? ["-Fast"] : ["--fast"]);
     });
 
     it("passes Go vet, AST Architecture/SQL Guardrails & Unit Tests on scaffolded Go skeleton project", async () => {
-      const skelGo = path.join(TMP_ROOT, "skel-go");
+      const skelGo = await scaffoldSkeleton("go", "verify");
       await runVerifyScriptAsync(skelGo, process.platform === "win32" ? ["-Fast"] : ["--fast"]);
     });
 
     it("passes clippy and tests on the scaffolded Rust skeleton", { skip: !HAS_CARGO && "cargo not installed" }, async () => {
-      const skelRust = path.join(TMP_ROOT, "skel-rust");
+      const skelRust = await scaffoldSkeleton("rust", "verify");
       const opts = { cwd: skelRust, maxBuffer: 50 * 1024 * 1024 };
       await execFileAsync("cargo", ["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], opts);
       await execFileAsync("cargo", ["test", "--workspace"], opts);
     });
 
     it("compiles and passes ArchUnit and unit tests on the scaffolded Java skeleton", { skip: !HAS_JDK25_MAVEN && "JDK 25+ and Maven not installed" }, async () => {
-      const skelJava = path.join(TMP_ROOT, "skel-java");
+      const skelJava = await scaffoldSkeleton("java", "verify");
       await execFileAsync("mvn", ["-B", "-q", "test"], { cwd: skelJava, maxBuffer: 50 * 1024 * 1024 });
     });
 
     it("compiles and passes Konsist and unit tests on the scaffolded Kotlin skeleton", { skip: !HAS_JDK27_GRADLE && "JDK 27+ and Gradle not installed" }, async () => {
-      const skelKotlin = path.join(TMP_ROOT, "skel-kotlin");
+      const skelKotlin = await scaffoldSkeleton("kotlin", "verify");
       await execFileAsync("gradle", ["--no-daemon", "-q", "test"], {
         cwd: skelKotlin,
         maxBuffer: 50 * 1024 * 1024,
@@ -322,7 +342,7 @@ describe("create-modular-monolith CLI", () => {
     });
 
     it("passes Python AST Architecture/SQL Guardrails & Unit Tests on scaffolded Python skeleton project", { skip: !HAS_PYTHON_ENV && "neither psycopg nor a Docker daemon available" }, async () => {
-      await runVerifyScriptAsync(path.join(TMP_ROOT, "skel-python"), process.platform === "win32" ? ["-Fast"] : ["--fast"]);
+      await runVerifyScriptAsync(await scaffoldSkeleton("python", "verify"), process.platform === "win32" ? ["-Fast"] : ["--fast"]);
     });
   });
 });

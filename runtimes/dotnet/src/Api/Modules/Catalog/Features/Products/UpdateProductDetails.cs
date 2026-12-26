@@ -65,6 +65,7 @@ internal static class UpdateProductDetailsEndpoint
 
             return result.Match(Results.NoContent, ApiResults.Problem);
         })
+        .Produces(StatusCodes.Status204NoContent)
         .RequirePermission(Permissions.ModifyCatalog)
         .WithTags(Tags.Catalog);
     }

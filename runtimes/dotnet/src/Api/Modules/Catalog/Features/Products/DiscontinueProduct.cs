@@ -48,6 +48,7 @@ internal static class DiscontinueProductEndpoint
             Result result = await handler.Handle(new DiscontinueProductCommand(id), cancellationToken);
             return result.Match(Results.NoContent, ApiResults.Problem);
         })
+        .Produces(StatusCodes.Status204NoContent)
         .RequirePermission(Permissions.ModifyCatalog)
         .WithTags(Tags.Catalog);
     }

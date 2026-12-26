@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Box,
   Check,
@@ -43,7 +43,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, {
 });
 export const date = (value: string) => dateFormat.format(new Date(value));
 export const words = (value: string) => value.replace(/([a-z])([A-Z])/g, '$1 $2');
-export const poNumber = (id: string) => 'PO-' + id.slice(0, 8).toUpperCase();
+export const poNumber = (id: string) => ('PO-' + id.slice(0, 8) + '-' + id.slice(-8)).toUpperCase();
 export const field = (form: FormData, name: string) => String(form.get(name) ?? '').trim();
 export const matches = (query: string, ...values: string[]) =>
   values.join(' ').toLowerCase().includes(query.toLowerCase().trim());
@@ -293,7 +293,7 @@ export function Listing<T>({
   const asked = useRef(false);
   // The button goes away with the last page. Focus then moves to the count, or a keyboard user would start again
   // at the top of the page.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (asked.current && document.activeElement === document.body) summary.current?.focus();
     asked.current = false;
   }, [loaded]);

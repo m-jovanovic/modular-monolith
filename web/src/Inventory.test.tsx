@@ -30,7 +30,7 @@ const cable: StockItem = {
   updatedAtUtc: date
 };
 const active: PurchaseOrder = {
-  id: 'a0000001-001',
+  id: 'a0000001-0123-7000-8999-1010aaaabbbb',
   productId: cable.productId,
   sku: cable.sku,
   productName: cable.productName,
@@ -92,7 +92,7 @@ const data: { stock: StockItem[]; movements: StockMovement[]; purchases: Purchas
   ],
   purchases: [
     active,
-    { ...active, id: 'b0000002-002', status: 'Cancelled', supplier: 'City Supply' },
+    { ...active, id: 'a0000001-0456-7000-8999-1010ccccdddd', status: 'Cancelled', supplier: 'City Supply' },
     { ...active, id: 'c0000003-003', status: 'Received', supplier: 'Depot', receivedQuantity: 12 }
   ]
 };
@@ -249,7 +249,7 @@ describe('Inventory and supplier receiving', () => {
     await user.type(dialog.getByLabelText('Supplier'), 'Allied Electric');
     await user.type(dialog.getByLabelText('Quantity ordered'), '12');
     await user.click(dialog.getByRole('button', { name: 'Create purchase order' }));
-    await waitFor(() => expect(screenProps.done).toHaveBeenCalledWith('PO-A0000001 created.'));
+    await waitFor(() => expect(screenProps.done).toHaveBeenCalledWith('PO-A0000001-AAAABBBB created.'));
     expect(fetch).toHaveBeenCalledWith(
       '/api/inventory/purchase-orders',
       expect.objectContaining({
@@ -317,7 +317,7 @@ describe('Inventory and supplier receiving', () => {
     expect(await screen.findByText('Allied Electric')).toBeVisible();
     expect(screen.queryByText('City Supply')).not.toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText('All statuses'), 'Cancelled');
-    await user.click(screen.getByRole('button', { name: 'PO-B0000002' }));
+    await user.click(screen.getByRole('button', { name: 'PO-A0000001-CCCCDDDD' }));
     const dialog = within(screen.getByRole('dialog'));
     expect(dialog.getByText('Cancelled units').nextElementSibling).toHaveTextContent('8');
     expect(dialog.queryByRole('button', { name: 'Record receipt' })).not.toBeInTheDocument();
@@ -346,7 +346,7 @@ describe('Inventory and supplier receiving', () => {
     });
     const screenProps = props();
     render(<Purchasing {...screenProps} />);
-    await user.click(await screen.findByRole('button', { name: 'PO-A0000001' }));
+    await user.click(await screen.findByRole('button', { name: 'PO-A0000001-AAAABBBB' }));
     const dialog = within(screen.getByRole('dialog'));
     expect(dialog.getByLabelText('Quantity received')).toHaveAttribute('max', '8');
     await user.type(dialog.getByLabelText('Quantity received'), '5');
@@ -359,10 +359,10 @@ describe('Inventory and supplier receiving', () => {
     await user.type(dialog.getByLabelText('Delivery reference'), 'Note 33');
     await user.click(dialog.getByRole('button', { name: 'Record receipt' }));
     await waitFor(() =>
-      expect(screenProps.done).toHaveBeenCalledWith('Receipt recorded for PO-A0000001.')
+      expect(screenProps.done).toHaveBeenCalledWith('Receipt recorded for PO-A0000001-AAAABBBB.')
     );
     expect(fetch).toHaveBeenLastCalledWith(
-      '/api/inventory/purchase-orders/a0000001-001/receive',
+      '/api/inventory/purchase-orders/a0000001-0123-7000-8999-1010aaaabbbb/receive',
       expect.objectContaining({
         method: 'POST',
         body: JSON.stringify({ quantity: 5, receiptReference: 'Note 33' })
@@ -377,7 +377,7 @@ describe('Inventory and supplier receiving', () => {
     );
     const screenProps = props();
     const { rerender } = render(<Purchasing {...screenProps} />);
-    await user.click(await screen.findByRole('button', { name: 'PO-A0000001' }));
+    await user.click(await screen.findByRole('button', { name: 'PO-A0000001-AAAABBBB' }));
     await user.click(screen.getByRole('button', { name: 'Cancel outstanding balance' }));
     expect(screen.getByText(/Cancel the remaining 8 units/)).toBeVisible();
     expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
@@ -386,13 +386,13 @@ describe('Inventory and supplier receiving', () => {
       expect(screenProps.done).toHaveBeenCalledWith('Outstanding balance cancelled.')
     );
     expect(fetch).toHaveBeenCalledWith(
-      '/api/inventory/purchase-orders/a0000001-001/cancel',
+      '/api/inventory/purchase-orders/a0000001-0123-7000-8999-1010aaaabbbb/cancel',
       expect.objectContaining({ method: 'POST' })
     );
 
     rerender(<Purchasing {...props({ can: () => false })} />);
     expect(screen.queryByRole('button', { name: 'Purchase order' })).not.toBeInTheDocument();
-    await user.click(await screen.findByRole('button', { name: 'PO-A0000001' }));
+    await user.click(await screen.findByRole('button', { name: 'PO-A0000001-AAAABBBB' }));
     expect(screen.queryByRole('button', { name: 'Record receipt' })).not.toBeInTheDocument();
   });
 });

@@ -3,8 +3,8 @@ package catalog
 import (
 	"context"
 	"fmt"
-	"log/slog"
 
+	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/features"
 )
@@ -97,32 +97,48 @@ var demoCatalog = []demoCategory{
 	},
 }
 
-// SeedDemoCatalog creates the demo categories and products when the catalog is empty. It stops at the first
-// failure.
+// SeedDemoCatalog resumes an interrupted seed without replacing an existing product or category.
 func (m *Module) SeedDemoCatalog(ctx context.Context) error {
-	existing, err := m.getCategories.Handle(ctx, features.GetCategoriesQuery{})
-	if err != nil || len(existing.Value()) > 0 {
-		return err
-	}
-	slog.InfoContext(ctx, "seeding the demo catalog")
 	for _, demo := range demoCatalog {
-		category, err := m.createCategory.Handle(ctx, demo.category)
+		id, err := m.ensureDemoCategory(ctx, demo.category)
 		if err != nil {
 			return fmt.Errorf("seed demo category %s: %w", demo.category.Slug, err)
 		}
-		if category.IsFailure() {
-			return fmt.Errorf("seed demo category %s: %w", demo.category.Slug, category.Error())
-		}
 		for _, product := range demo.products {
-			product.CategoryID = category.Value()
+			product.CategoryID = id
 			created, err := m.createProduct.Handle(ctx, product)
 			if err != nil {
 				return fmt.Errorf("seed demo product %s: %w", product.SKU, err)
 			}
-			if created.IsFailure() {
+			if created.IsFailure() && created.Error().Code != "Catalog.DuplicateSku" {
 				return fmt.Errorf("seed demo product %s: %w", product.SKU, created.Error())
 			}
 		}
 	}
 	return nil
+}
+
+func (m *Module) ensureDemoCategory(ctx context.Context, cmd features.CreateCategoryCommand) (uuid.UUID, error) {
+	created, err := m.createCategory.Handle(ctx, cmd)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if created.IsSuccess() {
+		return created.Value(), nil
+	}
+	if created.Error().Code != "Catalog.CategorySlugExists" {
+		return uuid.Nil, created.Error()
+	}
+
+	// The previous run or another instance created the category.
+	existing, err := m.getCategories.Handle(ctx, features.GetCategoriesQuery{})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	for _, category := range existing.Value() {
+		if category.Slug == cmd.Slug {
+			return uuid.Parse(category.ID)
+		}
+	}
+	return uuid.Nil, created.Error()
 }

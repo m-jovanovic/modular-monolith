@@ -2,9 +2,12 @@ package eventbus_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -16,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	amqp "github.com/rabbitmq/amqp091-go"
 
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
 )
 
@@ -62,6 +66,92 @@ func TestBuildTopicNameMatchesCanonicalConvention(t *testing.T) {
 		if got := eventbus.BuildTopicName(input); got != want {
 			t.Errorf("BuildTopicName(%q) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+func TestProducerSpansCoverDeliveryAndBrokerTimeout(t *testing.T) {
+	type span struct {
+		Kind                          int
+		TraceID, SpanID, ParentSpanID string
+		Start                         int64 `json:"startTimeUnixNano,string"`
+		End                           int64 `json:"endTimeUnixNano,string"`
+		Status                        struct {
+			Code    int
+			Message string
+		}
+	}
+	spans := make(chan span, 8)
+	collector := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/traces" {
+			return
+		}
+		var body struct {
+			ResourceSpans []struct {
+				ScopeSpans []struct{ Spans []span }
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		for _, res := range body.ResourceSpans {
+			for _, scope := range res.ScopeSpans {
+				for _, s := range scope.Spans {
+					spans <- s
+				}
+			}
+		}
+	}))
+	defer collector.Close()
+	tracer := common.NewTelemetry(common.Config{OtelHttpEndpoint: collector.URL})
+	exportCtx, stop := context.WithCancel(t.Context())
+	defer stop()
+	tracer.Start(exportCtx)
+	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	const caller = "00f067aa0ba902b7"
+	ctx := common.WithTraceParent(t.Context(), "00-"+traceID+"-"+caller+"-01")
+	subs := eventbus.NewSubscriptions()
+	eventbus.Subscribe(subs, "orders.test", "Test", func(context.Context, stockReserved) error { return nil })
+	dispatcher := eventbus.NewDispatcher(fastOptions(), tracer)
+	memory := eventbus.NewInMemoryBus(subs, dispatcher, tracer)
+	memory.Start(ctx)
+	if err := memory.Publish(ctx, newEvent()); err != nil {
+		t.Fatal(err)
+	}
+
+	offline := eventbus.NewRabbitMQBus(eventbus.RabbitMQOptions{}, subs, dispatcher, tracer)
+	timeout, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	deadline, _ := timeout.Deadline()
+	if err := offline.Publish(timeout, newEvent()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected broker timeout, got %v", err)
+	}
+	stop()
+	tracer.Wait(5 * time.Second)
+	if len(spans) != 3 {
+		t.Fatalf("got %d spans, expected two producers and one consumer", len(spans))
+	}
+	var delivered, consumed, failed span
+	for range 3 {
+		s := <-spans
+		if s.TraceID != traceID {
+			t.Fatalf("lost caller trace: %+v", s)
+		}
+		if s.Kind == common.SpanKindConsumer {
+			consumed = s
+		} else if s.Kind != common.SpanKindProducer || s.ParentSpanID != caller {
+			t.Fatalf("unexpected producer: %+v", s)
+		} else if s.Status.Code == 1 {
+			delivered = s
+		} else {
+			failed = s
+		}
+	}
+	if delivered.SpanID == "" || consumed.ParentSpanID != delivered.SpanID || delivered.Start > consumed.Start || delivered.End < consumed.End {
+		t.Fatalf("publish did not cover its delivery: %+v / %+v", delivered, consumed)
+	}
+	if failed.Status.Code != 2 || failed.Status.Message != context.DeadlineExceeded.Error() || failed.Start >= failed.End || failed.End < deadline.UnixNano() {
+		t.Fatalf("publish did not record the broker timeout: %+v", failed)
 	}
 }
 

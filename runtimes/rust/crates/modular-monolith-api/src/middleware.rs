@@ -65,19 +65,17 @@ pub(crate) async fn trace_and_auth_middleware(
     };
     let active_tp = span_ctx.to_traceparent();
 
-    let auth_outcome = resolve_auth_outcome(&state, req.headers()).await;
-
     let start_ns = unix_time_nanos();
-    let mut response = match auth_outcome {
-        Ok(auth_outcome) => {
-            req.extensions_mut().insert(auth_outcome);
-            with_trace_parent(Some(active_tp.clone()), next.run(req)).await
+    let mut response = with_trace_parent(Some(active_tp.clone()), async {
+        match resolve_auth_outcome(&state, req.headers()).await {
+            Ok(auth_outcome) => {
+                req.extensions_mut().insert(auth_outcome);
+                next.run(req).await
+            }
+            Err(error) => api_problem(error),
         }
-        Err(error) => {
-            // Inside the trace, so the logged cause carries its id.
-            with_trace_parent(Some(active_tp.clone()), async { api_problem(error) }).await
-        }
-    };
+    })
+    .await;
     let end_ns = unix_time_nanos();
 
     if let Ok(hv) = HeaderValue::from_str(&active_tp) {

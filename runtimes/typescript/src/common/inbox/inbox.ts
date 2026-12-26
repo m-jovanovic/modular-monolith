@@ -1,5 +1,6 @@
 import { type PgPool, runInSchemaTransaction } from "../database.js";
-import { buildTopicName, type IIntegrationEvent, type IIntegrationEventHandler } from "../event-bus/events.js";
+import { buildTopicName, type IIntegrationEvent, type IIntegrationEventHandler, serializeIntegrationEvent } from "../event-bus/events.js";
+import { toIsoUtc } from "../timestamps.js";
 import type { EventBusSubscriptions } from "../event-bus/subscriptions.js";
 import { runWithSpan } from "../telemetry.js";
 
@@ -49,8 +50,8 @@ export function createIdempotentIntegrationEventHandler<TEvent extends IIntegrat
                 integrationEvent.id,
                 consumerName,
                 buildTopicName(integrationEvent.eventTypeName),
-                JSON.stringify(integrationEvent),
-                integrationEvent.occurredOnUtc,
+                serializeIntegrationEvent(integrationEvent),
+                toIsoUtc(integrationEvent.occurredOnUtc),
               ],
             );
             if (claim.rows.length === 0) {

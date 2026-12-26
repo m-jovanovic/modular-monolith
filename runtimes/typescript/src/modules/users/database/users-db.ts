@@ -164,6 +164,26 @@ export class UsersTransaction {
     await insertOutboxMessages(this.tx, USERS_SCHEMA, [user], this.wakeupSignal);
   }
 
+  /** Under the user row lock, advance past any event that already used this millisecond.
+   * Looking in the outbox includes undelivered changes made by other application instances. */
+  public async nextProfileTime(user: User, now: Date): Promise<Date> {
+    const floor = new Date(Math.max(user.createdAtUtc.getTime() + 1, now.getTime()));
+    // Profile events use their occurrence time as the UUIDv7 prefix. Start the primary-key
+    // scan at that millisecond so a profile edit does not scan the whole outbox.
+    const firstId = floor.getTime().toString(16).padStart(12, "0").padEnd(32, "0");
+    const { rows } = await this.tx.client.query<{ latest: Date | null }>(
+      `SELECT max(occurred_on_utc) AS latest
+       FROM users.outbox_messages
+       WHERE id >= $3::uuid
+         AND type = 'UserProfileUpdatedDomainEvent.v1'
+         AND occurred_on_utc >= $2
+         AND content->>'userId' = $1`,
+      [user.id, floor, firstId],
+    );
+    const latest = rows[0]!.latest;
+    return latest === null ? floor : new Date(latest.getTime() + 1);
+  }
+
   /** Writes only the names and the profile event: a concurrent role change is never overwritten. */
   public async updateProfile(user: User): Promise<void> {
     await this.tx.client.query(

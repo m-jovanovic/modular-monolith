@@ -74,6 +74,7 @@ wait "${PID_BUILD}"
 
 if [ "${FAST}" = true ]; then
   echo "==> [TypeScript] Running fast verification (Architecture, Schema-per-Module, and Unit tests)..."
+  unset APP_TEST_DATABASE_URL APP_TEST_RABBITMQ_URL APP_TEST_EVENT_BUS
   npm test
 else
   if [ -n "${PG_START_PID}" ]; then

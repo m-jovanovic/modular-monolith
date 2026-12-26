@@ -102,6 +102,22 @@ describe('long lists', () => {
     expect(screen.getAllByRole('button', { name: 'ORD-50' })).toHaveLength(1);
   });
 
+  it('deduplicates pages read together when an order arrives during refresh', async () => {
+    const all = orders(100);
+    let refreshing = false;
+    await open('orders', (url) => {
+      if (!url.startsWith('/api/orders?')) return undefined;
+      const inserted = refreshing && pageOf(url) === '2';
+      return pagedResponse(url, inserted ? [{ ...all[0], id: 'new', orderNumber: 'ORD-NEW' }, ...all] : all);
+    });
+    click('Load more');
+    await screen.findByText('100 of 100 sales orders');
+    refreshing = true;
+    click('Refresh workspace');
+    await screen.findByText('99 of 101 sales orders');
+    expect(screen.getAllByRole('button', { name: 'ORD-50' })).toHaveLength(1);
+  });
+
   it('misses no row when others leave the list between two pages', async () => {
     const all = orders(170);
     let left = 0;
@@ -126,6 +142,23 @@ describe('long lists', () => {
       fireEvent.click(more);
     });
     await waitFor(() => expect(screen.getByText('70 of 70 sales orders')).toHaveFocus());
+  });
+
+  it('keeps the new focus if the user moves away while the last page is loading', async () => {
+    const lastPage = gate();
+    await open('orders', (url) => {
+      if (!url.startsWith('/api/orders?')) return undefined;
+      const answer = pagedResponse(url, orders(70));
+      return pageOf(url) === '2' ? lastPage.pass().then(() => answer) : answer;
+    });
+    const more = screen.getByRole('button', { name: 'Load more' });
+    more.focus();
+    fireEvent.click(more);
+    const filter = screen.getByLabelText('Search sales orders');
+    filter.focus();
+    await lastPage.open();
+    expect(await screen.findByText('70 of 70 sales orders')).toBeVisible();
+    expect(filter).toHaveFocus();
   });
 
   it('keeps the loaded rows when a page fails and retries that page only', async () => {

@@ -53,6 +53,12 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
     {
         public void EmitPoison(Guid id) => Raise(new PoisonDomainEvent(id, DateTime.UtcNow));
 
+        public void EmitPoisonBeforePeer(Guid id, DateTime now)
+        {
+            Raise(new PoisonDomainEvent(id, now.AddSeconds(-29)));
+            Raise(new RelayedDomainEvent(Guid.CreateVersion7(), now.AddSeconds(-28), 0));
+        }
+
         public void Emit(int count)
         {
             DateTime start = DateTime.UtcNow.AddMinutes(-1);
@@ -417,11 +423,16 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
         }
     }
 
-    [Fact]
-    public async Task ParkedMessage_IsListedAndCounted_AndRetriedWithoutRepeatingTheHandlersThatRan()
+    private sealed class BatchClock(DateTimeOffset now) : TimeProvider
     {
-        long parkedCount = 0;
-        using MeterListener listener = new();
+        public override DateTimeOffset GetUtcNow() => now;
+
+        public void Advance(TimeSpan elapsed) => now += elapsed;
+    }
+
+    private static MeterListener ListenForParked(Action<long> record)
+    {
+        MeterListener listener = new();
         listener.InstrumentPublished = (instrument, meterListener) =>
         {
             if (instrument is { Name: "outbox.parked", Unit: "{message}", Meter.Name: OutboxTelemetry.MeterName })
@@ -433,10 +444,51 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
         {
             if (tags.ToArray().Contains(new KeyValuePair<string, object?>("context", nameof(RelayDbContext))))
             {
-                Interlocked.Add(ref parkedCount, value);
+                record(value);
             }
         });
         listener.Start();
+        return listener;
+    }
+
+    [Fact]
+    public async Task ParkedMetric_UsesTheAttemptPersistedAfterTheBatchFinishes()
+    {
+        long parkedCount = 0;
+        using MeterListener listener = ListenForParked(value => Interlocked.Add(ref parkedCount, value));
+        BatchClock clock = new(DateTimeOffset.UtcNow);
+        Probe probe = new(1, requireOverlap: false)
+        {
+            BeforeRelay = (_, _) =>
+            {
+                // The first message failed at age 29s. Its peer completes after the 30s retry boundary.
+                clock.Advance(TimeSpan.FromSeconds(2));
+                return Task.CompletedTask;
+            }
+        };
+        using IHost host = await StartHostAsync(
+            probe, outboxWorkers: 1, consumerConcurrency: 1, maxAttempts: 2, retryDelaySeconds: 30, clock: clock);
+        try
+        {
+            Guid id = Guid.CreateVersion7();
+            await EmitAsync(host, relay => relay.EmitPoisonBeforePeer(id, clock.GetUtcNow().UtcDateTime));
+            FailedOutboxMessage parked = await WaitForParkedAsync(host);
+            Assert.Equal(id, parked.Id);
+            Assert.Equal(2, parked.Attempts);
+            Assert.Equal(1, host.Services.GetRequiredService<PoisonState>().BrokenCalls);
+            Assert.Equal(1, Interlocked.Read(ref parkedCount));
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ParkedMessage_IsListedAndCounted_AndRetriedWithoutRepeatingTheHandlersThatRan()
+    {
+        long parkedCount = 0;
+        using MeterListener listener = ListenForParked(value => Interlocked.Add(ref parkedCount, value));
 
         using IHost host = await StartHostAsync(new Probe(0, requireOverlap: false), outboxWorkers: 1, consumerConcurrency: 1, maxAttempts: 2);
         try
@@ -446,7 +498,7 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
             Guid id = Guid.CreateVersion7();
             await EmitAsync(host, relay => relay.EmitPoison(id));
 
-            FailedOutboxMessage parked = await WaitForParkedAsync(recovery);
+            FailedOutboxMessage parked = await WaitForParkedAsync(host);
             Assert.Equal(id, parked.Id);
             Assert.Equal("Relay", parked.Module);
             Assert.Equal("PoisonDomainEvent.v1", parked.Type);
@@ -459,7 +511,7 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
 
             // The retry starts at attempt 1, so with 2 attempts one more failure parks the message again.
             Assert.True((await recovery.RetryAsync("rELAY", id)).IsSuccess);
-            Assert.Equal(id, (await WaitForParkedAsync(recovery)).Id);
+            Assert.Equal(id, (await WaitForParkedAsync(host)).Id);
             Assert.Equal((1, 3), (state.HealthyCalls, state.BrokenCalls));
             Assert.Equal(2, Interlocked.Read(ref parkedCount));
 
@@ -480,13 +532,15 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
         }
     }
 
-    private static async Task<FailedOutboxMessage> WaitForParkedAsync(OutboxRecovery recovery)
+    private static async Task<FailedOutboxMessage> WaitForParkedAsync(IHost host)
     {
+        OutboxRecovery recovery = host.Services.GetRequiredService<OutboxRecovery>();
+        OutboxActivityTracker tracker = host.Services.GetRequiredService<OutboxActivityTracker>();
         using CancellationTokenSource timeout = new(TestTimeout);
         while (true)
         {
             FailedOutboxMessage? message = (await recovery.ListFailedAsync(timeout.Token)).SingleOrDefault();
-            if (message is { IsParked: true })
+            if (message is { IsParked: true } && !tracker.IsBusy)
             {
                 return message;
             }
@@ -523,7 +577,8 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
         }
     }
 
-    private async Task<IHost> StartHostAsync(Probe probe, int outboxWorkers, int consumerConcurrency, int maxAttempts = 10)
+    private async Task<IHost> StartHostAsync(
+        Probe probe, int outboxWorkers, int consumerConcurrency, int maxAttempts = 10, int retryDelaySeconds = 0, TimeProvider? clock = null)
     {
         DefaultTypeMap.MatchNamesWithUnderscores = true;
 
@@ -533,7 +588,7 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
         {
             ["Outbox:Workers"] = outboxWorkers.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["Outbox:MaxAttempts"] = maxAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            ["Outbox:RetryDelaySeconds"] = "0",
+            ["Outbox:RetryDelaySeconds"] = retryDelaySeconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["EventBus:ConsumerConcurrency"] = consumerConcurrency.ToString(System.Globalization.CultureInfo.InvariantCulture)
         });
 
@@ -546,6 +601,7 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
         builder.Services.AddEventBus(builder.Configuration);
         builder.Services.AddModuleDatabase<RelayDbContext>("Relay", "relay");
 
+        builder.Services.AddSingleton(clock ?? TimeProvider.System);
         builder.Services.AddSingleton(probe);
         builder.Services.AddScoped<IDomainEventHandler<RelayedDomainEvent>, RelayedDomainEventHandler>();
         builder.Services.AddSingleton<PoisonState>();

@@ -42,8 +42,8 @@ export class UpdateUserProfileCommandHandler {
         return Result.fail(UserErrors.notFound(command.userId));
       }
 
-      // The clock is read under the user's row lock, so two updates of one user get timestamps in commit order.
-      user.updateProfile(command.firstName, command.lastName, this.deps.clock());
+      const occurredOnUtc = await tx.nextProfileTime(user, this.deps.clock());
+      user.updateProfile(command.firstName, command.lastName, occurredOnUtc);
       await tx.updateProfile(user);
       return Result.ok();
     });

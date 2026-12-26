@@ -66,3 +66,34 @@ func TestCatalogEndpointsAgainstAnEmptyDatabase(t *testing.T) {
 		{http.MethodPost, "/api/catalog/products/" + id + "/discontinue", ""},
 	})
 }
+
+func TestInterruptedDemoCatalogSeedResumesWithoutRewritingData(t *testing.T) {
+	ctx := t.Context()
+	pool := moduletest.IsolatedDatabase(t, "catalog_seed")
+	if err := catalog.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	mod := catalog.New(pool, common.Clock(common.SystemClock), moduletest.NewBus(), nil, moduletest.Outbox)
+	id := uuid.New()
+	if _, err := pool.Exec(ctx, "INSERT INTO catalog.categories (id, slug, name, description, created_at_utc) VALUES ($1,'compute-nodes','Customized','',now())", id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "ALTER TABLE catalog.products ADD CONSTRAINT reject_demo CHECK (sku <> 'GPU-MOD-H200')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mod.SeedDemoCatalog(ctx); err == nil {
+		t.Fatal("a product write failure must stop seeding")
+	}
+	if _, err := pool.Exec(ctx, "ALTER TABLE catalog.products DROP CONSTRAINT reject_demo"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := mod.SeedDemoCatalog(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var total, attached int
+		if err := pool.QueryRow(ctx, "SELECT COUNT(*), COUNT(*) FILTER (WHERE c.name = 'Customized' AND c.id = $1) FROM catalog.products p JOIN catalog.categories c ON c.id = p.category_id", id).Scan(&total, &attached); err != nil || total != 6 || attached != 2 {
+			t.Fatalf("expected six products, two on the original category: %d, %d (%v)", total, attached, err)
+		}
+	}
+}

@@ -50,10 +50,15 @@ export default function Catalog({ version, token, can, done }: ScreenProps) {
   const [active, setActive] = useState<Product | 'category' | 'new' | null>(null);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('');
-  const [category, setCategory] = useState('');
+  const [categoryId, setCategoryId] = useState('');
   const categories = useList('categories', version, () => onePage(api.getCategories()));
   const categoryRows = categories.loaded?.rows ?? [];
-  const categoryId = categoryRows.find((c) => c.name === category)?.id;
+  const names = new Map<string, number>();
+  for (const c of categoryRows) names.set(c.name, (names.get(c.name) ?? 0) + 1);
+  const options = categoryRows.map((c) => ({
+    id: c.id,
+    label: names.get(c.name) === 1 ? c.name : c.name + ' (' + c.slug + ')'
+  }));
   const search = query.trim();
   const list = useList(
     'products',
@@ -66,11 +71,11 @@ export default function Catalog({ version, token, can, done }: ScreenProps) {
     (p) =>
       matches(query, p.name, p.sku) &&
       (!status || p.status === status) &&
-      (!category || p.categoryName === category)
+      (!categoryId || p.categoryId === categoryId)
   );
   // The API searches names and SKUs. A term that names a category leads to its filter.
   const named = search
-    ? categoryRows.filter((c) => c.name !== category && matches(search, c.name)).slice(0, 5)
+    ? options.filter((c) => c.id !== categoryId && matches(search, c.label)).slice(0, 5)
     : [];
   const selected = active && typeof active === 'object' ? latest(list, active) : null;
   const finish = closeOnSuccess(() => setActive(null), done);
@@ -102,12 +107,12 @@ export default function Catalog({ version, token, can, done }: ScreenProps) {
             change={setStatus}
             options={['Active', 'Draft', 'Discontinued']}
           />
-          <Filter
-            label="All categories"
-            value={category}
-            change={setCategory}
-            options={categoryRows.map((c) => c.name)}
-          />
+          <select aria-label="All categories" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+            <option value="">All categories</option>
+            {options.map((c) => (
+              <option key={c.id} value={c.id}>{c.label}</option>
+            ))}
+          </select>
         </div>
         {named.length > 0 && (
           <div className="toolbar suggestions">
@@ -117,11 +122,11 @@ export default function Catalog({ version, token, can, done }: ScreenProps) {
                 key={c.id}
                 className="secondary"
                 onClick={() => {
-                  setCategory(c.name);
+                  setCategoryId(c.id);
                   setQuery('');
                 }}
               >
-                {c.name}
+                {c.label}
               </button>
             ))}
           </div>
@@ -215,9 +220,9 @@ export default function Catalog({ version, token, can, done }: ScreenProps) {
               <label>
                 Category
                 <select name="categoryId" required>
-                  {categoryRows.map((c) => (
+                  {options.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name}
+                      {c.label}
                     </option>
                   ))}
                 </select>

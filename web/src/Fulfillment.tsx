@@ -199,7 +199,7 @@ function OrderDetail({ order, ...props }: ScreenProps & { order: Order }) {
             done={props.done}
             save={async (f) => {
               await api.cancelOrder(order.id, field(f, 'reason'), props.token);
-              return order.orderNumber + ' cancelled.';
+              return 'Cancellation requested for ' + order.orderNumber + '.';
             }}
           >
             <label>

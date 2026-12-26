@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -148,7 +149,11 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 	}
 
 	// A value that cannot be read stops startup and names the setting.
-	for key, bad := range map[string]string{"Database__ApplyMigrationsOnStartup": "notabool", "EventBus__ChannelCapacity": "1.5"} {
+	for key, bad := range map[string]string{
+		"Database__ApplyMigrationsOnStartup":       "notabool",
+		"EventBus__ChannelCapacity":                "1.5",
+		"Authentication__Oidc__AutoProvisionUsers": "flase",
+	} {
 		t.Setenv(key, bad)
 		if _, err := common.LoadConfigFromEnv(); err == nil || !strings.Contains(err.Error(), key) {
 			t.Fatalf("expected %s=%s to be refused by name, got %v", key, bad, err)
@@ -509,8 +514,8 @@ func TestClockCacheSignalAndTelemetry(t *testing.T) {
 		OtelEndpoint:    "http://otel:4317",
 		OtelProtocol:    "grpc",
 	})
-	if !grpcOnly.Enabled() || grpcOnly.DisplayEndpoint() == nil || *grpcOnly.DisplayEndpoint() != "http://otel:4317" {
-		t.Fatal("expected grpc endpoint to populate DisplayEndpoint")
+	if grpcOnly.Enabled() || grpcOnly.DisplayEndpoint() == nil || *grpcOnly.DisplayEndpoint() != "http://otel:4317" {
+		t.Fatal("grpc endpoint should be visible without enabling the HTTP exporter")
 	}
 
 	// HTTP OTLP export against httptest server (both /v1/traces suffix and batch flush + cancel flush)
@@ -557,5 +562,26 @@ func TestClockCacheSignalAndTelemetry(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if received.Load() < 1 {
 		t.Fatalf("expected OTLP server to receive at least 1 batch, got %d", received.Load())
+	}
+}
+
+func TestDatabaseURLQuotedSettings(t *testing.T) {
+	raw := `Host=db;User Id='alice;owner';Pwd=" a;Host=other;""secret"" ";Database=app`
+	got, err := common.ParseDatabaseURL(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	password, _ := u.User.Password()
+	if u.Hostname() != "db" || u.User.Username() != "alice;owner" || password != ` a;Host=other;"secret" ` || u.Path != "/app" {
+		t.Fatalf("quoted settings did not round trip: %s", got)
+	}
+	for _, bad := range []string{"broken", "unknown=ignored", "Host=db;Pwd='secret;Host=other", "Host=db;Pwd='secret'junk"} {
+		if _, err := common.ParseDatabaseURL(bad); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Fatal("invalid settings must be rejected without logging their values")
+		}
 	}
 }

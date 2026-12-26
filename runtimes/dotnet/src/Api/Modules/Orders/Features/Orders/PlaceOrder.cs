@@ -239,6 +239,7 @@ internal static class PlaceOrderEndpoint
                 orderId => Results.Created($"/api/orders/{orderId}", new { orderId }),
                 ApiResults.Problem);
         })
+        .Produces(StatusCodes.Status201Created)
         .RequirePermission(Permissions.CreateOrders)
         .WithTags(Tags.Orders);
     }

@@ -376,7 +376,8 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
     OutboxWorkerCount workerCount,
     IOptions<OutboxOptions> options,
     IOptions<EventBusOptions> eventBusOptions,
-    ILogger<ModuleOutboxProcessor<TDbContext>> logger) : BackgroundService
+    ILogger<ModuleOutboxProcessor<TDbContext>> logger,
+    TimeProvider? timeProvider = null) : BackgroundService
     where TDbContext : DbContext
 {
     private const int BatchSize = 25;
@@ -694,7 +695,7 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
     /// </summary>
     private async Task CompleteBatchAsync(DbSession session, DispatchOutcome[] outcomes, CancellationToken cancellationToken)
     {
-        Guid[] processedIds = [.. outcomes.Where(o => o.Error is null).Select(o => o.Message.Id)];
+        Guid[] processedIds = [.. outcomes.Where(o => o.Failure is null).Select(o => o.Message.Id)];
         (Guid MessageId, string Handler)[] handled =
             [.. outcomes.SelectMany(o => o.HandlersThatRan.Select(handler => (o.Message.Id, handler)))];
 
@@ -714,10 +715,13 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
 
         foreach (DispatchOutcome outcome in outcomes)
         {
-            if (outcome.Error is string error)
+            if (outcome.Failure is Exception failure)
             {
-                DateTime now = DateTime.UtcNow;
+                DateTime now = (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime;
                 (int attempts, TimeSpan delay) = _options.NextAttempt(outcome.Message.AttemptCount, now - outcome.Message.OccurredOnUtc);
+                // PostgreSQL counts Unicode characters and rejects NUL, even in a stored exception message.
+                string error = string.Concat(failure.Message.EnumerateRunes().Take(2000)
+                    .Select(rune => rune.Value == 0 ? "�" : rune.ToString()));
                 await session.ExecuteAsync(
                     FailedSql,
                     new
@@ -728,14 +732,15 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                         NextAttemptOnUtc = now + delay
                     },
                     cancellationToken);
+                session.AfterCommit(() => RecordFailure(outcome.Message, failure, attempts));
             }
         }
 
         if (processedIds.Length > 0)
         {
-            OutboxTelemetry.DispatchedCounter.Add(
+            session.AfterCommit(() => OutboxTelemetry.DispatchedCounter.Add(
                 processedIds.Length,
-                new KeyValuePair<string, object?>("context", typeof(TDbContext).Name));
+                new KeyValuePair<string, object?>("context", typeof(TDbContext).Name)));
         }
     }
 
@@ -787,31 +792,30 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            int attempt = _options.NextAttempt(message.AttemptCount, DateTime.UtcNow - message.OccurredOnUtc).Attempts;
-            // PostgreSQL counts Unicode characters and rejects NUL. Recording a failure must not
-            // roll back other messages in the batch, even for malformed exception text.
-            string error = string.Concat(ex.Message.EnumerateRunes().Take(2000)
-                .Select(rune => rune.Value == 0 ? "\uFFFD" : rune.ToString()));
             activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
-            OutboxTelemetry.FailedCounter.Add(1, new KeyValuePair<string, object?>("context", contextName));
-            if (attempt >= _options.MaxAttempts)
-            {
-                OutboxTelemetry.ParkedCounter.Add(1, new KeyValuePair<string, object?>("context", contextName));
-            }
-
-            logger.LogError(
-                ex,
-                "Failed outbox message {MessageId} ({MessageType}) in {DbContextName}, attempt {Attempt}/{MaxAttempts}.",
-                message.Id,
-                message.Type,
-                contextName,
-                attempt,
-                _options.MaxAttempts);
-
-            return new DispatchOutcome(message, handlersThatRan, error);
+            return new DispatchOutcome(message, handlersThatRan, ex);
         }
     }
 
+    private void RecordFailure(OutboxMessage message, Exception failure, int attempt)
+    {
+        string contextName = typeof(TDbContext).Name;
+        OutboxTelemetry.FailedCounter.Add(1, new KeyValuePair<string, object?>("context", contextName));
+        if (attempt >= _options.MaxAttempts)
+        {
+            OutboxTelemetry.ParkedCounter.Add(1, new KeyValuePair<string, object?>("context", contextName));
+        }
+
+        logger.LogError(
+            failure,
+            "Failed outbox message {MessageId} ({MessageType}) in {DbContextName}, attempt {Attempt}/{MaxAttempts}.",
+            message.Id,
+            message.Type,
+            contextName,
+            attempt,
+            _options.MaxAttempts);
+    }
+
     /// <summary>What one dispatched message writes back: the handlers that ran, and the error when one failed.</summary>
-    private sealed record DispatchOutcome(OutboxMessage Message, IReadOnlyList<string> HandlersThatRan, string? Error);
+    private sealed record DispatchOutcome(OutboxMessage Message, IReadOnlyList<string> HandlersThatRan, Exception? Failure);
 }

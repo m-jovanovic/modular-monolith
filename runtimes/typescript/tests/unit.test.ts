@@ -10,11 +10,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
 import pg from "pg";
 import { pooledRandomBytes } from "../src/common/random.js";
-import { toIsoUtc } from "../src/common/timestamps.js";
+import { parseEventTimestamp, toIsoUtc } from "../src/common/timestamps.js";
 import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
 import { INT32_MAX, isValidEmail, isValidUuid, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
 import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
-import { buildTopicName, type IEventBus, type IIntegrationEvent } from "../src/common/event-bus/events.js";
+import { buildTopicName, type IEventBus, type IIntegrationEvent, serializeIntegrationEvent } from "../src/common/event-bus/events.js";
 import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, Money, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
@@ -468,6 +468,11 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(defaults.seedDemoData, true);
     assert.equal(defaults.corsAllowedOrigins.length, 4);
     assert.equal(defaults.otel.otlpEndpoint, null);
+    const grpc = {
+      ASPNETCORE_ENVIRONMENT: "Development", OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel:4317", OTEL_EXPORTER_OTLP_PROTOCOL: "gRPC",
+    };
+    assert.equal(loadAppConfig(grpc).otel.otlpEndpoint, null);
+    assert.equal(loadAppConfig({ ...grpc, OTEL_EXPORTER_OTLP_HTTP_ENDPOINT: "http://otel:4318" }).otel.otlpEndpoint, "http://otel:4318");
 
     const development = { ASPNETCORE_ENVIRONMENT: "Development" };
     for (const off of ["false", "0", "No", "OFF"]) {
@@ -1118,7 +1123,13 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     // The event goes through the outbox as JSON and is published with the user's email, named as in user-registered.
     const raised = user.domainEvents[0];
     assert.ok(raised);
-    const restored = createUsersOutboxSerializer().deserialize(outboxWireName(raised.eventType), JSON.stringify(raised));
+    const serializer = createUsersOutboxSerializer();
+    const restored = serializer.deserialize(outboxWireName(raised.eventType), JSON.stringify(raised));
+    for (const name of ["UserRegistered", "UserProfileUpdated"]) {
+      const occurredOnUtc = "2026-12-10T10:00:00.123456Z";
+      const event = serializer.deserialize(name + "DomainEvent.v1", JSON.stringify({ ...raised, occurredOnUtc }));
+      assert.equal(toIsoUtc(event.occurredOnUtc), occurredOnUtc);
+    }
     const published: IIntegrationEvent[] = [];
     const capturingBus = { publish: async (event: IIntegrationEvent) => void published.push(event) } as unknown as IEventBus;
     await createUserProfileUpdatedDomainEventHandler({ eventBus: capturingBus }).handle(restored as UserProfileUpdatedDomainEvent);
@@ -1530,6 +1541,17 @@ describe("Pooled random bytes and PostgreSQL timestamps", () => {
       ["2026-12-14 01:44:32.000007+05:30", "2026-12-13T20:14:32.000007Z"],
     ] as const) {
       assert.equal(toIsoUtc(parse(text)), iso, text);
+    }
+  });
+
+  it("preserves distinct instants within a millisecond through broker serialization and decoding", () => {
+    const eventTypeName = "UserProfileUpdatedIntegrationEvent";
+    const subscriptions = new EventBusSubscriptions();
+    subscriptions.subscribe({ eventTypeName, name: "profiles", handler: { handlerTypeName: "profiles", async handle() {} } });
+    const subscriber = subscriptions.byName("profiles")!;
+    for (const instant of ["2026-12-10T10:00:00.123456Z", "2026-12-10T10:00:00.123789Z"]) {
+      const body = serializeIntegrationEvent({ id: newUuid(), eventTypeName, occurredOnUtc: parseEventTimestamp(instant) });
+      assert.equal(toIsoUtc(subscriber.decode(body).occurredOnUtc), instant);
     }
   });
 });

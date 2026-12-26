@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using Dapper;
@@ -105,7 +106,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
         }
 
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
-        await VerifyRevenuePerCurrencyAsync(runtime, anonClient.BaseAddress!, anonClient, db, admin, categories[0].Id);
+        await VerifyRevenuePerCurrencyAsync(anonClient.BaseAddress!, anonClient, db, admin, categories[0].Id);
     }
 
     /// <summary>
@@ -113,7 +114,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
     /// EUR 10 order, and sees USD 20 and EUR 10.
     /// </summary>
     private static async Task VerifyRevenuePerCurrencyAsync(
-        string runtime, Uri baseUri, HttpClient anonClient, NpgsqlConnection db, HttpClient admin, Guid categoryId)
+        Uri baseUri, HttpClient anonClient, NpgsqlConnection db, HttpClient admin, Guid categoryId)
     {
         string email = $"revenue-{Guid.NewGuid():N}"[..20] + "@example.com";
         using (HttpResponseMessage registered = await anonClient.PostAsJsonAsync("/api/users/register",
@@ -137,9 +138,18 @@ public sealed partial class PolyglotRuntimeConformanceTests
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
         OrdersOverviewDto overview = (await customer.GetFromJsonAsync<OrdersOverviewDto>("/api/orders/overview"))!;
         Assert.Equal(3, overview.ConfirmedCount);
-        string revenue = string.Join(", ", overview.ConfirmedRevenueByCurrency.Select(r => $"{r.Currency} {r.Amount:0.00}"));
-        Assert.True(revenue == "EUR 10.00, USD 20.00",
-            $"[{runtime}] Confirmed revenue must be grouped by currency and sorted by it: expected [EUR 10.00, USD 20.00], got [{revenue}].");
+        // A runner with a decimal comma must check the same ordered, numeric totals.
+        CultureInfo previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+            CurrencyAmountDto[] expected = [new("EUR", 10m), new("USD", 20m)];
+            Assert.Equal(expected, overview.ConfirmedRevenueByCurrency);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
     }
 
     private static async Task<Guid> CreateProductAsync(

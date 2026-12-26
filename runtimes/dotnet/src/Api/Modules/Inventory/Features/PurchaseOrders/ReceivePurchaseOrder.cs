@@ -101,6 +101,7 @@ internal static class ReceivePurchaseOrderEndpoint
                 new ReceivePurchaseOrderCommand(id, request.Quantity, request.ReceiptReference?.Trim() ?? string.Empty), cancellationToken);
             return result.Match(Results.NoContent, ApiResults.Problem);
         })
+        .Produces(StatusCodes.Status204NoContent)
         .RequirePermission(Permissions.ModifyInventory)
         .WithTags(Tags.Inventory);
     }

@@ -373,10 +373,10 @@ export function looksLikeSql(value) {
 // Keep newlines so a multi-statement SQL file points to the offending relation.
 function cleanSql(value) {
   const cleaned = value.replace(/\\"/g, '"')
-    // An escaped line break ends a comment and separates words, like a real one.
-    .replace(/--(?:(?!\\n)[^\n])*/g, (m) => " ".repeat(m.length))
+    // Match literals and comments in one pass. A double dash inside a quoted value is data.
+    .replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|--(?:(?!\\[nr])[^\r\n])*|\/\*[\s\S]*?\*\//g,
+      (m) => m.startsWith('"') ? m : m.replace(/[^\n]/g, " "))
     .replace(/\\[nrt]/g, "  ")
-    .replace(/'(?:''|[^'])*'|--[^\n]*|\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
     .replace(/\b(?:for\s+(?:no\s+key\s+)?(?:update|share)|do\s+update|is\s+(?:not\s+)?distinct\s+from)\b/gi,
       (m) => m.replace(/[^\n]/g, " "));
   return blankFunctionFrom(cleaned)

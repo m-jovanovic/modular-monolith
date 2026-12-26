@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ $# -lt 1 ]; then
-  echo "Usage: ./scripts/new-module.sh <ModuleName> [schema_name] [SolutionPrefix] [--runtime <dotnet|rust|go|typescript|python|java|kotlin>]"
+  runtimes=dotnet
+  if [ -f "$REPO_ROOT/scripts/PolyglotCli.cs" ]; then runtimes='dotnet|rust|go|typescript|python|java|kotlin'; fi
+  echo "Usage: ./scripts/new-module.sh <ModuleName> [schema_name] [SolutionPrefix] [--runtime <$runtimes>]"
   exit 1
 fi
 
@@ -21,8 +24,11 @@ MODULE_NAME="$1"
 SCHEMA_NAME="${2:-$(echo "$MODULE_NAME" | sed -E 's/([a-z0-9])([A-Z])/\1_\2/g' | tr '[:upper:]' '[:lower:]')}"
 PREFIX="${3:-ModularMonolith}"
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ "$RUNTIME" != "dotnet" ]; then
+  if [ ! -f "$REPO_ROOT/scripts/PolyglotCli.cs" ]; then
+    echo "Only --runtime dotnet is available in this project." >&2
+    exit 2
+  fi
   cd "$REPO_ROOT"
   exec dotnet run scripts/PolyglotCli.cs -- scaffold "$MODULE_NAME" "$SCHEMA_NAME" --runtime "$RUNTIME"
 fi

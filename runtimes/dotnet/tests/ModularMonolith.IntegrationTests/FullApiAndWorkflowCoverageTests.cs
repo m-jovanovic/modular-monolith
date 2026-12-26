@@ -35,6 +35,25 @@ namespace ModularMonolith.IntegrationTests;
 
 public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory factory) : IClassFixture<ModularMonolithWebAppFactory>
 {
+    [Theory]
+    [InlineData("0", "login")]
+    [InlineData("-2", "register")]
+    public async Task AuthRateLimit_ReportsTheEffectiveWindow(string seconds, string route)
+    {
+        await using WebApplicationFactory<Program> app = factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("RateLimiting:AuthPermitLimit", "1");
+            builder.UseSetting("RateLimiting:AuthWindowSeconds", seconds);
+        });
+        using HttpClient client = app.CreateClient();
+        string path = $"/api/users/{route}";
+        using HttpResponseMessage first = await client.PostAsJsonAsync(path, new { email = "invalid" });
+        Assert.Equal(HttpStatusCode.BadRequest, first.StatusCode);
+        using HttpResponseMessage limited = await client.PostAsJsonAsync(path, new { email = "invalid" });
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+        Assert.Equal(TimeSpan.FromSeconds(1), limited.Headers.RetryAfter?.Delta);
+    }
+
     [Fact]
     public async Task SystemEndpoints_ReturnArchitectureDemoPersonasAndEnforceRbacOnDeadLetterReplay()
     {
@@ -247,12 +266,67 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         Assert.Equal(title, problem.RootElement.GetProperty("title").GetString());
         string section = status switch
         {
+            HttpStatusCode.BadRequest => "6.5.1",
             HttpStatusCode.NotFound => "6.5.4",
             HttpStatusCode.Conflict => "6.5.8",
             _ => "6.6.4"
         };
         Assert.Equal($"https://tools.ietf.org/html/rfc7231#section-{section}", problem.RootElement.GetProperty("type").GetString());
         return problem.RootElement.TryGetProperty("detail", out JsonElement detail) ? detail.GetString()! : string.Empty;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Login_UsesCurrentStatusRolesAndPermissionsAfterVerification(bool deactivate)
+    {
+        using HttpClient client = factory.CreateClient();
+        string email = $"login-race-{Guid.NewGuid():N}@example.test";
+        var credentials = new { email, password = "Demo!Race1234", firstName = "Login", lastName = "Race" };
+        using HttpResponseMessage registered = await client.PostAsJsonAsync("/api/users/register", credentials);
+        Assert.Equal(HttpStatusCode.Created, registered.StatusCode);
+        await factory.WaitForAsyncProcessingAsync();
+
+        await using NpgsqlConnection connection = await factory.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
+        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync();
+        // Hold the grant lookup until the change commits, after the password has already been checked.
+        await connection.ExecuteAsync("LOCK TABLE users.role_permissions IN ACCESS EXCLUSIVE MODE", transaction: transaction);
+        var login = new { email, credentials.password };
+        Task<HttpResponseMessage> pending = client.PostAsJsonAsync("/api/users/login", login);
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        while (!await connection.ExecuteScalarAsync<bool>(
+            """
+            SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'users.role_permissions'::regclass
+                           AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))
+            """, transaction: transaction))
+        {
+            await Task.Delay(10, timeout.Token);
+        }
+
+        string change = deactivate
+            ? "UPDATE users.users SET is_active = FALSE WHERE email = @email"
+            : "UPDATE users.user_roles SET role_name = 'CatalogManager' WHERE user_id = (SELECT id FROM users.users WHERE email = @email)";
+        Assert.Equal(1, await connection.ExecuteAsync(change, new { email }, transaction));
+        await transaction.CommitAsync();
+        using HttpResponseMessage response = await pending;
+        if (!deactivate)
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            AuthTokenResponse auth = (await response.Content.ReadFromJsonAsync<AuthTokenResponse>())!;
+            Assert.Equal("CatalogManager", Assert.Single(auth.Roles));
+            Assert.Contains("catalog:modify", auth.Permissions);
+            JsonWebToken token = new(auth.AccessToken);
+            Assert.Equal("CatalogManager", Assert.Single(token.Claims, c => c.Type == ClaimTypes.Role).Value);
+            return;
+        }
+
+        await AssertProblemAsync(response, HttpStatusCode.BadRequest, "Users.Deactivated");
+        await connection.ExecuteAsync("UPDATE users.users SET is_active = TRUE WHERE email = @email", new { email });
+        await connection.ExecuteAsync(
+            "DELETE FROM users.user_roles WHERE user_id = (SELECT id FROM users.users WHERE email = @email)", new { email });
+        using HttpResponseMessage active = await client.PostAsJsonAsync("/api/users/login", login);
+        Assert.Equal(HttpStatusCode.OK, active.StatusCode);
+        Assert.Empty((await active.Content.ReadFromJsonAsync<AuthTokenResponse>())!.Permissions);
     }
 
     [Fact]

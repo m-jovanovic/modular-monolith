@@ -1,4 +1,5 @@
 import { Money } from "../../../common/domain/index.js";
+import { toIsoUtc } from "../../../common/timestamps.js";
 import { isUniqueViolation, type PgPool, type SchemaTransactionContext, runInSchemaTransaction } from "../../../common/database.js";
 import { Customer, Order, type OrderStatus } from "../domain/index.js";
 import { type OutboxWakeupSignal, insertOutboxMessages } from "../../../common/outbox/outbox.js";
@@ -136,7 +137,7 @@ export class OrdersTransaction {
        SET email = EXCLUDED.email, first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name,
            profile_updated_at_utc = EXCLUDED.profile_updated_at_utc
        WHERE c.profile_updated_at_utc IS NULL OR c.profile_updated_at_utc <= EXCLUDED.profile_updated_at_utc`,
-      [customer.id, customer.email, customer.firstName, customer.lastName, customer.createdAtUtc, profileUpdatedAtUtc],
+      [customer.id, customer.email, customer.firstName, customer.lastName, customer.createdAtUtc, toIsoUtc(profileUpdatedAtUtc)],
     );
   }
 
@@ -266,7 +267,7 @@ export class OrdersTransaction {
            tracking_code = $4,
            rejection_reason = $5,
            cancellation_reason = $6,
-           fulfilment_started_at_utc = $7,
+           fulfilment_started_at_utc = COALESCE(fulfilment_started_at_utc, $7),
            updated_at_utc = $8
        WHERE id = $1::uuid`,
       [

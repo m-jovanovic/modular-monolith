@@ -17,6 +17,7 @@ done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+COVERAGE_PATH=""
 PG_CONTAINER=""
 RMQ_CONTAINER=""
 DOCKER_NETWORK=""
@@ -35,7 +36,9 @@ cleanup() {
     if [ -n "$DOCKER_NETWORK" ]; then
         docker network rm "$DOCKER_NETWORK" >/dev/null 2>&1 || true
     fi
-    rm -f "$SCRIPT_DIR/.coverage" 2>/dev/null || true
+    if [ -n "$COVERAGE_PATH" ]; then
+        rm -f "$COVERAGE_PATH"
+    fi
     find "$SCRIPT_DIR/modular_monolith" "$SCRIPT_DIR/tests" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -226,10 +229,11 @@ if [ "$HAS_LOCAL_DEPS" -eq 1 ]; then
     fi
 
     echo "==> [2/3] Running Architecture, Unit, PostgreSQL & RabbitMQ Integration Tests with coverage..."
-    "$PYTHON_BIN" -B -m coverage run -m unittest discover -s tests -v
+    COVERAGE_PATH="$(mktemp)"
+    "$PYTHON_BIN" -B -m coverage run --data-file="$COVERAGE_PATH" -m unittest discover -s tests -v
 
     echo "==> [3/3] Enforcing the coverage gate (fail_under in pyproject.toml)..."
-    "$PYTHON_BIN" -m coverage report
+    "$PYTHON_BIN" -m coverage report --data-file="$COVERAGE_PATH"
 else
     if ! command -v docker >/dev/null 2>&1; then
         echo "Local Python lacks runtime/test dependencies and Docker is not available." >&2
@@ -240,8 +244,18 @@ else
 
     # A database or broker on this machine is reached as host.docker.internal; the ephemeral ones share a network.
     DOCKER_NET_ARGS=(--add-host=host.docker.internal:host-gateway)
-    CONTAINER_DB_URL="$(echo "${APP_TEST_DATABASE_URL:-}" | sed -E 's/(127\.0\.0\.1|localhost)/host.docker.internal/g')"
-    CONTAINER_RMQ_URL="$(echo "${APP_TEST_RABBITMQ_URL:-}" | sed -E 's/(127\.0\.0\.1|localhost)/host.docker.internal/g')"
+    container_url() {
+        local url="$1"
+        local loopback='^([a-z][a-z0-9+.-]*://([^/@?#]*@)?)(localhost|127\.0\.0\.1|\[::1\])((:[0-9]+)?([/?#].*)?)$'
+        shopt -s nocasematch
+        if [[ "$url" =~ $loopback ]]; then
+            printf '%shost.docker.internal%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[4]:-}"
+        else
+            printf '%s' "$url"
+        fi
+    }
+    CONTAINER_DB_URL="$(container_url "${APP_TEST_DATABASE_URL:-}")"
+    CONTAINER_RMQ_URL="$(container_url "${APP_TEST_RABBITMQ_URL:-}")"
     if [ -z "$CONTAINER_DB_URL" ] || [ -z "$CONTAINER_RMQ_URL" ]; then
         DOCKER_NETWORK="modular-monolith-py-verify-net-${RUN_ID}"
         docker network create "$DOCKER_NETWORK" >/dev/null

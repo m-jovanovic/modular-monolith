@@ -17,8 +17,7 @@ public final class ListPurchaseOrders {
             PagedList.Paging paging = PagedList.normalize(page, pageSize);
             String term = (search == null || search.isBlank()) ? null : search.trim();
             String wanted = (status == null || status.isBlank()) ? null : status.trim();
-            int total = queries.countPurchaseOrders(wanted, term);
-            return PagedList.of(queries.findPurchaseOrders(wanted, term, paging.pageSize(), paging.offset()), paging, total);
+            return queries.findPurchaseOrders(wanted, term, paging);
         }
     }
 

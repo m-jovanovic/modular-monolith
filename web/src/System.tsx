@@ -22,36 +22,46 @@ export default function System({
   const categories = useList('categories', version, () => onePage(api.getCategories()));
   const category = categories.loaded?.rows[0];
   const [arch, setArch] = useState<ArchitectureSnapshot>();
-  const [deadLetters, setDeadLetters] = useState<DeadLetterItem[]>([]);
-  const [failedEvents, setFailedEvents] = useState<FailedOutboxMessage[]>([]);
+  const [deadLetters, setDeadLetters] = useState<DeadLetterItem[]>();
+  const [failedEvents, setFailedEvents] = useState<FailedOutboxMessage[]>();
   const [ready, setReady] = useState<ReadinessReport>();
   const [error, setError] = useState('');
   const [revision, reload] = useState(0);
   const [results, setResults] = useState<Order[]>([]);
   useEffect(() => {
     let active = true;
-    Promise.all([
+    Promise.allSettled([
       api.getArchitecture(),
       api.getReadiness(),
       api.getDeadLetters(token),
       api.getFailedOutbox(token)
-    ])
-      .then(([snapshot, health, undelivered, failed]) => {
-        if (active) {
-          setArch(snapshot);
-          setDeadLetters(undelivered);
-          setFailedEvents(failed);
-          setReady(health);
-          setError('');
-        }
-      })
-      .catch((e: Error) => {
-        if (active) setError(e.message);
-      });
+    ]).then((responses) => {
+      if (!active) return;
+      const [snapshot, health, undelivered, failed] = responses;
+      setArch(snapshot.status === 'fulfilled' ? snapshot.value : undefined);
+      setReady(health.status === 'fulfilled' ? health.value : undefined);
+      setDeadLetters(undelivered.status === 'fulfilled' ? undelivered.value : undefined);
+      setFailedEvents(failed.status === 'fulfilled' ? failed.value : undefined);
+      const failure = responses.find((r) => r.status === 'rejected');
+      setError(failure ? failure.reason.message : '');
+    });
     return () => {
       active = false;
     };
   }, [revision, token]);
+  const pending = results.some((o) => o.status === 'PendingStock');
+  async function checkOrders(ids: string[]) {
+    for (let attempt = 0; attempt < 12; attempt++) {
+      if (attempt) await delay(250);
+      const orders = await Promise.all(ids.map((id) => api.getOrderById(id, token)));
+      if (orders.every((o) => o.status !== 'PendingStock')) {
+        setResults(orders);
+        return 'Checkout test finished.';
+      }
+      if (attempt === 11) setResults(orders);
+    }
+    return 'Checkout test inconclusive. Stock reservations are still pending.';
+  }
   const recovered = async (message: string) => {
     done(message);
     // The outbox and the consumers work in the background, so give them a moment before reading their state.
@@ -145,8 +155,12 @@ export default function System({
                 )}
               </div>
             ))}
+        </section>
+      )}
+      {deadLetters && (
+        <section className="panel">
           <div className="panel-heading">
-            <h3>Dead letters</h3>
+            <h2>Dead letters</h2>
           </div>
           {deadLetters.length ? (
             deadLetters.map((d) => (
@@ -173,7 +187,7 @@ export default function System({
           )}
         </section>
       )}
-      {arch && (
+      {failedEvents && (
         <section className="panel">
           <div className="panel-heading">
             <h2>Failed events</h2>
@@ -202,7 +216,7 @@ export default function System({
               </div>
             ))
           ) : (
-            <Empty>Every event has been published.</Empty>
+            <Empty>No failed events.</Empty>
           )}
         </section>
       )}
@@ -210,9 +224,10 @@ export default function System({
         <details className="panel diagnostic-lab">
           <summary>Concurrent checkout test</summary>
           <ActionForm
-            submit="Run checkout test"
+            submit={pending ? 'Check orders again' : 'Run checkout test'}
             done={done}
             save={async () => {
+              if (pending) return checkOrders(results.map((o) => o.id));
               const sku = 'RACE-' + crypto.randomUUID().slice(0, 8).toUpperCase();
               const { productId } = await api.createProduct(
                 {
@@ -251,19 +266,12 @@ export default function System({
                   )
                 )
               );
-              let orders: Order[] = [];
-              for (let attempt = 0; attempt < 12; attempt++) {
-                orders = await Promise.all(
-                  submitted.map((o) => api.getOrderById(o.orderId, token))
-                );
-                if (orders.every((o) => o.status !== 'PendingStock')) break;
-                await delay(250);
-              }
-              setResults(orders);
-              return 'Checkout test finished.';
+              return checkOrders(submitted.map((o) => o.orderId));
             }}
           >
-            <p>Creates one single-unit SKU and four competing customer orders in this workspace.</p>
+            <p>{pending
+              ? 'Some orders still await stock. Check these orders again without submitting new ones.'
+              : 'Creates one single-unit SKU and four competing customer orders in this workspace.'}</p>
           </ActionForm>
           {results.map((o) => (
             <div key={o.id} className="record-id">

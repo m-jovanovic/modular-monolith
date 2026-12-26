@@ -8,7 +8,7 @@ use tokio::task::JoinHandle;
 
 use super::{EventBus, RawIntegrationEvent, Subscription, SubscriptionDispatcher, Subscriptions};
 use crate::domain::{AppError, AppResult};
-use crate::telemetry::{record_publish_span, W3cTraceContext};
+use crate::telemetry::{PublishSpan, W3cTraceContext};
 
 pub(super) const IN_MEMORY_TRANSPORT: &str = "in-memory";
 
@@ -73,45 +73,45 @@ impl EventBus for InMemoryEventBus {
             .as_deref()
             .and_then(W3cTraceContext::parse_traceparent)
             .unwrap_or_else(W3cTraceContext::generate_root);
-        event.trace_parent = Some(record_publish_span(
+        let span = PublishSpan::start(
             self.dispatcher.span_sink(),
             &parent,
             self.transport_name(),
             &event.topic_name,
             event.id,
             channels.len(),
-        ));
-
-        let mut receipts = Vec::with_capacity(channels.len());
-        for channel in channels {
-            let (receipt, received) = oneshot::channel();
-            channel.pending.fetch_add(1, Ordering::SeqCst);
-            if channel
-                .sender
-                .send(Delivery {
+        );
+        event.trace_parent = Some(span.traceparent.clone());
+        let result = async {
+            let mut receipts = Vec::with_capacity(channels.len());
+            for channel in channels {
+                // Cancellation while waiting for space must not count an unqueued delivery.
+                let permit = channel.sender.reserve().await.map_err(|_| {
+                    AppError::failure(
+                        "EventBus.Stopped",
+                        format!("Subscription '{}' is closed.", channel.subscription.name),
+                    )
+                })?;
+                let (receipt, received) = oneshot::channel();
+                channel.pending.fetch_add(1, Ordering::SeqCst);
+                permit.send(Delivery {
                     event: event.clone(),
                     receipt,
-                })
-                .await
-                .is_err()
-            {
-                channel.pending.fetch_sub(1, Ordering::SeqCst);
-                return Err(AppError::failure(
-                    "EventBus.Stopped",
-                    format!("Subscription '{}' is closed.", channel.subscription.name),
-                ));
+                });
+                receipts.push(received);
             }
-            receipts.push(received);
-        }
-        for received in receipts {
-            if !received.await.unwrap_or(false) {
-                return Err(AppError::failure(
-                    "EventBus.DeadLettered",
-                    "A subscriber dead-lettered the event.",
-                ));
+            for received in receipts {
+                if !received.await.unwrap_or(false) {
+                    return Err(AppError::failure(
+                        "EventBus.DeadLettered",
+                        "A subscriber dead-lettered the event.",
+                    ));
+                }
             }
+            Ok(())
         }
-        Ok(())
+        .await;
+        span.finish(result)
     }
 
     async fn start(&self) -> AppResult<()> {

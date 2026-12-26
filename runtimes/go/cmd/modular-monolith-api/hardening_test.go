@@ -334,12 +334,16 @@ func TestOrderShipmentRacesAndRetention(t *testing.T) {
 				"firstName": "Riley", "lastName": "Locked",
 			}).Code
 		}()
-		waitUntil(t, 10*time.Second, func() bool {
-			var waiting int
-			_ = pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM pg_stat_activity
-				WHERE wait_event_type = 'Lock' AND query LIKE '%FROM users.users%FOR UPDATE'`).Scan(&waiting)
-			return waiting == 1
-		}, "the profile update to wait for the user's row lock")
+		const profileLock = "%FROM users.users%FOR UPDATE"
+		waitForBlockedQuery(t, ctx, pool, tx.Conn().PgConn().PID(), profileLock)
+		// An observer running a parallel test must not claim this wait as its own.
+		var observer uint32
+		if err := pool.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&observer); err != nil {
+			t.Fatal(err)
+		}
+		if queryBlockedBy(t, ctx, pool, observer, profileLock) {
+			t.Fatal("the request is blocked by the row lock, not the observer")
+		}
 		released := time.Now().UTC()
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
@@ -644,14 +648,28 @@ func whileHolding(t *testing.T, ctx context.Context, pool *pgxpool.Pool, waiting
 	}
 	result := make(chan int, 1)
 	go func() { result <- request() }()
-	waitUntil(t, 10*time.Second, func() bool {
-		var waiting int
-		_ = pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM pg_stat_activity
-			WHERE wait_event_type = 'Lock' AND query LIKE $1`, waitingQuery).Scan(&waiting)
-		return waiting == 1
-	}, "a request to wait for the held row ("+waitingQuery+")")
+	waitForBlockedQuery(t, ctx, pool, tx.Conn().PgConn().PID(), waitingQuery)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	return <-result
+}
+
+func waitForBlockedQuery(t *testing.T, ctx context.Context, pool *pgxpool.Pool, holder uint32, pattern string) {
+	t.Helper()
+	waitUntil(t, 10*time.Second, func() bool {
+		return queryBlockedBy(t, ctx, pool, holder, pattern)
+	}, "a request to wait on the held transaction ("+pattern+")")
+}
+
+func queryBlockedBy(t *testing.T, ctx context.Context, pool *pgxpool.Pool, holder uint32, pattern string) bool {
+	t.Helper()
+	var blocked bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pg_stat_activity
+		WHERE datname = current_database() AND wait_event_type = 'Lock'
+		  AND query LIKE $1 AND $2::int = ANY(pg_blocking_pids(pid)))`, pattern, int32(holder)).Scan(&blocked); err != nil {
+		t.Fatal(err)
+	}
+	return blocked
 }

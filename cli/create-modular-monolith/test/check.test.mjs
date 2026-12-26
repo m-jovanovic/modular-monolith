@@ -642,6 +642,23 @@ describe("check: regression cases from existing repositories", () => {
     }), ["MM010 modules/orders/database/db.cs:4"]);
   });
 
+  it("keeps scanning after quoted comment markers and ends comments at escaped newlines", () => {
+    assert.deepEqual(check({
+      "modules/orders/database/db.sql": [
+        "SELECT '--' FROM catalog.products;",
+        "SELECT 'it''s /*' FROM orders.orders; -- FROM catalog.products",
+        'SELECT "part--name" FROM catalog.products;',
+        "/* '--' FROM catalog.products */ SELECT * FROM orders.orders;",
+      ].join("\n"),
+      "modules/orders/database/source.cs":
+        'var q = "SELECT 1 -- FROM public.skip\\n FROM catalog.products";',
+    }), [
+      "MM010 modules/orders/database/db.sql:1",
+      "MM010 modules/orders/database/db.sql:3",
+      "MM010 modules/orders/database/source.cs:1",
+    ]);
+  });
+
   it("checks SQL inside modules and mapped resources with exclusions and accurate lines", () => {
     const files = {
       "modules/orders/database/db.sql": "-- FROM public.test\nSELECT *\nFROM catalog.products;",

@@ -543,11 +543,11 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .await
         .unwrap();
     assert_eq!(me_resp.status(), StatusCode::OK);
-    // Second call exercises permission cache hit
+    // A mixed-case scheme must still authenticate on a permission cache hit.
     assert_eq!(
         client
             .get(format!("{base}/api/users/me"))
-            .bearer_auth(&buyer_token)
+            .header("Authorization", format!("bEaReR {buyer_token}"))
             .send()
             .await
             .unwrap()
@@ -2011,21 +2011,34 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     let oidc_jwt = sign_oidc(&buyer_claims);
 
     let first_sign_in = || async {
-        client
+        let response = client
             .get(format!("{base}/api/users/me"))
             .bearer_auth(&oidc_jwt)
             .send()
             .await
             .unwrap()
             .error_for_status()
+            .unwrap();
+        let trace = response.headers()["traceparent"]
+            .to_str()
             .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap()
+            .to_owned();
+        (response.json::<Value>().await.unwrap(), trace)
     };
-    let (me_jit_json, concurrent) = tokio::join!(first_sign_in(), first_sign_in());
+    let ((me_jit_json, first_trace), (concurrent, second_trace)) =
+        tokio::join!(first_sign_in(), first_sign_in());
     assert_eq!(me_jit_json, concurrent);
     assert_eq!(me_jit_json["email"], ext_email);
+
+    // Provisioning runs during authentication, inside the winning request's server span.
+    let provision_trace: Option<String> = sqlx::query_scalar(
+        "SELECT trace_parent FROM users.outbox_messages WHERE content->>'userId' = $1",
+    )
+    .bind(me_jit_json["id"].as_str().unwrap())
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert!(matches!(provision_trace, Some(tp) if tp == first_trace || tp == second_trace));
 
     // Clear cache and call again -> hits existing identity lookup in provision_external_user
     let key = modular_monolith_common::auth::external_identity_key(&idp_issuer, &ext_sub);
@@ -2119,6 +2132,70 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     no_jit_app.shutdown().await;
     no_jit_app.pool.close().await;
     idp_handle.abort();
+}
+
+#[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
+async fn demo_seeding_resumes_with_concurrent_startup_and_reports_invalid_users() {
+    use modular_monolith_modules::users::DemoUser;
+
+    let db = TestDatabase::create("demo_seed").await;
+    let mut cfg = default_test_config(db.url.clone());
+    cfg.seed_demo_data = false;
+    let app = build_app(cfg).await.unwrap();
+
+    let existing_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO catalog.categories (id, slug, name, description, created_at_utc)
+         VALUES ($1, 'compute-nodes', 'Custom', '', now())",
+    )
+    .bind(existing_id)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "ALTER TABLE catalog.products ADD CONSTRAINT reject_demo CHECK (sku <> 'GPU-MOD-H200')",
+    )
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    assert!(app.catalog.seed_demo_catalog().await.is_err());
+    sqlx::query("ALTER TABLE catalog.products DROP CONSTRAINT reject_demo")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    tokio::try_join!(
+        app.catalog.seed_demo_catalog(),
+        app.catalog.seed_demo_catalog()
+    )
+    .unwrap();
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COUNT(*) FILTER (WHERE c.id=$1 AND c.name='Custom')
+         FROM catalog.products p JOIN catalog.categories c ON c.id=p.category_id",
+    )
+    .bind(existing_id)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(counts, (6, 2));
+
+    for (role, password) in [("Customer", "short"), ("Unknown", "valid-password")] {
+        let err = app
+            .users
+            .seed_demo_users(&[DemoUser {
+                email: "invalid@example.com",
+                password,
+                first_name: "Demo",
+                last_name: "Buyer",
+                role,
+            }])
+            .await
+            .unwrap_err();
+        assert!(!format!("{err:?}").contains(password));
+    }
+
+    app.shutdown().await;
+    app.pool.close().await;
 }
 
 #[tokio::test]

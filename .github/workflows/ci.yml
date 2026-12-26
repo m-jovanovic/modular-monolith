@@ -212,6 +212,8 @@ jobs:
       - uses: ./.github/actions/setup-dotnet
       - run: bash tests/scripts/scaffold.sh
       - run: bash tests/scripts/benchmark.sh
+      - run: bash tests/scripts/schema-process.sh
+      - run: bash tests/scripts/startup-cleanup.sh
 
   verify-dotnet:
     name: Verify .NET 11 Baseline

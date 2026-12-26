@@ -344,6 +344,18 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
 
         HttpResponseMessage openApiResp = await anonClient.GetAsync("/openapi/v1.json");
         Assert.Equal(HttpStatusCode.OK, openApiResp.StatusCode);
+        using JsonDocument openApi = JsonDocument.Parse(await openApiResp.Content.ReadAsStringAsync());
+        JsonElement paths = openApi.RootElement.GetProperty("paths");
+        foreach ((string route, string method, string code) in new[]
+        {
+            ("/api/catalog/products", "post", "201"),
+            ("/api/users/me/profile", "put", "204")
+        })
+        {
+            JsonElement responses = paths.GetProperty(route).GetProperty(method).GetProperty("responses");
+            Assert.True(responses.TryGetProperty(code, out _) || responses.TryGetProperty("2XX", out _),
+                $"[{runtime}] OpenAPI must include HTTP {code} for {method} {route}. Got {responses}.");
+        }
 
         DemoPersonaDto[] personas = (await anonClient.GetFromJsonAsync<DemoPersonaDto[]>("/api/system/demo-personas"))!;
         Assert.Equal(4, personas.Length);

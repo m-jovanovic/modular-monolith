@@ -18,6 +18,7 @@ from modular_monolith.common.web import (
     JsonDecimal,
     RequestModel,
     exact_json_body,
+    exact_json_schema,
     problem_response,
     require_permission,
 )
@@ -123,7 +124,11 @@ class CreateProductRequest(RequestModel):
 def register_create_product_endpoint(
     router: APIRouter, handler: Callable[[CreateProductCommand], Awaitable[Result[UUID]]]
 ) -> None:
-    @router.post("/api/catalog/products", status_code=201)
+    @router.post(
+        "/api/catalog/products",
+        status_code=201,
+        openapi_extra=exact_json_schema(CreateProductRequest, "categoryId", "sku", "name", "unitPrice", "weightGrams"),
+    )
     async def create_product(
         _auth: AuthContext = Depends(require_permission(CATALOG_MODIFY)),
         body: CreateProductRequest = Depends(exact_json_body(CreateProductRequest)),

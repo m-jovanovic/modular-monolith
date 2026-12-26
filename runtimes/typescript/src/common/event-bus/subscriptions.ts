@@ -1,4 +1,5 @@
 import { buildTopicName, type IIntegrationEvent, type IIntegrationEventHandler } from "./events.js";
+import { parseEventTimestamp } from "../timestamps.js";
 
 /** One named consumer of one topic. Every transport delivers each event once per subscription. */
 export class EventBusSubscription {
@@ -18,7 +19,7 @@ export class EventBusSubscription {
   /** Turns a broker message body back into the event, restoring the "...Utc" timestamps. */
   public decode(body: string): IIntegrationEvent {
     const event = JSON.parse(body, (key, value: unknown) =>
-      key.endsWith("Utc") && typeof value === "string" ? new Date(value) : value,
+      key.endsWith("Utc") && typeof value === "string" ? parseEventTimestamp(value) : value,
     ) as IIntegrationEvent | null;
     if (!event || typeof event.id !== "string" || !event.id.trim() ||
         event.eventTypeName !== this.eventTypeName ||

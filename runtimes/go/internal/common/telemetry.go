@@ -137,7 +137,7 @@ func NewTelemetry(cfg Config) *Telemetry {
 }
 
 func (t *Telemetry) Enabled() bool {
-	return t.displayEndpoint != ""
+	return t.Exporting()
 }
 
 // Exporting reports whether an OTLP/HTTP endpoint is configured. Hot paths check it before they build span

@@ -57,7 +57,7 @@ func (h *ProvisionExternalUserHandler) Handle(ctx context.Context, cmd Provision
 	}
 	if byIdentity != nil {
 		if role == usersdomain.RoleAdmin {
-			if err := promoteToAdmin(ctx, h.db, byIdentity.ID); err != nil {
+			if _, err := promoteToAdmin(ctx, h.db, byIdentity.ID); err != nil {
 				return domain.Result[uuid.UUID]{}, err
 			}
 		}

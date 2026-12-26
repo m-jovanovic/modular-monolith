@@ -57,7 +57,11 @@ async function readPages<T>(
 /** Rows move between pages while someone adds records, so a later page can repeat a row. */
 export function append<T extends { id: string }>(rows: T[], added: T[]) {
   const known = new Set(rows.map((row) => row.id));
-  const fresh = added.filter((row) => !known.has(row.id));
+  const fresh = added.filter((row) => {
+    if (known.has(row.id)) return false;
+    known.add(row.id);
+    return true;
+  });
   return fresh.length ? [...rows, ...fresh] : rows;
 }
 

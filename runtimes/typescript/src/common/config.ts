@@ -354,7 +354,10 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     corsAllowedOrigins,
     otel: {
       serviceName: readText(env, "ModularMonolith.Api", "OTEL_SERVICE_NAME"),
-      otlpEndpoint: readSetting(env, "OTEL_EXPORTER_OTLP_HTTP_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT")?.value ?? null,
+      otlpEndpoint: readSetting(env, "OTEL_EXPORTER_OTLP_HTTP_ENDPOINT")?.value ??
+        (env["OTEL_EXPORTER_OTLP_PROTOCOL"]?.trim().toLowerCase() === "grpc"
+          ? null
+          : readSetting(env, "OTEL_EXPORTER_OTLP_ENDPOINT")?.value ?? null),
       metricExportIntervalMs: Math.max(100, readInt(env, 60_000, "OTEL_METRIC_EXPORT_INTERVAL")),
     },
   };
