@@ -167,7 +167,6 @@ func (h *PlaceOrderHandler) Handle(ctx context.Context, cmd PlaceOrderCommand) (
 	return domain.Success(orderID), nil
 }
 
-// MaxOrderLines bounds the lines of one order, so a stock rejection can always describe them.
 const MaxOrderLines = 100
 
 // fallbackCustomerNameMaxLength is the width of orders.customers.first_name, which holds the whole fallback name.
@@ -252,13 +251,7 @@ func NewOrderPlacedDomainEventHandler(eventBus eventbus.Bus) *OrderPlacedDomainE
 func (h *OrderPlacedDomainEventHandler) Handle(ctx context.Context, evt orddomain.OrderPlacedDomainEvent) error {
 	items := make([]contracts.OrderLineItemContract, 0, len(evt.Items))
 	for _, i := range evt.Items {
-		items = append(items, contracts.OrderLineItemContract{
-			ProductID:   i.ProductID,
-			SKU:         i.SKU,
-			ProductName: i.ProductName,
-			Quantity:    i.Quantity,
-			UnitPrice:   i.UnitPrice,
-		})
+		items = append(items, contracts.OrderLineItemContract(i))
 	}
 	return h.eventBus.Publish(ctx, contracts.OrderPlacedIntegrationEvent{
 		ID:                 evt.ID,

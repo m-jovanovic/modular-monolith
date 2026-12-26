@@ -65,12 +65,7 @@ func NewOrderStockReservedIntegrationEventHandler(handler *CreateShipmentForOrde
 func (h *OrderStockReservedIntegrationEventHandler) Handle(ctx context.Context, _ pgx.Tx, evt invcontracts.OrderStockReservedIntegrationEvent) error {
 	items := make([]shpdomain.ShipmentItemInput, 0, len(evt.ReservedItems))
 	for _, i := range evt.ReservedItems {
-		items = append(items, shpdomain.ShipmentItemInput{
-			ProductID:   i.ProductID,
-			SKU:         i.SKU,
-			ProductName: i.ProductName,
-			Quantity:    i.Quantity,
-		})
+		items = append(items, shpdomain.ShipmentItemInput(i))
 	}
 	return h.handler.Handle(ctx, CreateShipmentForOrderCommand{
 		OrderID:            evt.OrderID,

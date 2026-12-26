@@ -140,16 +140,14 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 
 	// Freeze routing, start the transport's consumers and every module's outbox processor.
 	bus.Start(ctx)
-	usersMod.Outbox.Start(ctx)
-	catMod.Outbox.Start(ctx)
-	invMod.Outbox.Start(ctx)
-	ordMod.Outbox.Start(ctx)
-	shpMod.Outbox.Start(ctx)
 	outboxes := []*outbox.Processor{usersMod.Outbox}
 	outboxes = append(outboxes, catMod.Outbox)
 	outboxes = append(outboxes, invMod.Outbox)
 	outboxes = append(outboxes, ordMod.Outbox)
 	outboxes = append(outboxes, shpMod.Outbox)
+	for _, processor := range outboxes {
+		processor.Start(ctx)
+	}
 
 	if cfg.SeedDemoData {
 		invMod.EnableDemoOpeningStock()
@@ -281,15 +279,13 @@ func fatal(msg string, err error) {
 
 func connectPoolWithRetry(ctx context.Context, dbURL string, maxWait time.Duration) (*pgxpool.Pool, error) {
 	deadline := time.Now().Add(maxWait)
-	var lastErr error
 	for {
 		pool, err := common.NewPgPool(ctx, dbURL)
 		if err == nil {
 			return pool, nil
 		}
-		lastErr = err
 		if time.Now().After(deadline) {
-			return nil, lastErr
+			return nil, err
 		}
 		select {
 		case <-ctx.Done():

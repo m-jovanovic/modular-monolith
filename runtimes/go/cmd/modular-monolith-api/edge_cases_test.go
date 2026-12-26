@@ -29,21 +29,27 @@ import (
 // deactivated accounts and out-of-range paging.
 func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 	t.Parallel()
-	dbURL := testDatabase(t, "edge_cases")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	pool, err := connectPoolWithRetry(ctx, dbURL, 10*time.Second)
-	if err != nil {
-		t.Fatalf("connectPoolWithRetry failed: %v", err)
+	ctx, _, app, cfg := startTestApp(t, "edge_cases", func(cfg *common.Config) {
+		cfg.EventBusTransport = "InMemory"
+	})
+	pool := app.Pool
+	count := func(t *testing.T, sql string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, sql, args...).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		return n
 	}
-	defer pool.Close()
-	cfg := baseTestConfig(dbURL)
-	cfg.EventBusTransport = "InMemory"
-	app, err := newApp(ctx, pool, cfg)
-	if err != nil {
-		t.Fatalf("newApp failed: %v", err)
+	publish := func(t *testing.T, events ...eventbus.IntegrationEvent) {
+		t.Helper()
+		for _, evt := range events {
+			if err := app.Bus.Publish(ctx, evt); err != nil {
+				t.Fatalf("publish %T: %v", evt, err)
+			}
+		}
+		flushAllOutboxesAndBus(t, ctx, app)
 	}
-	flushAllOutboxesAndBus(t, ctx, app)
 
 	w := newFaultWorkload(t, ctx, app)
 	expect := func(method, path, token string, body any, status int, code string) []byte {
@@ -207,14 +213,6 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 			map[string]any{"name": "Updated before checkout", "weightGrams": 100}, http.StatusNoContent, "")
 		orderID := w.placeOrder(w.productID)
 		flushAllOutboxesAndBus(t, ctx, app)
-		count := func(sql string, args ...any) int {
-			t.Helper()
-			var n int
-			if err := pool.QueryRow(ctx, sql, args...).Scan(&n); err != nil {
-				t.Fatalf("%s: %v", sql, err)
-			}
-			return n
-		}
 		text := func(sql string, args ...any) string {
 			t.Helper()
 			var value string
@@ -263,7 +261,7 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 				params.Set("search", " flt- ")
 			}
 			path := "/api/catalog/products?" + params.Encode()
-			want := count(productsSQL, optional(category), optional(status), optional(pattern))
+			want := count(t, productsSQL, optional(category), optional(status), optional(pattern))
 			if got := total(path, ""); got != want || got == 0 {
 				t.Fatalf("%s: expected %d products, got %d", path, want, got)
 			}
@@ -283,7 +281,7 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 			{w.buyer, "status=Confirmed", buyerID, "Confirmed"},
 		} {
 			path := "/api/orders?pageSize=100&" + c.query
-			want := count(ordersSQL, optional(c.customer), optional(c.status))
+			want := count(t, ordersSQL, optional(c.customer), optional(c.status))
 			if got := total(path, c.token); got != want || (c.customer != adminID && got == 0) {
 				t.Fatalf("%s: expected %d orders, got %d", path, want, got)
 			}
@@ -293,7 +291,7 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 				TotalOrders int `json:"totalOrders"`
 			}
 			body := expect(http.MethodGet, "/api/orders/overview", token, nil, http.StatusOK, "totalOrders")
-			want := count(ordersSQL, optional(customer), nil)
+			want := count(t, ordersSQL, optional(customer), nil)
 			if json.Unmarshal(body, &overview) != nil || overview.TotalOrders != want || want == 0 {
 				t.Fatalf("overview for customer %q: expected %d orders, got %s", customer, want, body)
 			}
@@ -308,12 +306,12 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 			{w.buyer, "status=Pending", "Pending", buyerID},
 		} {
 			path := "/api/shipments?pageSize=100&" + c.query
-			want := count(shipmentsSQL, optional(c.status), optional(c.customer))
+			want := count(t, shipmentsSQL, optional(c.status), optional(c.customer))
 			if got := total(path, c.token); got != want || got == 0 {
 				t.Fatalf("%s: expected %d shipments, got %d", path, want, got)
 			}
 		}
-		if got := total("/api/shipments?pageSize=100&status=Delivered", w.buyer); got != count(shipmentsSQL, "Delivered", buyerID) {
+		if got := total("/api/shipments?pageSize=100&status=Delivered", w.buyer); got != count(t, shipmentsSQL, "Delivered", buyerID) {
 			t.Fatalf("expected the buyer's delivered shipments only, got %d", got)
 		}
 
@@ -371,7 +369,7 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 				ProductID string `json:"productId"`
 			}
 			body := expect(http.MethodGet, "/api/inventory/movements?limit=200"+query, w.warehouse, nil, http.StatusOK, "")
-			want := count(movementsSQL, optional(product))
+			want := count(t, movementsSQL, optional(product))
 			if json.Unmarshal(body, &movements) != nil || len(movements) != want || want == 0 {
 				t.Fatalf("movements?%s: expected %d rows, got %s", query, want, body)
 			}
@@ -386,25 +384,16 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 			WHERE (NOT $1 OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))`
 		exec("UPDATE inventory.stock_items SET reorder_threshold = quantity_on_hand WHERE product_id = $1", w.createProduct(10))
 		all, low := total("/api/inventory/stock?pageSize=100", w.warehouse), total("/api/inventory/stock?pageSize=100&lowStockOnly=true", w.warehouse)
-		if all != count(stockSQL, false) || low != count(stockSQL, true) || low == 0 || low >= all {
-			t.Fatalf("expected %d stock items and %d low ones, got %d and %d", count(stockSQL, false), count(stockSQL, true), all, low)
+		if all != count(t, stockSQL, false) || low != count(t, stockSQL, true) || low == 0 || low >= all {
+			t.Fatalf("expected %d stock items and %d low ones, got %d and %d", count(t, stockSQL, false), count(t, stockSQL, true), all, low)
 		}
 	})
 
 	t.Run("EventHandlersTolerateRepeatsAndUnknownOrders", func(t *testing.T) {
-		publish := func(events ...eventbus.IntegrationEvent) {
-			t.Helper()
-			for _, evt := range events {
-				if err := app.Bus.Publish(ctx, evt); err != nil {
-					t.Fatalf("publish %T: %v", evt, err)
-				}
-			}
-			flushAllOutboxesAndBus(t, ctx, app)
-		}
 		now := time.Now().UTC()
 		stranger := uuid.New()
 		// Events about an order nobody knows change nothing and do not dead-letter.
-		publish(
+		publish(t,
 			shpcontracts.ShipmentDispatchedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: now, ShipmentID: uuid.New(), OrderID: stranger, Carrier: "DHL"},
 			shpcontracts.ShipmentDeliveredIntegrationEvent{ID: uuid.New(), OccurredAtUTC: now, ShipmentID: uuid.New(), OrderID: stranger, DeliveredAtUTC: now},
 			invcontracts.OrderStockRejectedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: now, OrderID: stranger, Reason: "none"},
@@ -424,9 +413,9 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 			CustomerName: "Edge Customer", CustomerEmail: "edge@example.com", ShippingStreet: "1 Main", ShippingCity: "Austin",
 			ShippingCountry: "USA", ShippingPostalCode: "78701", Items: []ordcontracts.OrderLineItemContract{line(second), line(first)},
 		}
-		publish(placed)
+		publish(t, placed)
 		placed.ID = uuid.New()
-		publish(placed)
+		publish(t, placed)
 		var shipments struct {
 			Items []struct {
 				OrderID       string `json:"orderId"`
@@ -458,7 +447,7 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 		}
 
 		// A repeated ProductPublished (a new event for a provisioned product) keeps the existing stock.
-		publish(catcontracts.ProductPublishedIntegrationEvent{
+		publish(t, catcontracts.ProductPublishedIntegrationEvent{
 			ID: uuid.New(), OccurredAtUTC: now, ProductID: uuid.MustParse(first), SKU: "EDGE", Name: "Edge",
 			UnitPrice: domain.MustMoney("12.50"), Currency: "USD",
 		})
@@ -472,9 +461,9 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 
 		// Cancelling twice releases once.
 		cancelled := ordcontracts.OrderCancelledIntegrationEvent{ID: uuid.New(), OccurredAtUTC: now, OrderID: orderID, Reason: "edge"}
-		publish(cancelled)
+		publish(t, cancelled)
 		cancelled.ID = uuid.New()
-		publish(cancelled)
+		publish(t, cancelled)
 		if stock(first) != 0 || stock(second) != 0 {
 			t.Fatalf("expected the reservation to be released once, got %d and %d", stock(first), stock(second))
 		}
@@ -486,13 +475,6 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 	// Shipment events are not handled in the order they were raised, and Orders may not have handled the
 	// stock reservation yet when they arrive.
 	t.Run("OrdersToleratesShipmentEventsInAnyOrder", func(t *testing.T) {
-		publish := func(evt eventbus.IntegrationEvent) {
-			t.Helper()
-			if err := app.Bus.Publish(ctx, evt); err != nil {
-				t.Fatalf("publish %T: %v", evt, err)
-			}
-			flushAllOutboxesAndBus(t, ctx, app)
-		}
 		expectOrder := func(orderID uuid.UUID, status, carrier, trackingCode string, fulfilmentStarted bool) time.Time {
 			t.Helper()
 			var gotStatus, gotCarrier, gotTrackingCode string
@@ -530,24 +512,24 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 
 		// Delivered is handled before dispatched: the carrier and tracking code still reach the order, once.
 		orderID := placeConfirmedOrder()
-		publish(delivered(orderID))
+		publish(t, delivered(orderID))
 		deliveredAt := expectOrder(orderID, "Delivered", "", "", false)
-		publish(dispatched(orderID, "DHL", "TRK-LATE-1"))
+		publish(t, dispatched(orderID, "DHL", "TRK-LATE-1"))
 		if updatedAt := expectOrder(orderID, "Delivered", "DHL", "TRK-LATE-1", false); !updatedAt.After(deliveredAt) {
 			t.Fatalf("expected the late dispatch to move the updated timestamp past %s, got %s", deliveredAt, updatedAt)
 		}
-		publish(dispatched(orderID, "FedEx", "TRK-OTHER"))
+		publish(t, dispatched(orderID, "FedEx", "TRK-OTHER"))
 		expectOrder(orderID, "Delivered", "DHL", "TRK-LATE-1", false)
 
 		// Picking, delivery and dispatch are handled while the order is still PendingStock in Orders.
 		orderID = placeConfirmedOrder()
 		exec("UPDATE orders.orders SET status = 'PendingStock' WHERE id = $1", orderID)
-		publish(shpcontracts.ShipmentFulfilmentStartedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: now, ShipmentID: shipmentID, OrderID: orderID})
+		publish(t, shpcontracts.ShipmentFulfilmentStartedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: now, ShipmentID: shipmentID, OrderID: orderID})
 		expectOrder(orderID, "PendingStock", "", "", true)
 		expect(http.MethodPost, "/api/orders/"+orderID.String()+"/cancel", w.buyer, map[string]string{"reason": "Changed my mind"}, http.StatusConflict, "Orders.FulfilmentStarted")
-		publish(delivered(orderID))
+		publish(t, delivered(orderID))
 		expectOrder(orderID, "Delivered", "", "", true)
-		publish(dispatched(orderID, "DHL", "TRK-LATE-2"))
+		publish(t, dispatched(orderID, "DHL", "TRK-LATE-2"))
 		expectOrder(orderID, "Delivered", "DHL", "TRK-LATE-2", true)
 		if dead := app.Diagnostics.DeadLetters(); len(dead) != 0 {
 			t.Fatalf("expected no dead letters, got %+v", dead)
@@ -557,13 +539,6 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 	// product-discontinued may be handled before product-published: Inventory remembers it, so the stock item
 	// ends up exactly as the in-order sequence leaves it.
 	t.Run("InventoryToleratesProductEventsInAnyOrder", func(t *testing.T) {
-		publish := func(evt eventbus.IntegrationEvent) {
-			t.Helper()
-			if err := app.Bus.Publish(ctx, evt); err != nil {
-				t.Fatalf("publish %T: %v", evt, err)
-			}
-			flushAllOutboxesAndBus(t, ctx, app)
-		}
 		now := time.Now().UTC()
 		published := func(productID uuid.UUID, sku string) catcontracts.ProductPublishedIntegrationEvent {
 			return catcontracts.ProductPublishedIntegrationEvent{
@@ -573,14 +548,6 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 		}
 		discontinued := func(productID uuid.UUID) catcontracts.ProductDiscontinuedIntegrationEvent {
 			return catcontracts.ProductDiscontinuedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: now, ProductID: productID}
-		}
-		count := func(sql string, args ...any) int {
-			t.Helper()
-			var n int
-			if err := pool.QueryRow(ctx, sql, args...).Scan(&n); err != nil {
-				t.Fatalf("%s: %v", sql, err)
-			}
-			return n
 		}
 		// stockState is the stock item and its movements as text (booleans as t/f), without ids and timestamps.
 		stockState := func(productID uuid.UUID) string {
@@ -607,8 +574,8 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 
 		// In order: published, then discontinued.
 		inOrder := uuid.New()
-		publish(published(inOrder, sku))
-		publish(discontinued(inOrder))
+		publish(t, published(inOrder, sku))
+		publish(t, discontinued(inOrder))
 		want := "onHand 15 reserved 0 threshold 5 discontinued t movements InitialStock:15:Opening stock:t"
 		if got := stockState(inOrder); got != want {
 			t.Fatalf("in order: expected %q, got %q", want, got)
@@ -617,29 +584,29 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 		// Discontinued first: nothing to flag yet, but the product is remembered.
 		releaseSKU()
 		swapped := uuid.New()
-		publish(discontinued(swapped))
-		if items := count("SELECT count(*) FROM inventory.stock_items WHERE product_id = $1", swapped); items != 0 {
+		publish(t, discontinued(swapped))
+		if items := count(t, "SELECT count(*) FROM inventory.stock_items WHERE product_id = $1", swapped); items != 0 {
 			t.Fatalf("expected no stock item before the product is published, got %d", items)
 		}
-		if tombstones := count("SELECT count(*) FROM inventory.discontinued_products WHERE product_id = $1", swapped); tombstones != 1 {
+		if tombstones := count(t, "SELECT count(*) FROM inventory.discontinued_products WHERE product_id = $1", swapped); tombstones != 1 {
 			t.Fatalf("expected the discontinued product to be recorded once, got %d", tombstones)
 		}
-		publish(published(swapped, sku))
+		publish(t, published(swapped, sku))
 		if got := stockState(swapped); got != want {
 			t.Fatalf("discontinued before published: expected %q, got %q", want, got)
 		}
 
 		// Both events again (new events for the same product): still one flagged stock item and one movement.
-		publish(discontinued(swapped))
-		publish(discontinued(swapped))
-		publish(published(swapped, sku))
+		publish(t, discontinued(swapped))
+		publish(t, discontinued(swapped))
+		publish(t, published(swapped, sku))
 		if got := stockState(swapped); got != want {
 			t.Fatalf("after repeats: expected %q, got %q", want, got)
 		}
-		if items := count("SELECT count(*) FROM inventory.stock_items WHERE product_id = $1", swapped); items != 1 {
+		if items := count(t, "SELECT count(*) FROM inventory.stock_items WHERE product_id = $1", swapped); items != 1 {
 			t.Fatalf("expected exactly one stock item, got %d", items)
 		}
-		if tombstones := count("SELECT count(*) FROM inventory.discontinued_products WHERE product_id = $1", swapped); tombstones != 1 {
+		if tombstones := count(t, "SELECT count(*) FROM inventory.discontinued_products WHERE product_id = $1", swapped); tombstones != 1 {
 			t.Fatalf("expected one record of the discontinued product, got %d", tombstones)
 		}
 		expect(http.MethodPost, "/api/inventory/stock/"+swapped.String()+"/restock", w.warehouse, map[string]any{"quantity": 1},
@@ -648,7 +615,7 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 		// A product that was never discontinued is provisioned active, as before.
 		releaseSKU()
 		active := uuid.New()
-		publish(published(active, sku))
+		publish(t, published(active, sku))
 		if got, wantActive := stockState(active), strings.Replace(want, "discontinued t", "discontinued f", 1); got != wantActive {
 			t.Fatalf("published only: expected %q, got %q", wantActive, got)
 		}
@@ -661,13 +628,6 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 	// The two Users events of one user may be handled in either order, and so may two profile updates: the
 	// customer keeps the profile of the event that occurred last.
 	t.Run("OrdersCustomerProjectionKeepsTheNewestProfile", func(t *testing.T) {
-		publish := func(evt eventbus.IntegrationEvent) {
-			t.Helper()
-			if err := app.Bus.Publish(ctx, evt); err != nil {
-				t.Fatalf("publish %T: %v", evt, err)
-			}
-			flushAllOutboxesAndBus(t, ctx, app)
-		}
 		t1 := time.Now().UTC().Truncate(time.Microsecond)
 		t2, t3 := t1.Add(time.Second), t1.Add(2*time.Second)
 		registered := func(userID uuid.UUID, at time.Time, email, firstName, lastName string) userscontracts.UserRegisteredIntegrationEvent {
@@ -697,9 +657,9 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 
 		// Registered, then updated: the update wins.
 		inOrder := uuid.New()
-		publish(registered(inOrder, t1, "in-order@example.com", "Ada", "Early"))
+		publish(t, registered(inOrder, t1, "in-order@example.com", "Ada", "Early"))
 		createdAt := expectCustomer(inOrder, "in-order@example.com", "Ada", "Early", &t1)
-		publish(updated(inOrder, t2, "in-order@example.com", "Ada", "Later"))
+		publish(t, updated(inOrder, t2, "in-order@example.com", "Ada", "Later"))
 		if again := expectCustomer(inOrder, "in-order@example.com", "Ada", "Later", &t2); !again.Equal(createdAt) {
 			t.Fatalf("expected the update to keep created_at_utc %s, got %s", createdAt, again)
 		}
@@ -707,22 +667,22 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 		// Updated before registered: the update creates the customer from its own email, normalised like a
 		// registration, and the older registration changes nothing.
 		swapped := uuid.New()
-		publish(updated(swapped, t2, "  Swapped@Example.COM ", " Grace ", " Later "))
+		publish(t, updated(swapped, t2, "  Swapped@Example.COM ", " Grace ", " Later "))
 		expectCustomer(swapped, "swapped@example.com", "Grace", "Later", &t2)
-		publish(registered(swapped, t1, "swapped@example.com", "Grace", "Early"))
+		publish(t, registered(swapped, t1, "swapped@example.com", "Grace", "Early"))
 		expectCustomer(swapped, "swapped@example.com", "Grace", "Later", &t2)
 
 		// Two updates in reverse: the newer one stays.
 		reversed := uuid.New()
-		publish(registered(reversed, t1, "reversed@example.com", "Lin", "First"))
-		publish(updated(reversed, t3, "reversed@example.com", "Lin", "Third"))
-		publish(updated(reversed, t2, "reversed@example.com", "Lin", "Second"))
+		publish(t, registered(reversed, t1, "reversed@example.com", "Lin", "First"))
+		publish(t, updated(reversed, t3, "reversed@example.com", "Lin", "Third"))
+		publish(t, updated(reversed, t2, "reversed@example.com", "Lin", "Second"))
 		expectCustomer(reversed, "reversed@example.com", "Lin", "Third", &t3)
 
 		// The same event delivered again, and another event with the same timestamp and values: unchanged.
 		newest := updated(reversed, t3, "reversed@example.com", "Lin", "Third")
-		publish(newest)
-		publish(newest)
+		publish(t, newest)
+		publish(t, newest)
 		expectCustomer(reversed, "reversed@example.com", "Lin", "Third", &t3)
 
 		// The row that order placement inserts for a customer it does not know yet has no profile timestamp,
@@ -737,7 +697,7 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 		}
 		flushAllOutboxesAndBus(t, ctx, app)
 		expectCustomer(buyerID, "buyer@example.com", "buyer", "", nil)
-		publish(registered(buyerID, t1, "buyer@example.com", "Riley", "Buyer"))
+		publish(t, registered(buyerID, t1, "buyer@example.com", "Riley", "Buyer"))
 		expectCustomer(buyerID, "buyer@example.com", "Riley", "Buyer", &t1)
 		if dead := app.Diagnostics.DeadLetters(); len(dead) != 0 {
 			t.Fatalf("expected no dead letters, got %+v", dead)
