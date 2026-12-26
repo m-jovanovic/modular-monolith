@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import amqp, { type Channel, type ChannelModel, type ConfirmChannel, type ConsumeMessage, type Message } from "amqplib";
 import { runWithSpan } from "../telemetry.js";
@@ -30,6 +31,7 @@ export class RabbitMqEventBus implements IEventBus {
   public readonly transportName = "rabbitmq";
   private connection: ChannelModel | null = null;
   private publishChannel: ConfirmChannel | null = null;
+  private readonly returned = new Set<string>();
   private readonly unacked = new Map<string, number>();
   private consumers: { channel: Channel; consumerTag: string }[] = [];
   private supervisor: Promise<void> | null = null;
@@ -82,20 +84,31 @@ export class RabbitMqEventBus implements IEventBus {
       },
       (ctx) =>
         new Promise<void>((resolve, reject) => {
-          // Publisher confirms: the callback fires once the broker has persisted the message.
+          // Concurrent publishers share this channel. Match a return to this attempt, even on a retry.
+          const correlationId = randomUUID();
           channel.publish(
             this.options.exchange,
             topicName,
             Buffer.from(JSON.stringify(event)),
             {
               messageId: event.id,
+              correlationId,
+              mandatory: this.subscriptions.forTopic(topicName).length > 0,
               type: topicName,
               contentType: "application/json",
               persistent: true,
               timestamp: Math.floor(Date.now() / 1000),
               headers: { traceparent: ctx.traceParent },
             },
-            (err) => (err ? reject(err instanceof Error ? err : new Error(String(err))) : resolve()),
+            (err) => {
+              if (this.returned.delete(correlationId)) {
+                reject(new Error(`Publish to ${topicName} was unroutable.`));
+              } else if (err) {
+                reject(err instanceof Error ? err : new Error(String(err)));
+              } else {
+                resolve();
+              }
+            },
           );
         }),
     );
@@ -205,6 +218,7 @@ export class RabbitMqEventBus implements IEventBus {
           connected.once("close", () => resolve());
         });
         const publishChannel = await connection.createConfirmChannel();
+        publishChannel.on("return", (msg) => this.returned.add(msg.properties.correlationId));
         publishChannel.on("error", () => void connected.close().catch(() => undefined));
         // Publish only after every subscription queue exists, so no event is routed to nowhere.
         await this.declareTopology(publishChannel);

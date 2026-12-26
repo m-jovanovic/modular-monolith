@@ -221,6 +221,24 @@ class RabbitMqDeliveryTests(unittest.IsolatedAsyncioTestCase):
     def _subscribe(self, handler: Any) -> None:
         self.runtime.subscriptions.subscribe(_StepIntegrationEvent, self.subscription, "StepHandler", handler)
 
+    async def test_publish_requires_a_route_only_when_subscribers_exist(self) -> None:
+        class OptionalIntegrationEvent(IntegrationEvent):
+            pass
+
+        handled: asyncio.Queue[Any] = asyncio.Queue()
+        self._subscribe(handled.put)
+        bus = self.runtime.bus
+        await bus.start()
+        queue = await self.channel.get_queue(self.subscription)
+        await queue.unbind(self.exchange, routing_key=self.topic)
+        event = self._event(1)
+        with self.assertRaises(aio_pika.exceptions.DeliveryError):
+            await bus.publish(event)
+        await bus.publish(OptionalIntegrationEvent(uuid4(), utc_now()))
+        await queue.bind(self.exchange, routing_key=self.topic)
+        await bus.publish(event)
+        self.assertEqual(event, await asyncio.wait_for(handled.get(), 15))
+
     async def test_an_unreadable_message_is_dead_lettered_and_the_next_one_is_handled(self) -> None:
         handled: asyncio.Queue[Any] = asyncio.Queue()
         self._subscribe(handled.put)

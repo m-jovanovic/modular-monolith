@@ -297,6 +297,38 @@ describe("RabbitMQ transport (integration)", { skip: !BROKER_AVAILABLE }, () => 
     }
   });
 
+  it("rejects only the unrouted publishes with an expected subscriber", async () => {
+    const name = `ts-routing-${newUuid().slice(-12)}`;
+    const { bus, subscriptions } = rabbitBus(name);
+    const received = gate();
+    subscriptions.subscribe<ProbeIntegrationEvent>({
+      eventTypeName: "BrokerProbeIntegrationEvent",
+      name,
+      handler: { handlerTypeName: "ProbeConsumer", async handle() { received.open(); } },
+    });
+    const connection = await amqp.connect(BROKER_URL);
+    const broker = await connection.createChannel();
+    const optional = { ...probe(0), eventTypeName: "OptionalIntegrationEvent" };
+    bus.start();
+    try {
+      await bus.publish(optional);
+      await broker.unbindQueue(name, name, "broker-probe");
+      const event = probe(1);
+      await Promise.all([
+        assert.rejects(bus.publish(event), /unroutable/),
+        bus.publish(optional),
+        assert.rejects(bus.publish(probe(2)), /unroutable/),
+      ]);
+      await broker.bindQueue(name, name, "broker-probe");
+      await bus.publish(event);
+      await within(received.promise, "delivery after restoring the binding");
+    } finally {
+      await bus.stop();
+      await connection.close();
+      await dropTopology(name, name);
+    }
+  });
+
   it("restores a cancelled consumer when the broker deletes its queue", async () => {
     const name = `ts-cancel-${newUuid().slice(-12)}`;
     const { bus, subscriptions } = rabbitBus(name);
