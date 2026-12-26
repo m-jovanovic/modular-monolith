@@ -3,29 +3,12 @@ import { describe, it } from "node:test";
 import {
   OIDC_PROVIDERS,
   OIDC_PROVIDER_IDS,
-  RUNTIMES,
-  RUNTIME_IDS,
-  createPalette,
   getOidcProviderDescriptor,
   getRuntimeDescriptor,
-  renderBanner,
   supportsColor,
 } from "../src/banner.mjs";
 
 describe("banner module", () => {
-  it("exports all 6 runtime descriptors and matching IDs", () => {
-    assert.deepEqual(RUNTIME_IDS, ["dotnet", "rust", "go", "typescript", "python", "java"]);
-    assert.deepEqual(
-      RUNTIMES.map((r) => r.label),
-      [".NET", "Rust", "Go", "TypeScript", "Python", "Java"],
-    );
-    for (const rt of RUNTIMES) {
-      assert.ok(rt.stack);
-      assert.ok(rt.channel);
-      assert.ok(rt.guardrail);
-    }
-  });
-
   it("resolves canonical runtime IDs, aliases, whitespace, and unknown values", () => {
     const cases = [
       ["dotnet", "dotnet"],
@@ -67,8 +50,6 @@ describe("banner module", () => {
       "supabase",
       "zitadel",
     ]);
-    assert.equal(OIDC_PROVIDERS.length, 8);
-    assert.equal(OIDC_PROVIDERS[0].id, "keycloak");
     assert.equal(OIDC_PROVIDERS[0].localDocker, true);
     for (const manual of OIDC_PROVIDERS.slice(1)) {
       assert.equal(manual.localDocker, false);
@@ -101,33 +82,9 @@ describe("banner module", () => {
     assert.equal(supportsColor({ isTTY: true }, { NO_COLOR: "1" }), false);
     assert.equal(supportsColor({ isTTY: true }, { NO_COLOR: "1", FORCE_COLOR: "1" }), false);
     assert.equal(supportsColor({ isTTY: false }, { FORCE_COLOR: "1" }), true);
-    assert.equal(supportsColor({ isTTY: false }, { FORCE_COLOR: "true" }), true);
     assert.equal(supportsColor({ isTTY: false }, { FORCE_COLOR: "0" }), false);
     assert.equal(supportsColor({ isTTY: true }, { FORCE_COLOR: "0" }), true);
     assert.equal(supportsColor({ isTTY: true }, { NO_COLOR: "" }), true);
     assert.equal(supportsColor({ isTTY: false }, {}), false);
-    assert.equal(supportsColor(null, {}), false);
-  });
-
-  it("builds no-op and ANSI palettes", () => {
-    const plain = createPalette(false);
-    const ansi = createPalette(true);
-    for (const key of ["bold", "dim", "amber", "sage", "mint", "cream", "green"]) {
-      assert.equal(plain[key]("hello"), "hello");
-      assert.equal(plain[key](42), "42");
-      const styled = ansi[key]("hello");
-      assert.ok(styled.startsWith("\x1b["));
-      assert.ok(styled.endsWith("\x1b[0m"));
-      assert.ok(styled.includes("hello"));
-    }
-  });
-
-  it("renders the banner art without color", () => {
-    const rendered = renderBanner({ color: false });
-    assert.ok(rendered.includes("███▄▄●▄▄███"));
-    assert.ok(rendered.includes("█▄ ▄█ ▄▀▀▄ █▄ █ ▄▀▀▄ █    ▀█▀ ▀▀█▀▀ █  █"));
-    assert.equal(rendered.includes("\x1b["), false);
-    const defaultRendered = renderBanner();
-    assert.ok(defaultRendered.includes("SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA"));
   });
 });

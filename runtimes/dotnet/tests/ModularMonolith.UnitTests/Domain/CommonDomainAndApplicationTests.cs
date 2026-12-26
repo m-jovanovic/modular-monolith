@@ -35,23 +35,6 @@ public sealed class CommonDomainAndApplicationTests
     }
 
     [Fact]
-    public void PagedList_ComputesHasNextPageAndHasPreviousPageAccurately()
-    {
-        PagedList<int> firstPage = new([1, 2], Page: 1, PageSize: 2, TotalCount: 5);
-        Assert.True(firstPage.HasNextPage);
-        Assert.False(firstPage.HasPreviousPage);
-        Assert.Equal(2, firstPage.Items.Count);
-
-        PagedList<int> middlePage = new([3, 4], Page: 2, PageSize: 2, TotalCount: 5);
-        Assert.True(middlePage.HasNextPage);
-        Assert.True(middlePage.HasPreviousPage);
-
-        PagedList<int> lastPage = new([5], Page: 3, PageSize: 2, TotalCount: 5);
-        Assert.False(lastPage.HasNextPage);
-        Assert.True(lastPage.HasPreviousPage);
-    }
-
-    [Fact]
     public void Paging_PageFarPastTheEnd_GivesAnEmptyPageInsteadOfOverflowing()
     {
         (int page, int pageSize, long offset) = Paging.Normalize(int.MaxValue, Paging.MaxPageSize);

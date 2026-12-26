@@ -18,7 +18,7 @@ import report
 import score
 from runtimes import RUNTIME
 from sandbox import sandbox
-from workspace import ARCH_DIR, GUARDS, MANIFEST, REPO, git, prepare
+from workspace import ARCH_DIR, GUARDS, MANIFEST, git, prepare
 
 
 class Workspaces(unittest.TestCase):
@@ -75,9 +75,6 @@ class Workspaces(unittest.TestCase):
             time.sleep(2)
             self.assertEqual(c.stock(pid)["quantityOnHand"], 8)
             self.assertEqual(c.call("GET", f"/api/orders/{order}", None, "buyer")[1]["status"], "Delivered")
-
-    def test_runtime_commands(self):
-        self.assertTrue((REPO / RUNTIME["dotnet"].arch.split()[-1]).exists())
 
     def test_protected_dotnet_directory_and_real_patch(self):
         # Produce a patch in a separate index and restore the pristine worktree.

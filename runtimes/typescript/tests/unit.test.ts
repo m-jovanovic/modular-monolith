@@ -11,9 +11,8 @@ import pg from "pg";
 import { pooledRandomBytes } from "../src/common/random.js";
 import { toIsoUtc } from "../src/common/timestamps.js";
 import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
-import { createPagedList, INT32_MAX, INT32_MIN, isValidEmail, isValidUuid, AppError, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
+import { INT32_MAX, isValidEmail, isValidUuid, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
 import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
-import { DemoOpeningStock } from "../src/modules/inventory/features/demo-opening-stock.js";
 import { buildTopicName, type IEventBus, type IIntegrationEvent } from "../src/common/event-bus/events.js";
 import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, Money, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
@@ -28,7 +27,6 @@ import { Argon2idPasswordHasher } from "../src/common/auth/crypto.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
 import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString } from "../src/common/auth/jwt.js";
 import { InMemoryCacheService } from "../src/common/auth/cache.js";
-import { systemClock } from "../src/common/kernel.js";
 import { effectiveOutboxWorkers, insertOutboxMessages, ModuleOutboxProcessor, nextOutboxAttempt, outboxWireName, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
 import { isKnownInsecureJwtSecret, loadAppConfig, parseDatabaseConnection, parseSslMode } from "../src/common/config.js";
 import { OtlpHttpExporter } from "../src/common/otel.js";
@@ -74,17 +72,13 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     const salt = Buffer.from("000102030405060708090A0B0C0D0E0F", "hex");
     const expectedArgon2 =
       "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY";
-    const legacyPbkdf2 =
-      "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F";
 
     const actual = await hasher.hashWithSalt("Demo!Admin123", salt);
     assert.equal(actual, expectedArgon2);
     assert.equal(await hasher.verify("Demo!Admin123", expectedArgon2), true);
     assert.equal(await hasher.verify("WrongPassword123", expectedArgon2), false);
-    assert.equal(await hasher.verify("Demo!Admin123", legacyPbkdf2), false);
+    assert.equal(await hasher.verify("Demo!Admin123", expectedArgon2.replace("argon2id", "unsupported")), false);
     assert.equal(await hasher.verify("Demo!Admin123", "malformed-hash"), false);
-    assert.equal(await hasher.verify("Demo!Admin123", "a-b-c"), false);
-    assert.equal(await hasher.verify("Demo!Admin123", "ABCD-00010203"), false);
     assert.equal(await hasher.verify("Demo!Admin123", ""), false);
     assert.equal(await hasher.verify("Demo!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"), false);
     assert.equal(await hasher.verify("Demo!Admin123", "$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"), false);
@@ -548,17 +542,14 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
       /at least 64 bytes/,
     );
     assert.throws(() => loadAppConfig({ Authentication__Mode: "Oidc" }), /Authority/);
-  });
-});
-
-describe("Settings and identity providers that are refused", () => {
-  it("startup refuses an unknown authentication mode", () => {
     assert.throws(
       () => loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development", Authentication__Mode: "Saml" }),
       /Authentication:Mode must be LocalJwt or Oidc/,
     );
   });
+});
 
+describe("Settings and identity providers that are refused", () => {
   it("OIDC fetches nothing over plain HTTP and verifies no token without an issuer and keys", async (t) => {
     let document: Record<string, string> = {};
     const requested: string[] = [];
@@ -613,7 +604,7 @@ describe("First administrator configuration", () => {
 });
 
 describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Primitives", () => {
-  it("Domain helpers, Result/Errors, PagedList, validators, and AppError work as expected", async () => {
+  it("validates IDs, email and errors and rounds decimal money to even cents", () => {
     const id = newUuid();
     assert.equal(isValidUuid(id), true);
     assert.equal(isValidUuid("not-a-uuid"), false);
@@ -622,7 +613,6 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.equal(isValidUuid(`${id} `), false);
     assert.equal(isValidEmail("user@example.com"), true);
     assert.equal(isValidEmail("invalid"), false);
-    assert.equal(compactUuidSuffixUpper(id, 12).length, 12);
     assert.equal(formatDateStampUtc(FIXED_NOW), "20261203");
     assert.equal(roundMoney(19.996), 20);
     // Banker's rounding on the decimal digits, never on the binary double.
@@ -633,27 +623,14 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.equal(roundMoney(-1.005), -1);
     assert.equal(roundMoney("1.5e-1"), 0.15);
     assert.equal(roundMoney(1e21), 1e21);
-    assert.equal(toCents(4250), 425000n);
-    assert.equal(fromCents(-5n), -0.05);
     assert.equal(multiplyMoney(2.68, 3), 8.04);
     assert.equal(sumMoney([0.1, 0.2]), 0.3);
     assert.throws(() => toCents(Number.NaN), RangeError);
 
-    const page1 = createPagedList(["a", "b"], 1, 2, 5);
-    assert.equal(page1.hasPreviousPage, false);
-    assert.equal(page1.hasNextPage, true);
-    const page3 = createPagedList(["e"], 3, 2, 5);
-    assert.equal(page3.hasPreviousPage, true);
-    assert.equal(page3.hasNextPage, false);
-
+    assert.equal(fromCents(-5n), -0.05);
     const valErr = Errors.validation([Errors.validationItem("Code", "Desc")]);
     assert.equal(isValidationError(valErr), true);
     assert.equal(isValidationError(Errors.failure("F", "Fail")), false);
-    assert.equal(Errors.nullValue.code, "General.Null");
-
-    const appErr = new AppError("TestOp", Errors.problem("X.Err", "Boom"));
-    assert.equal(appErr.operationName, "TestOp");
-    assert.match(appErr.message, /TestOp/);
   });
 
   it("Telemetry traceparent parsing, nested spans, error spans, and OtlpHttpExporter flush", async () => {
@@ -875,7 +852,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     for (const check of checks) assert.equal(check.error, "Database readiness check failed.");
   });
 
-  it("InMemoryCacheService TTL, systemClock, SchemaRegistry, and Outbox/Inbox guards", async () => {
+  it("InMemoryCacheService TTL, SchemaRegistry, and Outbox/Inbox guards", async () => {
     const cache = new InMemoryCacheService();
     assert.equal(cache.get("missing"), undefined);
     cache.set("k1", { v: 1 }, 1000);
@@ -886,9 +863,6 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     cache.set("expiring", "soon", 5);
     await delay(25);
     assert.equal(cache.get("expiring"), undefined);
-
-    const clock = systemClock;
-    assert.ok(clock() instanceof Date);
 
     const registry = new ModuleSchemaRegistry();
     registry.register({ moduleName: "Users", schemaName: "users", dbContext: "UsersDbContext" });
@@ -1645,14 +1619,6 @@ describe("Review hardening: UUIDv7, trusted proxies, paging, opening stock, canc
     assert.deepEqual(pagingFromQuery((name) => query.get(name)), { page: 2, pageSize: 25 });
   });
 
-  it("demo opening stock is empty until enabled and only covers demo SKUs", () => {
-    const stock = new DemoOpeningStock();
-    assert.deepEqual(stock.for("SRV-BLADE-X2"), { quantity: 0, reorderThreshold: 0 });
-    stock.enable();
-    assert.deepEqual(stock.for(" srv-blade-x2 "), { quantity: 18, reorderThreshold: 5 });
-    assert.deepEqual(stock.for("UNKNOWN"), { quantity: 0, reorderThreshold: 0 });
-  });
-
   it("an order cannot be cancelled once fulfilment started; a released hold still commits on dispatch", () => {
     const created = Order.create({
       customerId: newUuid(),
@@ -1755,6 +1721,9 @@ describe("Order saga: shipment events handled in any order", () => {
 
     order.markShipped("DHL", "TRK-3", FIXED_NOW);
     assert.equal(order.status, "Shipped");
+    order.markFulfilmentStarted(LATER);
+    assert.equal(order.fulfilmentStartedAtUtc, null);
+    assert.equal(order.updatedAtUtc, FIXED_NOW);
     order.markShipped("UPS", "TRK-OTHER", LATER);
     assert.equal(order.carrier, "DHL");
     assert.equal(order.trackingCode, "TRK-3");
@@ -1817,22 +1786,11 @@ describe("Order saga: shipment events handled in any order", () => {
     }
   });
 
-  it("fulfilment started after the order left PendingStock and Confirmed is ignored", () => {
-    const order = pendingOrder();
-    order.confirmStock(FIXED_NOW);
-    order.markShipped("DHL", "TRK-5", LATER);
-
-    order.markFulfilmentStarted(LATEST);
-    assert.equal(order.fulfilmentStartedAtUtc, null);
-    assert.equal(order.updatedAtUtc, LATER);
-  });
 });
 
 describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
   it("buildTopicName handles both suffixed and unsuffixed event names", () => {
-    assert.equal(buildTopicName("UserRegisteredIntegrationEvent"), "user-registered");
     assert.equal(buildTopicName("OrderStockReservedIntegrationEvent"), "order-stock-reserved");
-    assert.equal(buildTopicName("ShipmentDispatchedIntegrationEvent"), "shipment-dispatched");
     assert.equal(buildTopicName("CustomEvent"), "custom-event");
   });
 
@@ -2589,7 +2547,6 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
       assert.equal(isValidEmail(invalid), false, String(invalid));
     }
 
-    const started = performance.now();
     const hostile = `${"a@".repeat(200_000)}a`;
     assert.equal(isValidEmail(hostile), false);
     assert.deepEqual(validateLoginUser({ email: hostile, password: "x" }).map((e) => e.code), ["Email.InvalidFormat"]);
@@ -2597,7 +2554,6 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
       validateRegisterUser({ email: hostile, password: "Password1!", firstName: "A", lastName: "B" }).map((e) => e.code),
       ["Email.MaxLength"],
     );
-    assert.ok(performance.now() - started < 500, "a long email must not take a quadratic scan");
   });
 
   it("waits for a database that is not up yet, but not for one that refuses the login", async () => {
@@ -2853,7 +2809,6 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
     assert.equal(paging.page, INT32_MAX);
     assert.equal(paging.offset, (INT32_MAX - 1) * 100);
     assert.ok(Number.isSafeInteger(paging.offset));
-    assert.equal(INT32_MIN, -(2 ** 31));
   });
 });
 

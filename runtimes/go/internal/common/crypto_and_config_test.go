@@ -54,16 +54,9 @@ func TestArgon2idCrossRuntimeVectorAndConstantTimeVerification(t *testing.T) {
 		t.Fatalf("expected Verify to fail for wrong password")
 	}
 
-	// Argon2id is the only accepted format: a PBKDF2-shaped hash never verifies.
-	const pbkdf2Shaped = "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F"
-	if verify("Demo!Admin123", pbkdf2Shaped) {
-		t.Fatalf("expected Verify to reject a non-Argon2id hash")
-	}
-
 	malformed := []string{
 		"malformed-hash",
-		"nohyphen",
-		"ZZZZ-0001",
+		strings.Replace(wantArgon2, "argon2id", "unsupported", 1),
 		"$argon2id$v=18$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY",
 		"$argon2id$v=19$badparam$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY",
 		"$argon2id$v=19$m=bad,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY",

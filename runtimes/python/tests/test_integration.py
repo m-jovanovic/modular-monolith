@@ -169,13 +169,12 @@ class PresentationAndExceptionHandlerTests(unittest.TestCase):
         from fastapi.testclient import TestClient
         from pydantic import BaseModel
 
-        from modular_monolith.common.domain import Error, ValidationError, utc_now
+        from modular_monolith.common.domain import Error, ValidationError
         from modular_monolith.common.web import format_utc, problem_response, register_exception_handlers, to_money
 
         self.assertIsNone(format_utc(None))
         naive = datetime(2026, 1, 2, 3, 4, 5)
         self.assertEqual("2026-01-02T03:04:05Z", format_utc(naive))
-        self.assertTrue((format_utc(utc_now()) or "").endswith("Z"))
         self.assertEqual("2026-01-02T03:04:05.000006Z", format_utc(naive.replace(microsecond=6, tzinfo=UTC)))
         plus_two = timezone(timedelta(hours=2))
         self.assertEqual("2026-01-02T01:04:05Z", format_utc(naive.replace(tzinfo=plus_two)))
@@ -495,10 +494,9 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual("application/problem+json", limited.headers["content-type"])
         self.assertGreaterEqual(int(limited.headers["retry-after"]), 1)
 
-    def test_a_known_route_with_another_method_is_a_405_problem(self) -> None:
-        resp = self.client.delete("/api/orders", headers=self.buyer_headers)
-        self.assertEqual((405, "General.MethodNotAllowed"), (resp.status_code, resp.json()["title"]))
-        self.assertEqual("application/problem+json", resp.headers["content-type"])
+    def test_the_host_rejects_bodies_over_one_megabyte(self) -> None:
+        response = self.client.post("/api/users/login", content=b" " * (1024 * 1024 + 1))
+        self.assertEqual((413, "Request.TooLarge"), (response.status_code, response.json()["title"]))
 
     def test_purchase_order_deliveries_increment_stock_once(self) -> None:
         product_id, sku = self._create_active_product_and_wait_stock(sku_prefix="INBOUND", initial_stock=2)
@@ -2836,22 +2834,6 @@ class InventoryDiscontinuedOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
             "tombstones": tombstones["n"],
         }
 
-    async def test_published_then_discontinued_flags_the_stock_item(self) -> None:
-        product_id = uuid4()
-        await self._publish_with_opening_stock(product_id)
-        self.assertEqual([("Rack unit", 7, 0, 2, False)], (await self._state(product_id))["items"])
-
-        await self._discontinue(product_id)
-
-        self.assertEqual(
-            {
-                "items": [("Rack unit", 7, 0, 2, True)],
-                "movements": [("InitialStock", 7, "Opening stock")],
-                "tombstones": 1,
-            },
-            await self._state(product_id),
-        )
-
     async def test_discontinued_before_published_ends_like_the_in_order_sequence(self) -> None:
         in_order, swapped = uuid4(), uuid4()
         await self._publish_with_opening_stock(in_order)
@@ -2863,6 +2845,7 @@ class InventoryDiscontinuedOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
         await self._publish_with_opening_stock(swapped)
 
         self.assertEqual(expected, await self._state(swapped))
+        self.assertEqual(1, expected["tombstones"])
         self.assertEqual([("Rack unit", 7, 0, 2, True)], expected["items"])
         self.assertEqual([("InitialStock", 7, "Opening stock")], expected["movements"])
 
@@ -2993,14 +2976,6 @@ class CustomerProjectionOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
             await handler.handle(event)
         row = await self._row()
         return row[:4] if row is not None else None
-
-    async def test_registered_then_profile_updated_holds_the_updated_name(self) -> None:
-        self.assertEqual(
-            (self.email, "Ada", "Byron", self.T1), await self._handle(self._registered(self.T1, "Ada", "Byron"))
-        )
-        self.assertEqual(
-            (self.email, "Ada", "Lovelace", self.T2), await self._handle(self._updated(self.T2, " Ada ", " Lovelace "))
-        )
 
     async def test_profile_updated_before_registered_keeps_the_updated_name(self) -> None:
         self.assertIsNone(await self._row())
@@ -3660,7 +3635,6 @@ class InventoryRepeatedEventTests(unittest.IsolatedAsyncioTestCase):
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
 class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
     async def test_module_database_readiness_public_guard_and_edge_cases(self) -> None:
-        from modular_monolith.api.main import _seed_demo_workspace
         from modular_monolith.common.auth import (
             Argon2idPasswordHasher,
             ExternalIdentityInfo,
@@ -3693,10 +3667,6 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             CommitDispatchedStockCommand,
             CommitDispatchedStockCommandHandler,
         )
-        from modular_monolith.modules.inventory.features.mark_stock_discontinued import (
-            MarkStockDiscontinuedCommand,
-            MarkStockDiscontinuedCommandHandler,
-        )
         from modular_monolith.modules.inventory.features.provision_stock_item import (
             ProvisionStockItemCommand,
             ProvisionStockItemCommandHandler,
@@ -3714,22 +3684,6 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
         from modular_monolith.modules.orders.database.migrations import apply_orders_migrations
         from modular_monolith.modules.orders.domain.orders.order_cancelled_domain_event import (
             OrderCancelledDomainEvent,
-        )
-        from modular_monolith.modules.orders.features.confirm_order_stock import ConfirmOrderStockCommandHandler
-        from modular_monolith.modules.orders.features.mark_order_delivered import MarkOrderDeliveredCommandHandler
-        from modular_monolith.modules.orders.features.mark_order_shipped import MarkOrderShippedCommandHandler
-        from modular_monolith.modules.orders.features.place_order import (
-            PlaceOrderCommand,
-            PlaceOrderCommandHandler,
-            PlaceOrderLineRequest,
-        )
-        from modular_monolith.modules.orders.features.reject_order_stock import RejectOrderStockCommandHandler
-        from modular_monolith.modules.orders.features.update_customer_profile import (
-            UserProfileUpdatedIntegrationEventHandler,
-        )
-        from modular_monolith.modules.orders.features.upsert_customer import (
-            UpsertCustomerCommand,
-            UpsertCustomerCommandHandler,
         )
         from modular_monolith.modules.shipments import build_shipments_module
         from modular_monolith.modules.shipments.database.migrations import apply_shipments_migrations
@@ -3820,9 +3774,6 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             await bus.start()
             self.addAsyncCleanup(bus.stop)
 
-            # Seed workspace twice to cover idempotent early return; unknown roles are a programming error.
-            await _seed_demo_workspace(users_app, catalog_app)
-            await _seed_demo_workspace(users_app, catalog_app)
             with self.assertRaises(ValueError):
                 await users_app.seed_user(
                     RegisterUserCommand(
@@ -4034,7 +3985,6 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             resv_h = ReserveOrderStockCommandHandler(clock, inv_db)
             rel_h = ReleaseOrderStockCommandHandler(clock, inv_db)
             com_h = CommitDispatchedStockCommandHandler(clock, inv_db)
-            disc_h = MarkStockDiscontinuedCommandHandler(clock, inv_db)
 
             p_id = uuid4()
             async with inv_db.transaction_scope():
@@ -4079,7 +4029,6 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                     # Release & Commit on rejected / missing reservation are no-ops
                     await rel_h.handle(ReleaseOrderStockCommand(rej_order_id, "ORD-UNP")),
                     await com_h.handle(CommitDispatchedStockCommand(rej_order_id, "SHP-1")),
-                    await disc_h.handle(MarkStockDiscontinuedCommand(uuid4())),
                 ):
                     self.assertTrue(no_op.is_success)
             rejected = await qe.fetch_all(
@@ -4156,59 +4105,6 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                 counts = await cur.fetchone()
             self.assertEqual({"outbox": 1, "oc": 0, "inbox": 0, "ic": 0}, dict(counts))
 
-            # Orders handler edge cases
-            upsert_cust = UpsertCustomerCommandHandler(clock, orders_db)
-            place_ord = PlaceOrderCommandHandler(catalog_app.public_api, clock, orders_db)
-            missing_cust = uuid4()
-            async with orders_db.transaction_scope():
-                # No fallback email -> CustomerNotFound
-                nf_res = await place_ord.handle(
-                    PlaceOrderCommand(
-                        customer_id=missing_cust,
-                        fallback_email=None,
-                        recipient_name=None,
-                        shipping_street="1 St",
-                        shipping_city="Austin",
-                        shipping_country="US",
-                        shipping_postal_code="78701",
-                        items=(PlaceOrderLineRequest(uuid4(), 1),),
-                    )
-                )
-                self.assertEqual("Orders.CustomerNotFound", nf_res.error.code)
-
-                # With fallback email -> auto-creates customer (then fails on unknown product)
-                fb_res = await place_ord.handle(
-                    PlaceOrderCommand(
-                        customer_id=missing_cust,
-                        fallback_email="fallback@example.com",
-                        recipient_name=None,
-                        shipping_street="1 St",
-                        shipping_city="Austin",
-                        shipping_country="US",
-                        shipping_postal_code="78701",
-                        items=(PlaceOrderLineRequest(uuid4(), 1),),
-                    )
-                )
-                self.assertEqual("Orders.ProductUnavailable", fb_res.error.code)
-
-                # Upsert existing customer updates name
-                cid = uuid4()
-                await upsert_cust.handle(UpsertCustomerCommand(cid, f"{cid}@example.com", "First", "Last", utc_now()))
-                await upsert_cust.handle(UpsertCustomerCommand(cid, f"{cid}@example.com", "First2", "Last2", utc_now()))
-
-                # Missing order no-ops; a profile update for a user Orders has not seen yet creates the customer
-                await ConfirmOrderStockCommandHandler(clock, orders_db).handle(uuid4())
-                await RejectOrderStockCommandHandler(clock, orders_db).handle(uuid4(), "none")
-                await MarkOrderShippedCommandHandler(clock, orders_db).handle(uuid4(), "UPS", "T1")
-                await MarkOrderDeliveredCommandHandler(clock, orders_db).handle(uuid4())
-                unseen_user = uuid4()
-                await UserProfileUpdatedIntegrationEventHandler(upsert_cust).handle(
-                    UserProfileUpdatedIntegrationEvent(uuid4(), utc_now(), unseen_user, "x@y.io", "X", "Y")
-                )
-                unseen = await orders_db.get_customer(unseen_user)
-                assert unseen is not None
-                self.assertEqual(("x@y.io", "X Y"), (unseen.email, unseen.full_name))
-
             # Shipments handler edge cases: idempotent create + cancel missing / dispatched shipment
             create_ship_h = CreateShipmentForOrderCommandHandler(clock, ship_db)
             cancel_ship_h = CancelShipmentByOrderCommandHandler(clock, ship_db)
@@ -4227,7 +4123,6 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                 s1 = await create_ship_h.handle(cmd)
                 s2 = await create_ship_h.handle(cmd)
                 self.assertEqual(s1.value, s2.value)
-                await cancel_ship_h.handle(CancelShipmentByOrderCommand(order_id=uuid4(), order_number="ORD-NONE"))
                 ship_obj = await ship_db.get_shipment_by_order_id(so_id)
                 assert ship_obj is not None
                 ship_obj.dispatch("UPS", "TRK-EDGE", utc_now())

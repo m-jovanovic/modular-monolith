@@ -7,15 +7,13 @@ import { PassThrough } from "node:stream";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { RUNTIME_IDS } from "../src/banner.mjs";
-import { parseCliArgs, runCli } from "../src/cli.mjs";
+import { RUNTIME_IDS, renderBanner } from "../src/banner.mjs";
+import { renderHelp, runCli } from "../src/cli.mjs";
 import { scaffoldProject } from "../src/scaffold.mjs";
 
 const execFileAsync = promisify(execFile);
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
-const PKG_VERSION = JSON.parse(
-  fs.readFileSync(path.resolve(THIS_DIR, "..", "package.json"), "utf8"),
-).version;
+const PKG_VERSION = JSON.parse(fs.readFileSync(path.resolve(THIS_DIR, "..", "package.json"), "utf8")).version;
 const REPO_ROOT = path.resolve(THIS_DIR, "..", "..", "..");
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "cmm-test-"));
 
@@ -27,6 +25,34 @@ function collectText(dir, filePattern) {
     else if (filePattern.test(entry.name)) text += fs.readFileSync(p, "utf8");
   }
   return text;
+}
+
+function markdownFiles(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true, recursive: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
+    .map((entry) => path.join(entry.parentPath ?? entry.path, entry.name));
+}
+
+/** Repository paths named in the text, without the ones that hold a <placeholder>. */
+function namedPaths(text) {
+  return [...text.matchAll(/(?<![\w/.<>-])(?:\.\/)?((?:runtimes|scripts|src|tests|docs|web|infra|internal|crates|\.agents)\/[\w./<>-]+)/g)]
+    .map((match) => match[1].replace(/[./]+$/, ""))
+    .filter((name) => !name.includes("<"));
+}
+
+function checkProjectInstructions(targetDir) {
+  const optional = new Set(["scripts/new-module.sh"]);
+  const files = [path.join(targetDir, "AGENTS.md"), ...markdownFiles(path.join(targetDir, ".agents"))];
+  const missing = files.flatMap((file) =>
+    namedPaths(fs.readFileSync(file, "utf8"))
+      .filter((name) => !optional.has(name) && !fs.existsSync(path.join(targetDir, name)))
+      .map((name) => `${path.relative(targetDir, file)}: ${name}`));
+  assert.deepEqual(missing, []);
+
+  const readOnlySchemas = fs.readdirSync(targetDir, { withFileTypes: true, recursive: true })
+    .filter((entry) => entry.isFile() && /\.sql$|schema-sql\.ts$/.test(entry.name))
+    .filter((entry) => fs.readFileSync(path.join(entry.parentPath ?? entry.path, entry.name), "utf8").includes("Do not edit"));
+  assert.deepEqual(readOnlySchemas.map((entry) => entry.name), []);
 }
 
 function toolMajorVersion(cmd, args, pattern) {
@@ -62,24 +88,14 @@ async function runVerifyScriptAsync(dir, extraArgs = []) {
 after(() => fs.rmSync(TMP_ROOT, { recursive: true, force: true }));
 
 describe("create-modular-monolith CLI", () => {
-  it("parses CLI arguments and aliases cleanly", () => {
-    const parsed = parseCliArgs([
-      "acme-app",
-      "--runtime=ts",
-      "--skeleton",
-      "--auth",
-      "oidc",
-      "--no-ui",
-      "--no-git",
-      "--yes",
-    ]);
-    assert.equal(parsed.targetDir, "acme-app");
-    assert.equal(parsed.runtime, "ts");
-    assert.equal(parsed.mode, "skeleton");
-    assert.equal(parsed.authMode, "oidc");
-    assert.equal(parsed.includeUi, false);
-    assert.equal(parsed.initGit, false);
-    assert.equal(parsed.yes, true);
+  it("renders ASCII art banner with and without ANSI colors", () => {
+    const plain = renderBanner({ color: false });
+    assert.ok(plain.includes("SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA"));
+    assert.equal(plain.includes("\x1b["), false);
+
+    const colored = renderBanner({ color: true });
+    assert.ok(colored.includes("\x1b["));
+    assert.equal(colored.replace(/\x1b\[[\d;]*m/g, ""), plain);
   });
 
   it("prints --help and --version via runCli", async () => {
@@ -92,10 +108,14 @@ describe("create-modular-monolith CLI", () => {
     await runCli(["--help"], { output: stream, env: { NO_COLOR: "1" } });
     assert.ok(out.includes("npx create-modular-monolith@latest"));
     assert.ok(out.includes("--runtime <lang>"));
-
     out = "";
     await runCli(["--version"], { output: stream, env: { NO_COLOR: "1" } });
     assert.equal(out.trim(), PKG_VERSION);
+    const plain = renderHelp();
+    const colored = renderHelp({ color: true });
+    assert.equal(plain.includes("\x1b["), false);
+    assert.ok(colored.includes("\x1b["));
+    assert.equal(colored.replace(/\x1b\[[\d;]*m/g, ""), plain);
   });
 
   for (const runtime of RUNTIME_IDS) {
@@ -112,6 +132,8 @@ describe("create-modular-monolith CLI", () => {
         fromLocal: REPO_ROOT,
       });
 
+      checkProjectInstructions(targetDir);
+
       // Must NOT leak multi-runtime folder
       assert.equal(fs.existsSync(path.join(targetDir, "runtimes")), false);
       assert.equal(fs.existsSync(path.join(targetDir, "cli")), false);
@@ -122,7 +144,6 @@ describe("create-modular-monolith CLI", () => {
       assert.equal(fs.existsSync(path.join(targetDir, "verify.sh")), true);
       assert.equal(fs.existsSync(path.join(targetDir, "infra", "gateway", "traefik.yml")), true);
       assert.equal(fs.existsSync(path.join(targetDir, "infra", "gateway", "dynamic", "routes.yml")), true);
-      assert.equal(fs.existsSync(path.join(targetDir, "AGENTS.md")), true);
       assert.equal(fs.existsSync(path.join(targetDir, "CLAUDE.md")), true);
       assert.equal(fs.existsSync(path.join(targetDir, ".mcp.json")), true);
       assert.equal(

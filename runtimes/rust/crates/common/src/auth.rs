@@ -544,6 +544,8 @@ mod tests {
         assert!(verify_password("Demo!Admin123", &encoded));
         assert!(!verify_password("WrongPassword!", &encoded));
 
+        let unsupported = encoded.replace("argon2id", "unsupported");
+        assert!(!verify_password("Demo!Admin123", &unsupported));
         assert!(!verify_password("Demo!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
         assert!(!verify_password("Demo!Admin123", "$argon2id$v=19$m=4,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
         assert!(!verify_password("Demo!Admin123", "$argon2id$invalid"));

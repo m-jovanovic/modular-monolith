@@ -6,7 +6,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { after, describe, it, mock } from "node:test";
 import { fileURLToPath } from "node:url";
-import { parseCliArgs, renderHelp, runCli } from "../src/cli.mjs";
+import { parseCliArgs, runCli } from "../src/cli.mjs";
 import { scaffoldProject } from "../src/scaffold.mjs";
 import { commerceReferences, createEditor } from "../src/skeleton-edits.mjs";
 import { applySkeletonMode, SkeletonRewriteError } from "../src/skeletons.mjs";
@@ -84,6 +84,15 @@ describe("CLI argument parsing, help, and runCli flows", () => {
     assert.equal(b.repo, "a/b");
     assert.equal(b.ref, "dev");
 
+    const flags = parseCliArgs(["acme-app", "--runtime=ts", "--skeleton", "--auth", "oidc", "--no-ui", "--no-git", "--yes"]);
+    assert.equal(flags.targetDir, "acme-app");
+    assert.equal(flags.runtime, "ts");
+    assert.equal(flags.mode, "skeleton");
+    assert.equal(flags.authMode, "oidc");
+    assert.equal(flags.includeUi, false);
+    assert.equal(flags.initGit, false);
+    assert.equal(flags.yes, true);
+
     const c = parseCliArgs(["-m", "reference"]);
     assert.equal(c.mode, "reference");
   });
@@ -93,14 +102,6 @@ describe("CLI argument parsing, help, and runCli flows", () => {
     assert.throws(() => parseCliArgs(["-m"]), /Missing value for -m/);
     assert.throws(() => parseCliArgs(["--bogus"]), /Unknown option '--bogus'/);
     assert.throws(() => parseCliArgs(["dir1", "dir2"]), /Unexpected positional argument 'dir2'/);
-  });
-
-  it("renders help with and without color", () => {
-    const plain = renderHelp();
-    assert.ok(plain.includes("Usage:"));
-    assert.equal(plain.includes("\x1b["), false);
-    const colored = renderHelp({ color: true });
-    assert.ok(colored.includes("\x1b["));
   });
 
   it("rejects unsupported runtime, unsupported oidc-provider, and --oidc-provider with local-jwt", async () => {

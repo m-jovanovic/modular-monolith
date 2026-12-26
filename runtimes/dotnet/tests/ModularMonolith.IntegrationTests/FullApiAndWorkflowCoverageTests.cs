@@ -311,6 +311,7 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         // 5. Authenticate as new user -> GET /me, PUT /me/profile, forbidden GET /api/users
         using HttpClient userClient = await factory.CreateAuthenticatedClientAsync(uniqueEmail, "Demo!UserPass123");
 
+        Assert.Equal("HS512", new JsonWebToken(userClient.DefaultRequestHeaders.Authorization!.Parameter).Alg);
         UserResponse me = (await userClient.GetFromJsonAsync<UserResponse>("/api/users/me"))!;
         Assert.Equal(createdUser.UserId, me.Id);
         Assert.Equal("Initial", me.FirstName);
@@ -1052,27 +1053,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             builder.UseSetting("Authentication:Oidc:Audience", string.Empty);
         });
         Assert.Contains("Audience", Assert.Throws<InvalidOperationException>(() => missingAudience.CreateClient()).Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task MalformedPasswordHashes_AreRefused_AndAccessTokensAreSignedWithHs512()
-    {
-        await factory.WaitForAsyncProcessingAsync();
-
-        const string pbkdf2Hash =
-            "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F";
-
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", pbkdf2Hash));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", ""));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=bad,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$A$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "not-valid-hex"));
-
-        using HttpClient client = await factory.CreateAuthenticatedClientAsync("admin@example.com", "Demo!Admin123");
-        Assert.Equal("HS512", new JsonWebToken(client.DefaultRequestHeaders.Authorization!.Parameter).Alg);
     }
 
     private sealed record CreatedUserDto(Guid UserId);

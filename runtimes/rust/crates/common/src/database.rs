@@ -400,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn connection_string_parser_covers_error_and_ssl_mode_branches() {
+    fn connection_strings_reject_invalid_ports_and_honor_ssl_mode() {
         assert!(parse_pg_connect_options("   ").is_err());
         assert!(parse_pg_connect_options("postgres://:bad-port").is_err());
         assert!(parse_pg_connect_options("UnknownKey=abc;NoEquals").is_err());
@@ -416,14 +416,15 @@ mod tests {
             ("allow", PgSslMode::Allow),
             ("prefer", PgSslMode::Prefer),
             ("require", PgSslMode::Require),
-            ("VerifyCA", PgSslMode::VerifyCa),
+            ("Verify-CA", PgSslMode::VerifyCa),
+            ("VerifyFull", PgSslMode::VerifyFull),
             ("verify-full", PgSslMode::VerifyFull),
         ] {
             let opts = with_ssl(ssl).expect("valid conn");
-            assert_eq!(opts.get_host(), "db.local");
             assert_eq!(
-                format!("{:?}", opts.get_ssl_mode()),
-                format!("{expected:?}")
+                std::mem::discriminant(&opts.get_ssl_mode()),
+                std::mem::discriminant(&expected),
+                "{ssl}"
             );
         }
         assert!(with_ssl("Verify_Full").unwrap_err().contains("SSL Mode"));

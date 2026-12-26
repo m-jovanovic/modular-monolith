@@ -96,55 +96,38 @@ public sealed partial class PolyglotRuntimeConformanceTests
         ];
     }
 
-    private static async Task VerifyAuthorizationMatrixAsync(string runtime, Uri baseUri)
+    private static async Task VerifyAuthorizationMatrixAsync(string runtime, SeededUsers seeded, HttpClient anonClient)
     {
-        Dictionary<string, HttpClient> callers = new(StringComparer.Ordinal)
-        {
-            [Anonymous] = new HttpClient { BaseAddress = baseUri, Timeout = TimeSpan.FromSeconds(20) },
-            ["Customer"] = await CreateAuthenticatedClientAsync(baseUri, "buyer@example.com", "Demo!Buyer123"),
-            ["WarehouseOperator"] = await CreateAuthenticatedClientAsync(baseUri, "warehouse@example.com", "Demo!Warehouse123"),
-            ["Admin"] = await CreateAuthenticatedClientAsync(baseUri, "admin@example.com", "Demo!Admin123")
-        };
-
+        Dictionary<string, HttpClient> callers = await seeded.CallersAsync(anonClient);
         List<string> mismatches = [];
-        try
+        foreach ((HttpMethod method, string path, string? permission, object? body) in RouteMatrix())
         {
-            foreach ((HttpMethod method, string path, string? permission, object? body) in RouteMatrix())
+            foreach ((string role, HttpClient client) in callers)
             {
-                foreach ((string role, HttpClient client) in callers)
+                using HttpRequestMessage request = new(method, path);
+                request.Content = body is null
+                    ? new StringContent(string.Empty, Encoding.UTF8, "application/json")
+                    : JsonContent.Create(body);
+                using HttpResponseMessage response = await client.SendAsync(request);
+                HttpStatusCode actual = response.StatusCode;
+
+                bool allowed = permission is null || RolePermissions[role].Contains(permission, StringComparer.Ordinal);
+                HttpStatusCode? expectedDenial = null;
+                if (!allowed)
                 {
-                    using HttpRequestMessage request = new(method, path);
-                    request.Content = body is null
-                        ? new StringContent(string.Empty, Encoding.UTF8, "application/json")
-                        : JsonContent.Create(body);
-                    using HttpResponseMessage response = await client.SendAsync(request);
-                    HttpStatusCode actual = response.StatusCode;
-
-                    bool allowed = permission is null || RolePermissions[role].Contains(permission, StringComparer.Ordinal);
-                    HttpStatusCode? expectedDenial = null;
-                    if (!allowed)
-                    {
-                        expectedDenial = role == Anonymous ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden;
-                    }
-
-                    bool ok = expectedDenial is HttpStatusCode denial
-                        ? actual == denial
-                        : actual is not (HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden) && (int)actual < 500;
-                    if (!ok)
-                    {
-                        string expected = expectedDenial is { } d
-                            ? ((int)d).ToString(System.Globalization.CultureInfo.InvariantCulture)
-                            : "not 401/403/5xx";
-                        mismatches.Add($"{method} {path} as {role}: got {(int)actual}, expected {expected}");
-                    }
+                    expectedDenial = role == Anonymous ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden;
                 }
-            }
-        }
-        finally
-        {
-            foreach (HttpClient client in callers.Values)
-            {
-                client.Dispose();
+
+                bool ok = expectedDenial is HttpStatusCode denial
+                    ? actual == denial
+                    : actual is not (HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden) && (int)actual < 500;
+                if (!ok)
+                {
+                    string expected = expectedDenial is { } d
+                        ? ((int)d).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                        : "not 401/403/5xx";
+                    mismatches.Add($"{method} {path} as {role}: got {(int)actual}, expected {expected}");
+                }
             }
         }
 

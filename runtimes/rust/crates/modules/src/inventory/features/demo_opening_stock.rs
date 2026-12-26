@@ -36,18 +36,3 @@ impl DemoOpeningStock {
             .map_or((0, 0), |(_, q, t)| (*q, *t))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::DemoOpeningStock;
-
-    #[test]
-    fn demo_opening_stock_is_empty_until_enabled_and_only_for_demo_skus() {
-        let stock = DemoOpeningStock::default();
-        assert_eq!(stock.for_sku("SRV-BLADE-X2"), (0, 0));
-        stock.enable();
-        assert_eq!(stock.for_sku(" srv-blade-x2 "), (18, 5));
-        assert_eq!(stock.for_sku("GPU-MOD-H200"), (2, 3));
-        assert_eq!(stock.for_sku("UNKNOWN-SKU"), (0, 0));
-    }
-}

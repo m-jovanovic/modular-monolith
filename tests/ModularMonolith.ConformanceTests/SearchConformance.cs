@@ -15,11 +15,11 @@ public sealed partial class PolyglotRuntimeConformanceTests
     private static readonly string[] InventoryOverviewFields =
         ["quantityOnHand", "quantityReserved", "availableQuantity", "outstandingPurchaseOrderCount", "quantityOnOrder"];
 
-    private static async Task VerifySearchAndInventoryOverviewAsync(string runtime, Uri baseUri, HttpClient anonClient, NpgsqlConnection db)
+    private static async Task VerifySearchAndInventoryOverviewAsync(string runtime, SeededUsers seeded, HttpClient anonClient, NpgsqlConnection db)
     {
-        using HttpClient admin = await CreateAuthenticatedClientAsync(baseUri, "admin@example.com", "Demo!Admin123");
-        using HttpClient buyer = await CreateAuthenticatedClientAsync(baseUri, "buyer@example.com", "Demo!Buyer123");
-        using HttpClient warehouse = await CreateAuthenticatedClientAsync(baseUri, "warehouse@example.com", "Demo!Warehouse123");
+        HttpClient admin = await seeded.AdminAsync();
+        HttpClient buyer = await seeded.BuyerAsync();
+        HttpClient warehouse = await seeded.WarehouseAsync();
         Guid buyerId = Guid.Parse((await GetJsonAsync(runtime, buyer, "/api/users/me")).GetProperty("id").GetString()!);
 
         // Five rows of the buyer and three of another customer, that one name finds.
@@ -140,7 +140,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
         }
 
         await VerifyListFiltersAsync(runtime, anonClient, admin, warehouse, db);
-        await VerifyInventoryOverviewAsync(runtime, baseUri, anonClient, buyer, warehouse, db);
+        await VerifyInventoryOverviewAsync(runtime, anonClient.BaseAddress!, anonClient, buyer, warehouse, db);
     }
 
     /// <summary>The status and role filters, and low stock first: the views of a console over a whole list.</summary>

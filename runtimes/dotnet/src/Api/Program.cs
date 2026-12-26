@@ -33,7 +33,7 @@ builder.Services.AddOpenApi(options => options.AddSchemaTransformer((schema, con
 
 string[] allowedOrigins = builder.Configuration
     .GetSection("Cors:AllowedOrigins")
-    .Get<string[]>() ?? 
+    .Get<string[]>() ??
     [
         "http://localhost:3000",
         "http://127.0.0.1:3000",

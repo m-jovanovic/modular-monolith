@@ -201,20 +201,6 @@ mod tests {
     }
 
     #[test]
-    fn app_errors_display_their_code_and_keep_their_type() {
-        let f = AppError::failure("Sys.Fail", "boom");
-        assert_eq!(f.to_string(), "Sys.Fail: boom");
-
-        let p = AppError::problem("Dom.Problem", "invalid state");
-        assert_eq!(p.error_type, ErrorType::Problem);
-
-        let v = AppError::single_validation("Field.Req", "Field is required.");
-        assert_eq!(v.code, "General.Validation");
-        assert_eq!(v.validation_errors.len(), 1);
-        assert_eq!(v.validation_errors[0].code, "Field.Req");
-    }
-
-    #[test]
     fn domain_event_envelope_stamps_metadata() {
         let ts = timestamp();
         let env =

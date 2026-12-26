@@ -32,6 +32,18 @@ public sealed class PasswordHasherTests
     }
 
     [Fact]
+    public void Verify_RejectsMalformedOrUnsupportedHashes()
+    {
+        Assert.False(PasswordHasher.Verify("Demo!Admin123", CanonicalArgon2idVector.Replace("argon2id", "unsupported", StringComparison.Ordinal)));
+        Assert.False(PasswordHasher.Verify("Demo!Admin123", ""));
+        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"));
+        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=bad,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
+        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
+        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$A$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
+        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"));
+    }
+
+    [Fact]
     public void Verify_FallsBackToTheManagedPathForOtherSaltSizes()
     {
         byte[] salt = [9, 8, 7, 6, 5, 4, 3, 2];
@@ -42,21 +54,6 @@ public sealed class PasswordHasherTests
     }
 
     [Fact]
-    public async Task HashAsync_AndVerifyAsync_MatchTheSynchronousPath()
-    {
-        string hash = await PasswordHasher.HashAsync("Bench!Password123", CancellationToken.None);
-
-        Assert.True(PasswordHasher.Verify("Bench!Password123", hash));
-        Assert.True(await PasswordHasher.VerifyAsync("Bench!Password123", hash, CancellationToken.None));
-        Assert.False(await PasswordHasher.VerifyAsync("Bench!Password124", hash, CancellationToken.None));
-    }
-
-    [Fact]
-    public async Task RunAsync_DoesNotUseAThreadPoolThread() =>
-        Assert.False(await PasswordHasher.RunAsync(
-            new HashingThreads(1), () => Thread.CurrentThread.IsThreadPoolThread, CancellationToken.None));
-
-    [Fact]
     public async Task RunAsync_WhenAHashThrows_ReportsItAndKeepsTheThread()
     {
         HashingThreads oneThread = new(1);
@@ -64,7 +61,8 @@ public sealed class PasswordHasherTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => PasswordHasher.RunAsync<bool>(
             oneThread, () => throw new InvalidOperationException(), CancellationToken.None));
 
-        Assert.True(await PasswordHasher.RunAsync(oneThread, () => true, CancellationToken.None));
+        Assert.False(await PasswordHasher.RunAsync(
+            oneThread, () => Thread.CurrentThread.IsThreadPoolThread, CancellationToken.None));
     }
 
     [Fact]

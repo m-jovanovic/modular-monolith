@@ -36,56 +36,21 @@ describe('api client', () => {
       });
     });
 
-    it('parses ProblemDetails validation errors array', async () => {
-      fetchMock.mockResolvedValue(
-        jsonResponse(
-          {
-            title: 'Validation Failed',
-            errors: [
-              { description: 'SKU is required.' },
-              { description: 'Price must be positive.' }
-            ]
-          },
-          400
-        )
-      );
-
-      await expect(api.getCategories()).rejects.toThrow('SKU is required. Price must be positive.');
-    });
-
-    it('parses ProblemDetails detail when errors array is absent', async () => {
-      fetchMock.mockResolvedValue(
-        jsonResponse(
-          { title: 'Conflict', detail: 'SKU already exists in catalog.' },
-          409
-        )
-      );
-
-      await expect(api.getCategories()).rejects.toThrow('SKU already exists in catalog.');
-    });
-
-    it('falls back to ProblemDetails title when detail is absent', async () => {
-      fetchMock.mockResolvedValue(
-        jsonResponse({ title: 'Unauthorized' }, 401)
-      );
-
-      await expect(api.getCategories()).rejects.toThrow('Unauthorized');
-    });
-
-    it('falls back to HTTP status when problem body has no recognized fields', async () => {
-      fetchMock.mockResolvedValue(jsonResponse({ code: 'UNKNOWN' }, 500));
-
-      await expect(api.getCategories()).rejects.toThrow('HTTP 500');
-    });
-
-    it('falls back to HTTP status when error response is not valid JSON', async () => {
-      fetchMock.mockResolvedValue({
-        ok: false,
-        status: 503,
-        json: vi.fn().mockRejectedValue(new SyntaxError('Unexpected token'))
-      } as unknown as Response);
-
-      await expect(api.getReadiness()).rejects.toThrow('HTTP 503');
+    it('uses the most specific problem message and falls back when the body cannot be read', async () => {
+      const cases: Array<[Response, string]> = [
+        [jsonResponse({ title: 'Validation Failed', errors: [
+          { description: 'SKU is required.' }, { description: 'Price must be positive.' }
+        ] }, 400), 'SKU is required. Price must be positive.'],
+        [jsonResponse({ title: 'Conflict', detail: 'SKU already exists in catalog.' }, 409), 'SKU already exists in catalog.'],
+        [jsonResponse({ title: 'Unauthorized' }, 401), 'Unauthorized'],
+        [jsonResponse({ code: 'UNKNOWN' }, 500), 'HTTP 500'],
+        [{ ok: false, status: 503, json: vi.fn().mockRejectedValue(new SyntaxError('Unexpected token')) } as unknown as Response,
+          'HTTP 503']
+      ];
+      for (const [response, message] of cases) {
+        fetchMock.mockResolvedValue(response);
+        await expect(message === 'HTTP 503' ? api.getReadiness() : api.getCategories()).rejects.toThrow(message);
+      }
     });
 
     it('strips trailing slash from VITE_API_BASE_URL', async () => {

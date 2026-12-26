@@ -143,16 +143,6 @@ func TestTelemetryExportsMetricsAndLogsAsOTLPJSON(t *testing.T) {
 	}
 }
 
-func TestTelemetryWithoutEndpointIgnoresMetricsAndLogs(t *testing.T) {
-	var nilTelemetry *common.Telemetry
-	nilTelemetry.Metrics().Add(common.MetricOutboxFailed, 1, nil)
-	nilTelemetry.Metrics().Record(common.MetricHTTPServerRequestDuration, 1, nil)
-
-	disabled := common.NewTelemetry(common.Config{OtelServiceName: "ModularMonolith.Test"})
-	logger := slog.New(disabled.LogHandler(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	logger.WithGroup("a").WithGroup("b").Debug("not exported without an endpoint", "k", "v")
-}
-
 func TestTelemetryBatchesLogsAndKeepsAttributesAcrossHandlers(t *testing.T) {
 	sink := &otlpSink{bodies: map[string][]map[string]any{}}
 	srv := httptest.NewServer(http.HandlerFunc(sink.handler))

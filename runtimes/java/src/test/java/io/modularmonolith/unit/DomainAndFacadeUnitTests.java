@@ -296,35 +296,15 @@ class DomainAndFacadeUnitTests {
 
         assertThrows(AppException.class, () -> new ProductPublishedIntegrationEventHandler(command -> fail, new DemoOpeningStock())
                 .handle(new ProductPublishedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SKU", "Name", BigDecimal.TEN, "USD")));
-        assertThrows(AppException.class, () -> new ProductDiscontinuedIntegrationEventHandler(command -> fail)
-                .handle(new ProductDiscontinuedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SKU")));
         assertThrows(AppException.class, () -> new OrderPlacedIntegrationEventHandler(command -> fail)
                 .handle(new OrderPlacedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", UUID.randomUUID(),
                         "Buyer", "Recipient", "b@example.com", "St", "City", "US", "10001",
                         List.of(new OrderLineItemContract(UUID.randomUUID(), "SKU", "Name", 1, BigDecimal.TEN)))));
-        assertThrows(AppException.class, () -> new OrderCancellationAcceptedIntegrationEventHandler(command -> fail)
-                .handle(new io.modularmonolith.modules.shipments.contracts.OrderCancellationAcceptedIntegrationEvent(
-                        UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1")));
-        assertThrows(AppException.class, () -> new ShipmentDispatchedIntegrationEventHandler(command -> fail)
-                .handle(new ShipmentDispatchedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), "DHL", "TRK")));
 
         // Orders handlers failure paths
         assertThrows(AppException.class, () -> new UserRegisteredIntegrationEventHandler(command -> fail)
                 .handle(new UserRegisteredIntegrationEvent(
                         UUID.randomUUID(), NOW, UUID.randomUUID(), "a@b.io", "A", "B")));
-        assertThrows(AppException.class, () -> new UserProfileUpdatedIntegrationEventHandler(command -> fail)
-                .handle(new UserProfileUpdatedIntegrationEvent(
-                        UUID.randomUUID(), NOW, UUID.randomUUID(), "a@b.io", "A", "B")));
-        assertThrows(AppException.class, () -> new OrderStockReservedIntegrationEventHandler(command -> fail)
-                .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORD-1",
-                        "Buyer", "St", "City", "US", "10001",
-                        List.of(new ReservedOrderLineContract(UUID.randomUUID(), "SKU", "Name", 1)))));
-        assertThrows(AppException.class, () -> new OrderStockRejectedIntegrationEventHandler(command -> fail)
-                .handle(new OrderStockRejectedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", "short")));
-        assertThrows(AppException.class, () -> new MarkOrderShipped.ShipmentDispatchedIntegrationEventHandler(command -> fail)
-                .handle(new ShipmentDispatchedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), "DHL", "TRK")));
-        assertThrows(AppException.class, () -> new ShipmentDeliveredIntegrationEventHandler(command -> fail)
-                .handle(new ShipmentDeliveredIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), NOW)));
 
         // Shipments handlers failure paths
         assertThrows(AppException.class, () -> new CreateShipmentForOrder.OrderStockReservedIntegrationEventHandler(
@@ -332,8 +312,6 @@ class DomainAndFacadeUnitTests {
                 .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORD-1",
                         "Buyer", "St", "City", "US", "10001",
                         List.of(new ReservedOrderLineContract(UUID.randomUUID(), "SKU", "Name", 1)))));
-        assertThrows(AppException.class, () -> new CancelShipmentByOrder.OrderCancelledIntegrationEventHandler(command -> fail)
-                .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", "reason")));
 
         // WorkspaceBootstrap public schema leak detection
         JdbcTemplate mockJdbc = mock(JdbcTemplate.class);

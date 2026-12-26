@@ -18,9 +18,9 @@ public sealed partial class PolyglotRuntimeConformanceTests
         "createdAtUtc", "updatedAtUtc"
     ];
 
-    private static async Task<PurchaseOrderDto> VerifySupplierReceivingAsync(string runtime, Uri baseUri, HttpClient anonClient)
+    private static async Task<PurchaseOrderDto> VerifySupplierReceivingAsync(string runtime, SeededUsers seeded, HttpClient anonClient)
     {
-        using HttpClient warehouse = await CreateAuthenticatedClientAsync(baseUri, "warehouse@example.com", "Demo!Warehouse123");
+        HttpClient warehouse = await seeded.WarehouseAsync();
         PagedDto<StockItemDto> inventory =
             (await anonClient.GetFromJsonAsync<PagedDto<StockItemDto>>("/api/inventory/stock?pageSize=100"))!;
         StockItemDto item = Assert.Single(inventory.Items, s => s.Sku == "EDG-NPU-MINI");

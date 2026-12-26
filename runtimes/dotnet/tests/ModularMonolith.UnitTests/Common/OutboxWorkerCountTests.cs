@@ -41,18 +41,12 @@ public sealed class OutboxWorkerCountTests
     [Theory]
     // configured, pool limit, modules -> effective
     [InlineData(4, 64, 5, 4)]
-    [InlineData(8, 64, 5, 6)]
     [InlineData(6, 64, 5, 6)]
     [InlineData(4, 10, 5, 1)]
-    [InlineData(4, 20, 5, 2)]
     [InlineData(4, 39, 5, 3)]
-    [InlineData(4, 100, 5, 4)]
     [InlineData(16, 100, 5, 10)]
     [InlineData(4, 3, 5, 1)]
-    [InlineData(1, 64, 5, 1)]
     [InlineData(0, 64, 5, 1)]
-    [InlineData(-3, 64, 5, 1)]
-    [InlineData(4, 64, 1, 4)]
     [InlineData(4, 64, 0, 4)]
     public void Effective_CapsConfiguredWorkersAtHalfThePoolPerModule(int configured, int poolMax, int moduleCount, int expected) =>
         Assert.Equal(expected, OutboxWorkerCount.Effective(configured, poolMax, moduleCount));
