@@ -63,7 +63,7 @@ func (h *RegisterUserHandler) HandleWithRole(ctx context.Context, cmd RegisterUs
 		return domain.Failure[uuid.UUID](usersdomain.ErrEmailAlreadyInUse), nil
 	}
 
-	hash, err := h.passwordHasher.Hash(cmd.Password)
+	hash, err := h.passwordHasher.Hash(ctx, cmd.Password)
 	if err != nil {
 		return domain.Result[uuid.UUID]{}, err
 	}

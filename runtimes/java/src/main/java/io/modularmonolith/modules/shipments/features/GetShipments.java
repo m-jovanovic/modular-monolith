@@ -21,9 +21,10 @@ public final class GetShipments {
     private GetShipments() {
     }
 
-    public static record GetShipmentsQuery(String status, UUID customerId, Integer page, Integer pageSize) {
+    public static record GetShipmentsQuery(
+            String status, UUID customerId, String search, Integer page, Integer pageSize) {
         public GetShipmentsQuery(String status, UUID customerId) {
-            this(status, customerId, null, null);
+            this(status, customerId, null, null, null);
         }
     }
 
@@ -35,9 +36,10 @@ public final class GetShipments {
         }
         public Result<PagedList<ShipmentResponse>> handle(GetShipmentsQuery query) {
             String clean = (query.status() == null || query.status().isBlank()) ? null : query.status().trim();
+            String search = (query.search() == null || query.search().isBlank()) ? null : query.search().trim();
             PagedList.Paging paging = PagedList.normalize(query.page(), query.pageSize());
             PagedList<ShipmentRow> found =
-                    readQueries.findShipments(clean, query.customerId(), paging.page(), paging.pageSize());
+                    readQueries.findShipments(clean, query.customerId(), search, paging.page(), paging.pageSize());
             return Result.success(PagedList.of(
                     found.items().stream().map(ShipmentResponse::fromRow).toList(), paging, found.totalCount()));
         }
@@ -56,11 +58,16 @@ public final class GetShipments {
         public ResponseEntity<Object> list(
                 HttpServletRequest req,
                 @RequestParam(required = false) String status,
+                @RequestParam(required = false) String search,
                 @RequestParam(required = false) Integer page,
                 @RequestParam(required = false) Integer pageSize) {
             IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
             return ApiResults.ok(getShipmentsHandler.handle(new GetShipmentsQuery(
-                    status, caller.permissions().contains("shipments:manage") ? null : caller.userId(), page, pageSize)));
+                    status,
+                    caller.permissions().contains("shipments:manage") ? null : caller.userId(),
+                    search,
+                    page,
+                    pageSize)));
         }
     }
 }

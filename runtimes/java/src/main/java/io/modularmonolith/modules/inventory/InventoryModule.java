@@ -16,6 +16,7 @@ import io.modularmonolith.modules.inventory.features.CommitDispatchedStock.Commi
 import io.modularmonolith.modules.inventory.features.CommitDispatchedStock.CommitDispatchedStockCommandHandler;
 import io.modularmonolith.modules.inventory.features.CreatePurchaseOrder.CreatePurchaseOrderCommand;
 import io.modularmonolith.modules.inventory.features.CreatePurchaseOrder.CreatePurchaseOrderHandler;
+import io.modularmonolith.modules.inventory.features.GetInventoryOverview.GetInventoryOverviewQueryHandler;
 import io.modularmonolith.modules.inventory.features.GetStockByProduct.GetStockByProductQuery;
 import io.modularmonolith.modules.inventory.features.GetStockByProduct.GetStockByProductQueryHandler;
 import io.modularmonolith.modules.inventory.features.GetStockItems.GetStockItemsQuery;
@@ -56,6 +57,7 @@ public final class InventoryModule {
     private final ReceivePurchaseOrderHandler receivePurchaseOrderHandler;
     private final CancelPurchaseOrderHandler cancelPurchaseOrderHandler;
     private final ListPurchaseOrdersHandler listPurchaseOrdersHandler;
+    private final GetInventoryOverviewQueryHandler getInventoryOverviewHandler;
     private final GetStockItemsQueryHandler getStockItemsHandler;
     private final GetStockByProductQueryHandler getStockByProductHandler;
     private final GetStockMovementsQueryHandler getMovementsHandler;
@@ -75,6 +77,7 @@ public final class InventoryModule {
         this.releaseHandler = new ReleaseOrderStockCommandHandler(clock, uow);
         this.commitHandler = new CommitDispatchedStockCommandHandler(clock, uow);
         this.markDiscontinuedHandler = new MarkStockDiscontinuedCommandHandler(clock, uow);
+        this.getInventoryOverviewHandler = new GetInventoryOverviewQueryHandler(readQueries);
         this.getStockItemsHandler = new GetStockItemsQueryHandler(readQueries);
         this.getStockByProductHandler = new GetStockByProductQueryHandler(readQueries);
         this.getMovementsHandler = new GetStockMovementsQueryHandler(readQueries);
@@ -93,7 +96,7 @@ public final class InventoryModule {
     }
 
     public PagedList<PurchaseOrderResponse> listPurchaseOrders(Integer page, Integer pageSize) {
-        return listPurchaseOrdersHandler.handle(page, pageSize);
+        return listPurchaseOrdersHandler.handle(null, null, page, pageSize);
     }
 
     /** Gives the demo catalog its opening stock when it is provisioned; called only when seeding. */
@@ -170,6 +173,10 @@ public final class InventoryModule {
 
     public GetStockByProductQueryHandler getStockByProductHandler() {
         return getStockByProductHandler;
+    }
+
+    public GetInventoryOverviewQueryHandler getInventoryOverviewHandler() {
+        return getInventoryOverviewHandler;
     }
 
     public GetStockItemsQueryHandler getStockItemsHandler() {

@@ -171,7 +171,7 @@ Applies only while no active user has the `Admin` role, so the settings can stay
 
 ---
 
-## 5. Complete HTTP Endpoints, Status Codes & JSON Contracts (46 Endpoints, `camelCase`)
+## 5. Complete HTTP Endpoints, Status Codes & JSON Contracts (47 Endpoints, `camelCase`)
 
 ### 5.1 Error Envelope (RFC 7231 / 9457 `ProblemDetails`)
 - Validation (`400`):
@@ -202,6 +202,8 @@ Applies only while no active user has the `Admin` role, so the settings can stay
 - `PagedList<T>`: `{ "items": [...], "page": 1, "pageSize": 25, "totalCount": 6, "hasNextPage": false, "hasPreviousPage": false }`. `page` below 1 becomes 1 and `pageSize` is clamped to 1–100. Every list ordered by `created_at_utc DESC` breaks ties with `id DESC` (in the limited query and in any outer ordering), so rows created at the same instant appear exactly once across pages.
 - Money: prices are decimals rounded to 2 places with banker's rounding (half to even): `12.345` is stored as `12.34`, `12.355` as `12.36`. Runtimes MUST NOT do money arithmetic in binary floating point, and MUST read a JSON number exactly from its text (never through a binary double): `12.3450000000000001` is just above the midpoint and is stored as `12.35`, and `90071992547409.93` keeps its last cent. Every money column is `numeric(18,2)`, so the largest amount is `9999999999999999.99`: a unit price is validated **after** rounding (`UnitPrice.GreaterThan` when it rounds to `0.00`, `UnitPrice.LessThanOrEqual` when it rounds above the maximum) on create and on price update, and an order whose line total or total exceeds the maximum is refused with `400` `Orders.AmountTooLarge`. None of these is ever a `500`.
 - Note on JSON numbers: `unitPrice`, `totalAmount`, `lineTotal`, `confirmedRevenueByCurrency[].amount` MUST serialize as JSON **numbers** (e.g. `1200` or `1200.5`, NOT quoted strings `"1200.00"`!). Timestamps MUST serialize as ISO-8601 UTC strings (`"2026-12-03T12:00:00Z"`).
+- `search` on a list keeps the rows that contain the term, in any case (`ILIKE`). It is trimmed; absent or blank, it filters nothing. `%` and `_` in it are not escaped, so they work as wildcards. It narrows the other filters and the caller's scope, and `totalCount` counts the rows found. On products each column is searched on its own. The other lists search their columns joined by a space, in the order given below, so a term may run from one column into the next (`first last`), and match under `COLLATE pg_c_utf8`, which folds case as Unicode does and takes about half the time of the database's own collation. A search of orders or shipments over every customer reads the whole table. At most two of these run at once in a process (one in TypeScript and Python, where a process has one core), and the others wait without holding a database connection.
+- `status` and `role` on a list are trimmed and compared exactly. Absent or blank, they filter nothing, and an unknown value finds nothing.
 
 ### 5.2 System (10 Endpoints)
 1. `GET /health` (Anon) -> `200 OK` `{ "status": "Healthy", "totalDurationMs": 0.05, "checks": [] }`
@@ -242,7 +244,7 @@ Register and login share a fixed-window limit per client IP. The client IP is th
 1. `POST /api/users/register` (Anon) -> `{ email, password, firstName, lastName }` -> `201 Created` `{ "userId": "..." }` (`409` duplicate email, `400` invalid input / len(password)<8 / OIDC mode). Always assigns the `"Customer"` role (the body has no role field), raises `UserRegisteredDomainEvent`.
 2. `POST /api/users/login` (Anon) -> `{ email, password }` -> `200 OK` `{ accessToken, userId, email, firstName, lastName, roles, permissions }` (`400` invalid credentials or OIDC mode).
 3. `GET /api/users/me` (`users:read`) -> `200 OK` `{ id, email, firstName, lastName, isActive, createdAtUtc, roles }`.
-4. `GET /api/users` (`users:modify`) -> `?page=1&pageSize=25` -> `200 OK` `PagedList<UserResponse>` ordered by `created_at_utc DESC`.
+4. `GET /api/users` (`users:modify`) -> `?search=&role=&status=&page=1&pageSize=25` -> `200 OK` `PagedList<UserResponse>` ordered by `created_at_utc DESC`. `search` covers `first_name`, `last_name` and `email`. `role` is a role name, `status` is `Active` or `Deactivated`.
 5. `PUT /api/users/me/profile` (`users:read`) -> `{ firstName, lastName }` -> `204 No Content` (raises `UserProfileUpdatedDomainEvent` if changed; the user row is read `FOR UPDATE` first, so the event's timestamp is taken under the row lock). The integration event carries `userId`, `email`, `firstName`, `lastName`.
 6. `PUT /api/users/{id}/role` (`users:modify`) -> `{ roleName }` -> `204 No Content` (`400` invalid role, `404` missing user; replaces user role and invalidates permission cache; `409` `Users.LastAdministrator` when it takes `Admin` from the last active administrator).
 7. `PUT /api/users/{id}/status` (`users:modify`) -> `{ isActive }` -> `204 No Content` (`400` missing `isActive`, `404` missing user, `409` `Users.LastAdministrator`; writes only `is_active` and invalidates the permission cache). A deactivated user cannot log in (`400` `Users.Deactivated`), and a token they still hold gets `401`. With an external identity provider the account stays deactivated: signing in again does not provision or activate it. Raises no event.
@@ -259,12 +261,13 @@ Register and login share a fixed-window limit per client IP. The client IP is th
 8. `PUT /api/catalog/products/{id}/price` (`catalog:modify`) -> `{ unitPrice }` -> `204 No Content` (`404`, `400` if `<= 0` or `Discontinued`). Raises `ProductPriceUpdatedDomainEvent` if `Active` and changed.
 9. `POST /api/catalog/products/{id}/discontinue` (`catalog:modify`) -> `204 No Content` (`404`, `400` if already `Discontinued`). Raises `ProductDiscontinuedDomainEvent` if previously `Active`.
 
-### 5.5 Inventory (9 Endpoints)
-1. `GET /api/inventory/stock` (Anon) -> `?lowStockOnly=false&page=1&pageSize=25` -> `200 OK` `PagedList<StockItemResponse>` (`{ id, productId, sku, productName, quantityOnHand, quantityReserved, availableQuantity, reorderThreshold, isLowStock, isDiscontinued, updatedAtUtc }`, ordered by `sku ASC`).
+### 5.5 Inventory (10 Endpoints)
+1. `GET /api/inventory/stock` (Anon) -> `?lowStockOnly=false&status=&search=&lowStockFirst=false&page=1&pageSize=25` -> `200 OK` `PagedList<StockItemResponse>` (`{ id, productId, sku, productName, quantityOnHand, quantityReserved, availableQuantity, reorderThreshold, isLowStock, isDiscontinued, updatedAtUtc }`, ordered by `sku ASC`). `search` covers `sku` and `product_name`. `status` is the one that applies first of `Discontinued`, `OutOfStock` (nothing available), `LowStock` (available up to the reorder threshold) and `InStock`. `lowStockFirst=true` orders by `isLowStock` descending, then `product_name`, then `sku`.
 2. `GET /api/inventory/stock/{productId}` (Anon) -> `200 OK` `StockItemResponse` or `404` *(lookup by `product_id`!)*.
 3. `POST /api/inventory/stock/{productId}/restock` (`inventory:modify`) -> `{ quantity, reference? }` -> `204 No Content` (`400` if `quantity <= 0` or `isDiscontinued`, `404`). Default reference: `"Manual warehouse restock"`.
 4. `PUT /api/inventory/stock/{productId}/adjust` (`inventory:modify`) -> `{ quantityDelta, reorderThreshold?, reason }` -> `204 No Content` (`400` if `quantityOnHand + quantityDelta < quantityReserved` or empty reason, `404`).
 5. `GET /api/inventory/movements` (`inventory:read`) -> `?productId=&limit=50` -> `200 OK` `StockMovementResponse[]` (`{ id, productId, sku, movementType, quantityDelta, reference, occurredAtUtc }`, ordered by `occurred_at_utc DESC`, then `sku ASC`, then `movement_type ASC`).
+6. `GET /api/inventory/overview` (Anon) -> `200 OK` `{ quantityOnHand, quantityReserved, availableQuantity, outstandingPurchaseOrderCount, quantityOnOrder }`: 64-bit sums over every stock item, and over the `Open` and `PartiallyReceived` purchase orders (`orderedQuantity - receivedQuantity`). The last two are `null` unless the caller has `inventory:modify`, as for the purchase order list. A missing or invalid token gives the anonymous answer, not `401`.
 
 #### Supplier purchase orders
 
@@ -272,7 +275,7 @@ All four operations require `inventory:modify`, including the list. Anonymous ca
 
 | Method and path | Request | Success |
 | --- | --- | --- |
-| `GET /api/inventory/purchase-orders` | `?page=1&pageSize=25` | `200` `PagedList`, newest first. Each row contains `id`, `productId`, `sku`, `productName`, `supplier`, `orderedQuantity`, `receivedQuantity`, `status`, `createdAtUtc` and `updatedAtUtc`. |
+| `GET /api/inventory/purchase-orders` | `?status=&search=&page=1&pageSize=25` | `200` `PagedList`, newest first. `status` is the status of an order, or `Outstanding` for `Open` and `PartiallyReceived` together. `search` covers the SKU, `supplier`, the product name and `PO-` with the first 8 characters of `id`. Each row contains `id`, `productId`, `sku`, `productName`, `supplier`, `orderedQuantity`, `receivedQuantity`, `status`, `createdAtUtc` and `updatedAtUtc`. |
 | `POST /api/inventory/purchase-orders` | `{ productId, supplier, quantity }` | `201` with `{ purchaseOrderId }`. Orders one active inventory SKU. The order starts `Open` with zero units received. |
 | `POST /api/inventory/purchase-orders/{id}/receive` | `{ quantity, receiptReference }` | `204`. A receipt changes the order to `PartiallyReceived` or, when the full quantity arrives, `Received`. |
 | `POST /api/inventory/purchase-orders/{id}/cancel` | No body | `204`. Closes the outstanding balance of an `Open` or `PartiallyReceived` order. Earlier receipts and stock movements remain in place. Repeating the cancellation returns `204`. |
@@ -294,7 +297,7 @@ Phase 8 of `ModularMonolith.ConformanceTests` sends duplicate receipts concurren
    - Optional `Idempotency-Key` header (at most 100 characters, else `400` with `IdempotencyKey.MaxLength`): a retry with the same key by the same customer returns `201` with the first order's id and places nothing new, including when the retries race (unique `(customer_id, idempotency_key)` index).
    - Saves `Order` in `"PendingStock"` + `OrderPlacedDomainEvent` in `orders.outbox_messages`.
    - Returns `201 Created` `{ "orderId": "..." }`.
-2. `GET /api/orders` (`orders:read`) -> `?mineOnly=&status=&page=1&pageSize=25` -> `200 OK` `PagedList<OrderResponse>`. If `mineOnly == true` OR caller lacks `orders:manage`, filter `WHERE customer_id = callerId`.
+2. `GET /api/orders` (`orders:read`) -> `?mineOnly=&status=&search=&page=1&pageSize=25` -> `200 OK` `PagedList<OrderResponse>`. `search` covers `order_number`, `customer_name` and `customer_email`. If `mineOnly == true` OR caller lacks `orders:manage`, filter `WHERE customer_id = callerId`.
 Detail, overview and cancellation use the same customer scope as the order list. Foreign order IDs return 404. Managers with `orders:manage` may access all orders.
 
 3. `GET /api/orders/{id}` (`orders:read`) -> `200 OK` `OrderResponse` or `404`.
@@ -305,7 +308,7 @@ Detail, overview and cancellation use the same customer scope as the order list.
 
 Shipment detail and listing use the purchaser ID propagated from the order. Staff with `shipments:manage` can access all records, including historical shipments without a known purchaser. Other callers receive 404 for foreign shipment IDs.
 
-1. `GET /api/shipments` (`shipments:read`) -> `?status=&page=1&pageSize=25` -> `200 OK` `PagedList<ShipmentResponse>` (ordered by `created_at_utc DESC`).
+1. `GET /api/shipments` (`shipments:read`) -> `?status=&search=&page=1&pageSize=25` -> `200 OK` `PagedList<ShipmentResponse>` (ordered by `created_at_utc DESC`). `search` covers `order_number`, `shipment_number` and `recipient_name`.
 2. `GET /api/shipments/{id}` (`shipments:read`) -> `200 OK` `ShipmentResponse` or `404`.
 3. `POST /api/shipments/{id}/start-picking` (`shipments:manage`) -> `Pending -> Picking` -> `204 No Content` (`404`, `409`).
 4. `POST /api/shipments/{id}/pack` (`shipments:manage`) -> `Pending|Picking -> Packed` -> `204 No Content` (`404`, `409`).

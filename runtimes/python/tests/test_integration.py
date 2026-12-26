@@ -1006,7 +1006,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual("Inventory.DiscontinuedProduct", r_restock_disc.json()["title"])
 
     def test_04_inventory_restock_adjust_low_stock_and_movements(self) -> None:
-        product_id, _sku = self._create_active_product_and_wait_stock(
+        product_id, sku = self._create_active_product_and_wait_stock(
             sku_prefix="INV", initial_stock=10, reorder_threshold=4
         )
 
@@ -1015,6 +1015,45 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertTrue(all_stock["hasNextPage"])
         low = self.client.get("/api/inventory/stock", params={"lowStockOnly": True}).json()
         self.assertTrue(all(item["isLowStock"] for item in low["items"]))
+        found = self.client.get("/api/inventory/stock", params={"search": f" {sku.lower()} "}).json()
+        self.assertEqual([product_id], [item["productId"] for item in found["items"]])
+        for path in ("orders", "shipments", "inventory/stock", "inventory/purchase-orders", "users"):
+            none = self.client.get(f"/api/{path}", headers=self.admin_headers, params={"search": "no-such-row"})
+            self.assertEqual((200, 0, []), (none.status_code, none.json()["totalCount"], none.json()["items"]))
+        totals = {}
+        for query in (
+            "inventory/stock?status=Unknown",
+            "inventory/purchase-orders?status=Unknown",
+            "users?status=Unknown",
+            "users?role=Unknown",
+            "inventory/stock?status=Discontinued",
+            "inventory/stock?status=OutOfStock",
+            "inventory/stock?status=LowStock",
+            "inventory/stock?status=InStock",
+            "inventory/stock?status=",
+            "inventory/purchase-orders?status=Outstanding",
+            "users?role=Admin&status=Active",
+        ):
+            totals[query] = self.client.get(f"/api/{query}", headers=self.admin_headers).json()["totalCount"]
+        self.assertEqual([0, 0, 0, 0], list(totals.values())[:4])
+        self.assertEqual(totals["inventory/stock?status="], sum(list(totals.values())[4:8]))
+        self.assertGreaterEqual(totals["users?role=Admin&status=Active"], 1)
+        low_first = self.client.get("/api/inventory/stock", params={"lowStockFirst": True}).json()["items"]
+        low = [item["isLowStock"] for item in low_first]
+        self.assertEqual(sorted(low, reverse=True), low)
+        staff_totals = self.client.get("/api/inventory/overview", headers=self.admin_headers).json()
+        self.assertEqual(
+            staff_totals["availableQuantity"], staff_totals["quantityOnHand"] - staff_totals["quantityReserved"]
+        )
+        self.assertIsInstance(staff_totals["quantityOnOrder"], int)
+        self.assertEqual(
+            staff_totals["outstandingPurchaseOrderCount"], totals["inventory/purchase-orders?status=Outstanding"]
+        )
+        for headers in ({}, {"Authorization": "Bearer invalid"}, self.buyer_headers):
+            self.assertEqual(
+                staff_totals | {"outstandingPurchaseOrderCount": None, "quantityOnOrder": None},
+                self.client.get("/api/inventory/overview", headers=headers).json(),
+            )
         self.assertEqual(404, self.client.get(f"/api/inventory/stock/{uuid4()}").status_code)
 
         # Restock RBAC + validation + 404 + success

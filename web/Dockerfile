@@ -10,7 +10,8 @@ ENV VITE_API_BASE_URL=$VITE_API_BASE_URL
 ARG VITE_OIDC_CLIENT_ID=modular-monolith-web
 ARG VITE_OIDC_SCOPE="openid profile email"
 ARG VITE_OIDC_RESOURCE=""
-RUN npm run build
+# nginx sends the .gz file next to an asset (gzip_static) instead of compressing it for every request.
+RUN npm run build && find dist/assets -type f \( -name '*.js' -o -name '*.css' -o -name '*.svg' \) -exec gzip -9 -k {} +
 
 FROM nginx:1.31-alpine AS final
 COPY nginx.conf /etc/nginx/conf.d/default.conf

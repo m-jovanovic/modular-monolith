@@ -21,6 +21,7 @@ import io.modularmonolith.modules.inventory.domain.stock.LowStockDetectedDomainE
 import io.modularmonolith.modules.inventory.features.AdjustStock.AdjustStockCommandHandler;
 import io.modularmonolith.modules.inventory.features.CancelPurchaseOrder.CancelPurchaseOrderHandler;
 import io.modularmonolith.modules.inventory.features.CreatePurchaseOrder.CreatePurchaseOrderHandler;
+import io.modularmonolith.modules.inventory.features.GetInventoryOverview.GetInventoryOverviewQueryHandler;
 import io.modularmonolith.modules.inventory.features.GetStockByProduct.GetStockByProductQueryHandler;
 import io.modularmonolith.modules.inventory.features.GetStockItems.GetStockItemsQueryHandler;
 import io.modularmonolith.modules.inventory.features.GetStockMovements.GetStockMovementsQueryHandler;
@@ -119,6 +120,11 @@ public class InventoryModuleConfiguration {
     @Bean
     public GetStockByProductQueryHandler inventoryGetStockByProductHandler(InventoryModule module) {
         return module.getStockByProductHandler();
+    }
+
+    @Bean
+    public GetInventoryOverviewQueryHandler inventoryGetOverviewHandler(InventoryModule module) {
+        return module.getInventoryOverviewHandler();
     }
 
     @Bean

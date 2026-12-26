@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
-import { ADMIN_SESSION, installFetchMock, jsonResponse, SESSION_KEY } from './test/workspace';
+import { ADMIN_SESSION, installFetchMock, productsResponse, PRODUCTS, jsonResponse, SESSION_KEY } from './test/workspace';
 
 afterEach(() => {
   localStorage.clear();
@@ -30,6 +30,12 @@ function fill(label: string | RegExp, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
 
+async function pick(productId: string, line = 0) {
+  const select = screen.getAllByLabelText<HTMLSelectElement>('Product')[line];
+  await waitFor(() => expect([...select.options].map((o) => o.value)).toContain(productId));
+  fireEvent.change(select, { target: { value: productId } });
+}
+
 function fillAddress() {
     fill('Recipient name', 'Jordan Gray');
     fill('Street address', '12 Water Lane');
@@ -51,15 +57,29 @@ function expectWrite(
 }
 
 describe('Product catalog', () => {
-  it('searches by category and filters lifecycle states', async () => {
-    await openWorkspace('catalog');
-    fill('Search the catalog', 'networking');
+  it('searches by name or SKU and filters categories and lifecycle states', async () => {
+    const requests = await openWorkspace('catalog');
+    fill('Search the catalog', 'net-4');
+    expect(await screen.findByText('1 of 1 products')).toBeVisible();
     expect(screen.getByText('400G Leaf Switch')).toBeVisible();
+    expect(requests).toHaveBeenCalledWith(
+      '/api/catalog/products?search=net-4&page=1&pageSize=50',
+      expect.anything()
+    );
+    fill('Search the catalog', 'compute');
+    fireEvent.click(screen.getByRole('button', { name: 'Compute Nodes' }));
+    expect(screen.getByLabelText('Search the catalog')).toHaveValue('');
+    expect(screen.getByLabelText('All categories')).toHaveValue('Compute Nodes');
+    expect(await screen.findByText('3 of 3 products')).toBeVisible();
+    fill('All categories', '');
+    fill('Search the catalog', '');
+    fill('All categories', 'Networking');
+    expect(await screen.findByText('1 of 1 products')).toBeVisible();
     expect(screen.queryByText('Tensor GPU Rack')).not.toBeInTheDocument();
     fill('All statuses', 'Draft');
-    expect(screen.getByText('No products match this view.')).toBeVisible();
-    fill('Search the catalog', '');
-    clickButton(/Quantum Prototype/);
+    expect(await screen.findByText('No products match this view.')).toBeVisible();
+    fill('All categories', '');
+    fireEvent.click(await screen.findByRole('button', { name: /Quantum Prototype/ }));
     expect(screen.getByRole('dialog', { name: 'Quantum Prototype' })).toHaveTextContent(
       'Unpublished draft hardware'
     );
@@ -151,13 +171,14 @@ describe('Sales orders', () => {
     fill('Postal code', 'YO1');
     fill('Country', 'UK');
     const product = screen.getByLabelText('Product');
+    await within(product).findByRole('option', { name: /SKU-GPU-1/ });
     expect(within(product).queryByRole('option', { name: /SKU-DRAFT-2/ })).not.toBeInTheDocument();
     fireEvent.change(product, { target: { value: 'prod-1' } });
     fill('Quantity', '2');
     clickButton('Add line');
     clickButton('Add line');
     fireEvent.click(screen.getAllByRole('button', { name: 'Remove line' })[1]);
-    fireEvent.change(screen.getAllByLabelText('Product')[1], { target: { value: 'prod-4' } });
+    await pick('prod-4', 1);
     expect(screen.getByText('Order total').parentElement).toHaveTextContent('$11,200.00');
     clickButton('Place order');
     await screen.findByText('ORD-NEW-1 · Confirmed.');
@@ -177,23 +198,22 @@ describe('Sales orders', () => {
   it('refuses products priced in different currencies before anything is sent', async () => {
     const product = {
       id: 'eur-1', categoryId: 'cat-1', categoryName: 'Compute Nodes', sku: 'EUR-1', name: 'Euro switch',
-      description: '', unitPrice: 10, currency: 'EUR', weightGrams: 1, status: 'Active',
+      description: '', unitPrice: 10, currency: 'EUR', weightGrams: 1, status: 'Active' as const,
       createdAtUtc: '2026-01-01T00:00:00Z', updatedAtUtc: '2026-01-01T00:00:00Z'
     };
     const requests = await openWorkspace('orders', ADMIN_SESSION.permissions, (url) =>
       url.startsWith('/api/catalog/products?')
-        ? jsonResponse({
-            items: [product, { ...product, id: 'usd-1', sku: 'USD-1', name: 'Dollar switch', currency: 'USD' }],
-            page: 1,
-            hasNextPage: false
-          })
+        ? productsResponse(url, [
+            { ...PRODUCTS[0], ...product },
+            { ...PRODUCTS[0], ...product, id: 'usd-1', sku: 'USD-1', name: 'Dollar switch', currency: 'USD' }
+          ])
         : undefined
     );
     clickButton('Sales order');
     fillAddress();
-    fill('Product', 'eur-1');
+    await pick('eur-1');
     clickButton('Add line');
-    fireEvent.change(screen.getAllByLabelText('Product')[1], { target: { value: 'usd-1' } });
+    await pick('usd-1', 1);
     clickButton('Place order');
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Choose products priced in the same currency.'
@@ -206,7 +226,7 @@ describe('Sales orders', () => {
     const requests = await openWorkspace('orders');
     clickButton('Sales order');
     fillAddress();
-    fill('Product', 'prod-1');
+    await pick('prod-1');
     const form = screen.getByRole('button', { name: 'Place order' }).closest('form')!;
     fireEvent.submit(form);
     fireEvent.submit(form);
@@ -224,9 +244,9 @@ describe('Sales orders', () => {
     expect(screen.queryByText('Cancel order')).not.toBeInTheDocument();
     clickButton('Close dialog');
     fill('All statuses', 'Confirmed');
-    expect(screen.getByText('No sales orders match this view.')).toBeVisible();
+    expect(await screen.findByText('No sales orders match this view.')).toBeVisible();
     fill('Search sales orders', '');
-    clickButton('ORD-1001');
+    fireEvent.click(await screen.findByRole('button', { name: 'ORD-1001' }));
     expect(screen.getByRole('dialog')).toHaveTextContent('Tensor GPU Rack');
     fireEvent.click(screen.getByText('Cancel order'));
     fill('Cancellation reason', 'Duplicate order');
@@ -234,7 +254,7 @@ describe('Sales orders', () => {
     await screen.findByText('ORD-1001 cancelled.');
     expectWrite(requests, '/api/orders/ord-1/cancel', 'POST', { reason: 'Duplicate order' });
     fill('All statuses', 'StockRejected');
-    clickButton('ORD-1003');
+    fireEvent.click(await screen.findByRole('button', { name: 'ORD-1003' }));
     expect(screen.getByText('Insufficient inventory for SKU-GPU-1')).toBeVisible();
   });
 
@@ -262,7 +282,7 @@ it.each(['shortage', 'lookup unavailable'])(
     });
     clickButton('Sales order');
     fillAddress();
-    fill('Product', 'prod-1');
+    await pick('prod-1');
     clickButton('Place order');
     const message =
       outcome === 'shortage'
@@ -303,9 +323,9 @@ describe('Shipment fulfillment', () => {
     await openWorkspace('shipments');
     fill('All statuses', 'Delivered');
     fill('Search shipments', 'Acme');
-    expect(screen.getByText('No shipments match this view.')).toBeVisible();
+    expect(await screen.findByText('No shipments match this view.')).toBeVisible();
     fill('Search shipments', 'echo');
-    clickButton('SHP-5005');
+    fireEvent.click(await screen.findByRole('button', { name: 'SHP-5005' }));
     expect(screen.getByRole('dialog')).toHaveTextContent('DHL-3301');
     expect(screen.queryByRole('button', { name: 'Confirm delivery' })).not.toBeInTheDocument();
     clickButton('Close dialog');

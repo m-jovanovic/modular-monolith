@@ -11,13 +11,15 @@ import {
   Search,
   X
 } from 'lucide-react';
-import type { WorkspaceData } from './workspace';
+import { api, type Product } from './api';
+import { typingPause, useList, type List } from './workspace';
 
 export type Page =
   'overview' | 'inventory' | 'purchasing' | 'orders' | 'shipments' | 'catalog' | 'users' | 'system';
 export type Route = { page: Page; filter: string };
 export interface ScreenProps {
-  data: WorkspaceData;
+  /** Goes up when the lists on screen should be read again. */
+  version: number;
   token: string;
   can: (permission: string) => boolean;
   done: (message: string) => void;
@@ -243,6 +245,153 @@ export function ActionForm({
         </button>
       </div>
     </form>
+  );
+}
+
+export function LoadError({ lists }: { lists: List<unknown>[] }) {
+  const failed = lists.filter((list) => list.failed === 'list');
+  if (!failed.length) return null;
+  return (
+    <div className="load-error" role="alert">
+      Could not load {failed.map((list) => list.name).join(', ')}.{' '}
+      {failed.some((list) => list.loaded) && 'Showing the last loaded data.'}
+      <button onClick={() => failed.forEach((list) => list.retry())}>Retry</button>
+    </div>
+  );
+}
+
+/** A table with its loading, empty and failed states, and the way to its other rows. */
+export function Listing<T>({
+  list,
+  rows,
+  empty,
+  children
+}: {
+  list: List<T>;
+  rows: T[];
+  empty: string;
+  children: ReactNode;
+}) {
+  const { name, loaded, stale, failed } = list;
+  const total = number(loaded?.total ?? 0);
+  const summary = useRef<HTMLSpanElement>(null);
+  const asked = useRef(false);
+  // The button goes away with the last page. Focus then moves to the count, or a keyboard user would start again
+  // at the top of the page.
+  useEffect(() => {
+    if (asked.current && document.activeElement === document.body) summary.current?.focus();
+    asked.current = false;
+  }, [loaded]);
+  return (
+    <>
+      <LoadError lists={[list]} />
+      {rows.length ? (
+        <div className="scroll-table">{children}</div>
+      ) : stale ? (
+        !failed && (
+          <div className="loading" role="status">
+            Loading {name}…
+          </div>
+        )
+      ) : (
+        <Empty>{empty}</Empty>
+      )}
+      {loaded && !stale && (
+        <div className="table-foot">
+          <span role="status" tabIndex={-1} ref={summary}>
+            {number(rows.length)} of {total} {name}
+          </span>
+          {loaded.hasMore && (
+            <>
+              {failed === 'page' && <span role="alert">Could not load the next page.</span>}
+              <button
+                className="secondary"
+                aria-busy={list.loading}
+                onClick={() => {
+                  asked.current = true;
+                  list.more();
+                }}
+              >
+                {list.loading ? 'Loading…' : failed === 'page' ? 'Retry' : 'Load more'}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Chooses an active product. A catalog that does not fit in one page gets a search box. */
+export function ProductPicker({
+  name,
+  initial,
+  change
+}: {
+  name?: string;
+  initial?: { id: string; label: string };
+  change?: (product: Product) => void;
+}) {
+  const [term, setTerm] = useState('');
+  const [picked, setPicked] = useState(initial);
+  const list = useList(
+    'products',
+    0,
+    (page, signal) => api.getProducts({ search: term.trim(), status: 'Active', page }, signal),
+    { key: term.trim(), delay: term ? typingPause : 0 }
+  );
+  const found = (list.loaded?.rows ?? []).filter(
+    (p) => !list.stale || matches(term, p.name, p.sku)
+  );
+  const label = (p: Product) => `${p.name} · ${p.sku} · ${money(p.unitPrice, p.currency)}`;
+  return (
+    <div className="picker">
+      {(term || list.loaded?.hasMore) && (
+        <label>
+          Find product
+          <input
+            type="search"
+            placeholder="Name or SKU"
+            value={term}
+            onChange={(e) => setTerm(e.target.value)}
+            // Enter would submit the form around the picker.
+            onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()}
+          />
+          <small role="status">
+            {list.stale
+              ? 'Searching…'
+              : `${number(found.length)} of ${number(list.loaded!.total)} products listed`}
+          </small>
+        </label>
+      )}
+      <label>
+        Product
+        <select
+          name={name}
+          required
+          value={picked?.id ?? ''}
+          onChange={(e) => {
+            const product = found.find((p) => p.id === e.target.value);
+            if (!product) return;
+            setPicked({ id: product.id, label: label(product) });
+            change?.(product);
+          }}
+        >
+          <option value="" disabled>
+            {list.stale ? 'Loading products…' : 'Select product'}
+          </option>
+          {picked && !found.some((p) => p.id === picked.id) && (
+            <option value={picked.id}>{picked.label}</option>
+          )}
+          {found.map((p) => (
+            <option key={p.id} value={p.id}>
+              {label(p)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <LoadError lists={[list]} />
+    </div>
   );
 }
 

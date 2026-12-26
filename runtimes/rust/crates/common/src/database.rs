@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{AssertSqlSafe, PgPool, Postgres, Row, Transaction};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, Semaphore};
 
 use crate::domain::{AppError, AppResult, DomainEventEnvelope};
 use crate::telemetry::current_trace_parent;
@@ -185,6 +185,30 @@ pub async fn create_pg_pool(connection_string: &str) -> Result<PgPool, String> {
         .connect_with(options)
         .await
         .map_err(|e| format!("Failed to connect to PostgreSQL: {e}"))
+}
+
+/// Two searches that read a whole table run at the same time. The scan is parallel, so two of them already use
+/// most of a database server's processors, and more would only slow down everything else.
+static TABLE_SCANS: Semaphore = Semaphore::const_new(2);
+
+/// Runs a search that reads a whole table once it has a place. `scan` takes its connection after the wait, or
+/// waiting searches would empty the pool. A request that goes away leaves the queue, but PostgreSQL finishes a
+/// scan that has started, so that one keeps its place until then.
+pub async fn run_table_scan<T: Send + 'static>(
+    scan: impl Future<Output = T> + Send + 'static,
+) -> T {
+    let permit = TABLE_SCANS
+        .acquire()
+        .await
+        .expect("the table scan semaphore is never closed");
+    let job = tokio::spawn(async move {
+        let _permit = permit;
+        scan.await
+    });
+    match job.await {
+        Ok(value) => value,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
 }
 
 /// `WHERE a AND b` for the filters a list query applies, or nothing when it applies none.

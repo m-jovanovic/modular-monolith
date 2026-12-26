@@ -305,9 +305,14 @@ def register_exception_handlers(app: FastAPI) -> None:
         return problem_response(Error.failure("Server.Failure", "An unexpected error occurred."))
 
 
-async def require_authenticated(request: Request) -> AuthContext:
+async def optional_authentication(request: Request) -> AuthContext | None:
+    """The caller of a public endpoint, or None without a valid token."""
     resolver: Callable[[Request], Awaitable[AuthContext | None]] = request.app.state.auth_resolver
-    ctx = await resolver(request)
+    return await resolver(request)
+
+
+async def require_authenticated(request: Request) -> AuthContext:
+    ctx = await optional_authentication(request)
     if ctx is None:
         raise HTTPException(status_code=401, detail="Unauthorized")
     return ctx

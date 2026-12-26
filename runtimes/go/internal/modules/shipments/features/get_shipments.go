@@ -18,6 +18,7 @@ import (
 type GetShipmentsQuery struct {
 	CustomerID *uuid.UUID
 	Status     string
+	Search     string
 	Page       int
 	PageSize   int
 }
@@ -65,8 +66,48 @@ func (h *GetShipmentsHandler) Handle(ctx context.Context, query GetShipmentsQuer
 	if query.CustomerID != nil {
 		filter.AddValue("s.customer_id = $?", *query.CustomerID)
 	}
+	term := strings.TrimSpace(query.Search)
+	if term != "" {
+		filter.AddValue("(s.order_number || ' ' || s.shipment_number || ' ' || s.recipient_name) COLLATE pg_c_utf8 ILIKE $?", "%"+term+"%")
+	}
 
 	page, pageSize, offset := domain.NormalizePaging(query.Page, query.PageSize)
+	if term != "" && query.CustomerID == nil {
+		done, err := common.StartTableScan(ctx)
+		if err != nil {
+			return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
+		}
+		defer done()
+	}
+
+	// The whole read uses one pooled connection: the count and the page in one batch (one round trip),
+	// then the lines of that page.
+	conn, err := h.pool.Acquire(ctx)
+	if err != nil {
+		return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
+	}
+	defer conn.Release()
+
+	var totalCount int
+	if term != "" {
+		// No index serves a search, so it reads every row that the other filters leave. It does that once, for the
+		// count and the page together. A page query of its own would walk the rows newest first until the page is
+		// full, which is much slower than a parallel scan when few rows match.
+		searchSQL := `
+			SELECT t.total, ARRAY(SELECT unnest(t.ids) LIMIT ` + filter.Placeholder(1) + ` OFFSET ` + filter.Placeholder(2) + `)
+			FROM (
+				SELECT COUNT(*)::int AS total, array_agg(s.id ORDER BY s.created_at_utc DESC, s.id DESC) AS ids
+				FROM shipments.shipments s
+				` + filter.Where() + `
+			) t`
+		var found []uuid.UUID
+		if err := conn.QueryRow(ctx, searchSQL, filter.Args(pageSize, offset)...).Scan(&totalCount, &found); err != nil {
+			return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
+		}
+		filter, offset = common.QueryFilter{}, 0
+		filter.AddValue("s.id = ANY($?)", found)
+	}
+
 	countSQL := `
 		SELECT COUNT(*)::int FROM shipments.shipments s
 		` + filter.Where()
@@ -79,23 +120,16 @@ func (h *GetShipmentsHandler) Handle(ctx context.Context, query GetShipmentsQuer
 		ORDER BY s.created_at_utc DESC, s.id DESC
 		LIMIT ` + filter.Placeholder(1) + ` OFFSET ` + filter.Placeholder(2)
 
-	// The whole read uses one pooled connection: the count and the page in one batch (one round trip),
-	// then the lines of that page.
-	conn, err := h.pool.Acquire(ctx)
-	if err != nil {
-		return domain.Result[domain.PagedList[ShipmentResponse]]{}, err
-	}
-	defer conn.Release()
-
-	var totalCount int
 	heads := make([]ShipmentResponse, 0)
 	shipmentIDs := make([]uuid.UUID, 0)
 	idxByID := make(map[uuid.UUID]int)
 
 	batch := &pgx.Batch{}
-	batch.Queue(countSQL, filter.Args()...).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&totalCount)
-	})
+	if term == "" {
+		batch.Queue(countSQL, filter.Args()...).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&totalCount)
+		})
+	}
 	batch.Queue(headsSQL, filter.Args(pageSize, offset)...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var sid, oid uuid.UUID
@@ -174,7 +208,7 @@ func GetShipmentsEndpoint(h *GetShipmentsHandler) http.HandlerFunc {
 		}
 		q := r.URL.Query()
 		page, pageSize := web.PagingFromQuery(q)
-		res, err := h.Handle(r.Context(), GetShipmentsQuery{Status: q.Get("status"), CustomerID: customerID, Page: page, PageSize: pageSize})
+		res, err := h.Handle(r.Context(), GetShipmentsQuery{Status: q.Get("status"), Search: q.Get("search"), CustomerID: customerID, Page: page, PageSize: pageSize})
 		if err != nil {
 			web.WriteUnexpectedError(w, err)
 			return

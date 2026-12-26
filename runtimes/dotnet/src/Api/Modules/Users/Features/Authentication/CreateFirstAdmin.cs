@@ -39,7 +39,7 @@ internal sealed class CreateFirstAdminCommandHandler(RegisterUserCommandHandler 
         // also has the configured password belongs to the operator.
         User? user = await db.GetByEmailAsync(command.Email.Trim().ToLowerInvariant(), cancellationToken);
         if (user is not { IsActive: true, PasswordHash: string passwordHash } ||
-            !PasswordHasher.Verify(command.Password, passwordHash))
+            !await PasswordHasher.VerifyAsync(command.Password, passwordHash, cancellationToken))
         {
             return UserErrors.FirstAdminEmailTaken;
         }

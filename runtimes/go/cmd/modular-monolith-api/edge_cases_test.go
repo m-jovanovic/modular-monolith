@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -322,6 +323,33 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 			"email": strangerEmail, "password": "Stranger!123", "firstName": "Other", "lastName": "Customer",
 		}, http.StatusCreated, "userId")
 		stranger := loginAs(t, app.Handler, strangerEmail, "Stranger!123").AccessToken
+		var number string
+		if err := pool.QueryRow(t.Context(), "SELECT lower(order_number) FROM orders.orders WHERE id = $1", orderID).Scan(&number); err != nil {
+			t.Fatal(err)
+		}
+		for _, list := range []string{"/api/orders?search=", "/api/shipments?search="} {
+			for token, want := range map[string]int{w.admin: 1, w.buyer: 1, stranger: 0} {
+				if got := total(list+number, token); got != want {
+					t.Fatalf("%s%s: expected %d rows, got %d", list, number, want, got)
+				}
+			}
+		}
+		byStatus := 0
+		for _, status := range []string{"Discontinued", "OutOfStock", "LowStock", "InStock"} {
+			byStatus += total("/api/inventory/stock?pageSize=100&lowStockFirst=true&status="+status, "")
+		}
+		if got := total("/api/inventory/stock?pageSize=100", ""); got != byStatus {
+			t.Fatalf("expected every stock item in one status, got %d of %d", byStatus, got)
+		}
+		for path, countSQL := range map[string]string{
+			"/api/inventory/purchase-orders?pageSize=100&status=Outstanding": "SELECT count(*)::text FROM inventory.purchase_orders WHERE status IN ('Open', 'PartiallyReceived')",
+			"/api/inventory/purchase-orders?pageSize=100&status=Received":    "SELECT count(*)::text FROM inventory.purchase_orders WHERE status = 'Received'",
+			"/api/users?pageSize=100&role=Admin&status=Active":               "SELECT count(*)::text FROM users.users u JOIN users.user_roles r ON r.user_id = u.id WHERE r.role_name = 'Admin' AND u.is_active",
+		} {
+			if got, want := strconv.Itoa(total(path, w.admin)), text(countSQL); got != want {
+				t.Fatalf("%s: expected %s rows, got %s", path, want, got)
+			}
+		}
 		order := "/api/orders/" + orderID
 		expect(http.MethodGet, order, w.admin, nil, http.StatusOK, orderID)
 		expect(http.MethodGet, order, w.buyer, nil, http.StatusOK, orderID)
