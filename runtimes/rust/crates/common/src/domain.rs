@@ -230,7 +230,10 @@ mod tests {
         }
         let fallback: ErrorType = serde_json::from_str("99").expect("unknown maps to failure");
         assert_eq!(fallback, ErrorType::Failure);
-        assert_eq!(AppError::failure("Sys.Fail", "boom").to_string(), "Sys.Fail: boom");
+        assert_eq!(
+            AppError::failure("Sys.Fail", "boom").to_string(),
+            "Sys.Fail: boom"
+        );
     }
 
     #[test]

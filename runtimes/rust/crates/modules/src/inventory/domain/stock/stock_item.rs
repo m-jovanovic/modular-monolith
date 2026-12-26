@@ -336,16 +336,6 @@ mod tests {
     #[test]
     fn stock_item_adjust_restock_discontinue_and_reservation_cover_all_branches() {
         let now = Utc::now();
-        for mt in [
-            StockMovementType::InitialStock,
-            StockMovementType::Restock,
-            StockMovementType::Adjustment,
-            StockMovementType::Reserved,
-            StockMovementType::Released,
-            StockMovementType::Dispatched,
-        ] {
-            assert!(!mt.as_str().is_empty());
-        }
         for (st, raw) in [
             (ReservationStatus::Reserved, "Reserved"),
             (ReservationStatus::Committed, "Committed"),

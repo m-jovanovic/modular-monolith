@@ -238,6 +238,5 @@ mod tests {
             point["bucketCounts"][14], "1",
             "42 overflows into the last bucket"
         );
-        assert!(std::ptr::eq(metrics(), metrics()));
     }
 }

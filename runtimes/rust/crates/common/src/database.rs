@@ -409,14 +409,25 @@ mod tests {
     }
 
     #[test]
-    fn connection_string_parser_covers_error_and_ssl_mode_branches() {
+    fn connection_strings_reject_invalid_ports_and_honor_ssl_mode() {
         assert!(parse_pg_connect_options("   ").is_err());
         assert!(parse_pg_connect_options("postgres://:bad-port").is_err());
         assert!(parse_pg_connect_options("UnknownKey=abc;NoEquals").is_err());
         assert!(parse_pg_connect_options("Host=localhost;Port=abc").is_err());
 
-
+        for (mode, expected) in [
+            ("Disable", PgSslMode::Disable),
+            ("Prefer", PgSslMode::Prefer),
+            ("Require", PgSslMode::Require),
+            ("Verify-CA", PgSslMode::VerifyCa),
+            ("VerifyFull", PgSslMode::VerifyFull),
+        ] {
+            let connection = format!("Server=db.local;SSL Mode={mode}");
+            let options = parse_pg_connect_options(&connection).unwrap();
+            assert_eq!(options.get_ssl_mode(), expected, "{mode}");
+        }
     }
+
     #[tokio::test]
     async fn identifiers_wire_names_scope_and_wakeup_behave() {
         assert_eq!(

@@ -145,7 +145,6 @@ func TestTelemetryExportsMetricsAndLogsAsOTLPJSON(t *testing.T) {
 	}
 }
 
-
 func TestTelemetryBatchesLogsAndKeepsAttributesAcrossHandlers(t *testing.T) {
 	sink := &otlpSink{bodies: map[string][]map[string]any{}}
 	srv := httptest.NewServer(http.HandlerFunc(sink.handler))
