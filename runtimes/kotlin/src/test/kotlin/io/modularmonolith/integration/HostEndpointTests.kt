@@ -186,7 +186,8 @@ class HostEndpointTests {
     fun `is not ready while a schema is missing`(): Unit = runBlocking {
         HostFixture("Database__SeedDemoData" to "false").use { broken ->
             broken.start()
-            broken.test.database.executeScript("DROP SCHEMA shipments CASCADE")
+            // Readiness checks the schema name. Dropping its tables can deadlock with the running outbox workers.
+            broken.test.database.executeScript("ALTER SCHEMA shipments RENAME TO shipments_unavailable")
             val ready = broken.call("GET", "/ready").expect(503)
             assertEquals("Unhealthy", ready.text("status"))
             assertContains(ready.body, "Schema missing")

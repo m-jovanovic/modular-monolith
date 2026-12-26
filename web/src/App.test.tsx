@@ -131,17 +131,19 @@ describe('workspace account and navigation', () => {
     expect(await form.findByRole('alert')).toHaveTextContent('Your session has expired. Sign in and try again.');
 
     // Closing the sign-in leaves the form usable, and the next attempt asks again.
-    const account = () => within(screen.getByRole('dialog', { name: 'Workspace account' }));
-    expect(account().getByRole('alert')).toHaveTextContent('Your session has expired. Sign in again.');
-    fireEvent.click(account().getByRole('button', { name: 'Close dialog' }));
+    const findAccount = () => screen.findByRole('dialog', { name: 'Workspace account' });
+    const expired = await findAccount();
+    expect(within(expired).getByRole('alert')).toHaveTextContent('Your session has expired. Sign in again.');
+    fireEvent.click(within(expired).getByRole('button', { name: 'Close dialog' }));
+    await waitFor(() => expect(expired).not.toBeInTheDocument());
     fireEvent.click(form.getByRole('button', { name: 'Create category' }));
-    await screen.findByRole('dialog', { name: 'Workspace account' });
+    const account = within(await findAccount());
 
     const reads = () => requests.mock.calls.filter(([url]) => String(url).startsWith('/api/catalog/products?')).length;
     const before = reads();
-    fireEvent.change(account().getByLabelText('Email'), { target: { value: ADMIN_SESSION.email } });
-    fireEvent.change(account().getByLabelText('Password'), { target: { value: 'EnteredPassword' } });
-    fireEvent.click(account().getByRole('button', { name: 'Sign in' }));
+    fireEvent.change(account.getByLabelText('Email'), { target: { value: ADMIN_SESSION.email } });
+    fireEvent.change(account.getByLabelText('Password'), { target: { value: 'EnteredPassword' } });
+    fireEvent.click(account.getByRole('button', { name: 'Sign in' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Workspace account' })).toBeNull());
     await waitFor(() => expect(reads()).toBeGreaterThan(before));
     expect(form.getByLabelText('Category name')).toHaveValue('Cooling');
@@ -152,7 +154,7 @@ describe('workspace account and navigation', () => {
 
     // The message is gone with the session it was about.
     fireEvent.click(screen.getByRole('button', { name: /Elena Vance/ }));
-    expect(account().queryByRole('alert')).toBeNull();
+    expect(within(await findAccount()).queryByRole('alert')).toBeNull();
   });
 
   it('ignores a refused request of an account that is no longer signed in', async () => {
