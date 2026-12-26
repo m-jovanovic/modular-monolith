@@ -1649,7 +1649,6 @@ StatusCode::NO_CONTENT,
     let order_c_id = Uuid::parse_str(
         place_one(blade_product_id, 2)
             .await
-            .unwrap()
             .json::<Value>()
             .await
             .unwrap()["orderId"]
