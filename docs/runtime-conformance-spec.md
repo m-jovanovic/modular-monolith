@@ -88,6 +88,8 @@ A project built from this template keeps its data, so it adds numbered migration
 | Rust | `crates/modules/src/<schema>/database/0002_name.sql`, plus an entry in `MIGRATIONS` in `migrations.rs` next to it |
 | TypeScript | an `{ id: "0002_name", sql }` entry in `MIGRATIONS` in `src/modules/<schema>/database/migrations.ts` |
 
+The API and PostgreSQL can start at the same time, so every runtime keeps trying to connect before it migrates. When PostgreSQL still accepts no connections after 15 to 30 seconds, the start fails.
+
 At startup every runtime other than .NET does this for each module:
 
 1. It runs the baseline only when the history does not hold the baseline's id. The baseline refuses a schema whose history has rows but not that id, and one with the old `schema_migrations` table.

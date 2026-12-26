@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import type { PgConnectionOptions, PgSslMode } from "./config.js";
 import { logger } from "./logger.js";
@@ -224,6 +225,26 @@ export async function runInSchemaTransaction<T>(
     throw err;
   } finally {
     client.release();
+  }
+}
+
+/**
+ * Waits until PostgreSQL accepts connections, because the API and the database can start at the same time. After
+ * `limitMs` it throws the last error, and at once for one that waiting cannot change, such as a wrong password.
+ */
+export async function waitForDatabase(pool: PgPool, limitMs = 20_000): Promise<void> {
+  const started = performance.now();
+  for (;;) {
+    try {
+      await pool.query("SELECT 1");
+      return;
+    } catch (err) {
+      const startingUp = !(err instanceof pg.DatabaseError) || err.code === "57P03";
+      if (!startingUp || performance.now() - started >= limitMs) {
+        throw err;
+      }
+      await delay(500);
+    }
   }
 }
 
