@@ -199,7 +199,7 @@ class FullStackIntegrationTests {
     @Test
     void grpcOnlyConfigurationDoesNotReportAnActiveHttpExporter() {
         AppEnvironmentConfig grpc = new AppEnvironmentConfig(Map.of(
-                "Jwt__SecretKey", appConfig.jwtSecretKey(),
+                "ASPNETCORE_ENVIRONMENT", "Development",
                 "OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4317",
                 "OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"));
         SystemEndpoints endpoints = new SystemEndpoints(grpc, jdbcTemplate, List.of(), eventBus, null, null);
