@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 from modular_monolith.common.auth import (
@@ -2166,6 +2166,8 @@ class RabbitMqHeaderTests(unittest.IsolatedAsyncioTestCase):
         handler.assert_awaited_once_with(event)
 
     async def test_event_money_is_published_as_a_json_number(self) -> None:
+        from unittest.mock import AsyncMock
+
         bus = create_event_bus(EventBusConfig(transport="RabbitMq")).bus
         bus._exchange = AsyncMock()
         price = Decimal("90071992547409.93")
@@ -2577,6 +2579,8 @@ class ReviewFixesTests(unittest.TestCase):
         self.assertTrue(self._order(Decimal("9999999999999999.99")).is_success)
 
     def test_the_order_placed_event_names_the_buyer_and_the_recipient(self) -> None:
+        from unittest.mock import AsyncMock
+
         for recipient, expected in ((" Grace Hopper ", "Grace Hopper"), ("  ", "Ada Lovelace")):
             with self.subTest(recipient=recipient):
                 bus = _RecordingEventBus()
@@ -2596,6 +2600,8 @@ class ReviewFixesTests(unittest.TestCase):
                 self.assertEqual("Ada Lovelace", reserve.await_args.args[0].recipient_name)
 
     def test_purchase_order_times_are_utc_and_end_in_z(self) -> None:
+        from unittest.mock import AsyncMock
+
         from fastapi import APIRouter, FastAPI
         from fastapi.testclient import TestClient
 
@@ -2717,6 +2723,8 @@ class ModuleRequestRulesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(("Ada Lovelace", expected), (event.customer_name, event.recipient_name))
 
     def test_an_unreadable_price_from_an_anonymous_caller_is_401(self) -> None:
+        from unittest.mock import AsyncMock
+
         from fastapi import APIRouter, FastAPI
         from fastapi.testclient import TestClient
 
