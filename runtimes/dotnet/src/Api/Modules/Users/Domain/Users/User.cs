@@ -39,6 +39,32 @@ public sealed class User : Entity
         string lastName,
         string passwordHash,
         Role initialRole,
+        DateTime createdAtUtc) =>
+        CreateUser(email, firstName, lastName, passwordHash, null, initialRole, createdAtUtc);
+
+    public static Result<User> CreateFromExternalIdentity(
+        string identityId,
+        string email,
+        string firstName,
+        string lastName,
+        Role initialRole,
+        DateTime createdAtUtc)
+    {
+        if (string.IsNullOrWhiteSpace(identityId))
+        {
+            return Result.Failure<User>(Error.Problem("Users.InvalidIdentityId", "External identity subject is required."));
+        }
+
+        return CreateUser(email, firstName, lastName, null, identityId.Trim(), initialRole, createdAtUtc);
+    }
+
+    private static Result<User> CreateUser(
+        string email,
+        string firstName,
+        string lastName,
+        string? passwordHash,
+        string? identityId,
+        Role initialRole,
         DateTime createdAtUtc)
     {
         if (string.IsNullOrWhiteSpace(email))
@@ -54,43 +80,7 @@ public sealed class User : Entity
             FirstName = firstName.Trim(),
             LastName = lastName.Trim(),
             PasswordHash = passwordHash,
-            IdentityId = id.ToString(),
-            IsActive = true,
-            CreatedAtUtc = createdAtUtc
-        };
-
-        user._roles.Add(initialRole);
-        user.Raise(new UserRegisteredDomainEvent(user.Id));
-
-        return user;
-    }
-
-    public static Result<User> CreateFromExternalIdentity(
-        string identityId,
-        string email,
-        string firstName,
-        string lastName,
-        Role initialRole,
-        DateTime createdAtUtc)
-    {
-        if (string.IsNullOrWhiteSpace(identityId))
-        {
-            return Result.Failure<User>(Error.Problem("Users.InvalidIdentityId", "External identity subject is required."));
-        }
-
-        if (string.IsNullOrWhiteSpace(email))
-        {
-            return Result.Failure<User>(Error.Problem("Users.InvalidEmail", "Email is required."));
-        }
-
-        User user = new()
-        {
-            Id = Guid.CreateVersion7(),
-            Email = email.Trim().ToLowerInvariant(),
-            FirstName = firstName.Trim(),
-            LastName = lastName.Trim(),
-            PasswordHash = null,
-            IdentityId = identityId.Trim(),
+            IdentityId = identityId ?? id.ToString(),
             IsActive = true,
             CreatedAtUtc = createdAtUtc
         };

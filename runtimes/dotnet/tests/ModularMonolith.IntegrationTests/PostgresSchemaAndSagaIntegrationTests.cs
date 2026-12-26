@@ -517,7 +517,6 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
             Assert.Contains("orders:create", jitResult.ValueOrThrow.Permissions);
             Assert.Contains("catalog:read", jitResult.ValueOrThrow.Permissions);
 
-            // Calling a second time is idempotent and returns the exact same internal UserId
             ModularMonolith.Common.Domain.Result<ModularMonolith.Common.Auth.PermissionsResponse> repeatResult =
                 await permissionService.GetUserPermissionsAsync(externalSub);
 

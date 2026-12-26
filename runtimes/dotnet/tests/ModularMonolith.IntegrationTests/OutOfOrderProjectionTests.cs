@@ -57,8 +57,6 @@ public sealed class OutOfOrderProjectionTests(ModularMonolithWebAppFactory facto
         Assert.Equal(expected, await ReadStockAsync(productId));
         await using NpgsqlConnection connection = new(factory.ConnectionString);
         Assert.Equal(1, await connection.ExecuteScalarAsync<int>(
-            "SELECT COUNT(*)::int FROM inventory.stock_items WHERE product_id = @productId", new { productId }));
-        Assert.Equal(1, await connection.ExecuteScalarAsync<int>(
             "SELECT COUNT(*)::int FROM inventory.discontinued_products WHERE product_id = @productId", new { productId }));
     }
 

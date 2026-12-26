@@ -1,4 +1,5 @@
 using ModularMonolith.Common.Database;
+using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Outbox;
 using ModularMonolith.Modules.Inventory.Domain.PurchaseOrders;
 using ModularMonolith.Modules.Inventory.Domain.Reservations;
@@ -84,6 +85,30 @@ internal sealed class InventoryDb(DbSession session, ModuleOutbox<InventoryDbCon
 
         return locked.ToDictionary(s => s.ProductId);
     }
+
+    public Task<Result> ChangeStockAsync(
+        Guid productId,
+        Func<StockItem, Result<StockMovement>> change,
+        CancellationToken cancellationToken) =>
+        session.InTransactionAsync(
+            async () =>
+            {
+                StockItem? item = await GetStockItemForUpdateAsync(productId, cancellationToken);
+                if (item is null)
+                {
+                    return Result.Failure(InventoryErrors.StockItemNotFound(productId));
+                }
+
+                Result<StockMovement> result = change(item);
+                if (result is not StockMovement movement)
+                {
+                    return result.Error;
+                }
+
+                await SaveStockAsync([item], [movement], cancellationToken);
+                return Result.Success();
+            },
+            cancellationToken);
 
     public async Task<StockItem?> GetStockItemForUpdateAsync(Guid productId, CancellationToken cancellationToken) =>
         (await GetStockItemsForUpdateAsync([productId], cancellationToken)).GetValueOrDefault(productId);

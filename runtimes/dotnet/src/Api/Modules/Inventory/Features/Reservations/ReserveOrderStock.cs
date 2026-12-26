@@ -45,14 +45,9 @@ internal sealed class ReserveOrderStockCommandHandler(
         }
 
         DateTime utcNow = timeProvider.GetUtcNow().UtcDateTime;
-        Guid[] distinctProductIds = command.Lines
-            .Select(l => l.ProductId)
-            .Distinct()
-            .OrderBy(id => id)
-            .ToArray();
-
         IReadOnlyDictionary<Guid, StockItem> lockedItems =
-            await db.GetStockItemsForUpdateAsync(distinctProductIds, cancellationToken);
+            await db.GetStockItemsForUpdateAsync(
+                [.. command.Lines.Select(l => l.ProductId)], cancellationToken);
 
         // First verify availability across all lines before mutating
         List<string> shortages = [];

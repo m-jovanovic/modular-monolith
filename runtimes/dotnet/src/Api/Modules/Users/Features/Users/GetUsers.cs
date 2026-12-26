@@ -42,29 +42,11 @@ internal sealed class GetUsersQueryHandler(NpgsqlDataSource dataSource)
                 new { SearchPattern = searchPattern, Role = role, Status = status, PageSize = pageSize, Offset = offset },
                 cancellationToken: cancellationToken));
         int totalCount = await multi.ReadSingleAsync<int>();
-        IEnumerable<UserFlatRow> rows = await multi.ReadAsync<UserFlatRow>();
+        IEnumerable<UserRow> rows = await multi.ReadAsync<UserRow>();
 
         UserResponse[] users = rows
             .GroupBy(r => r.Id)
-            .Select(g =>
-            {
-                UserFlatRow head = g.First();
-                string[] roles = g
-                    .Where(x => !string.IsNullOrWhiteSpace(x.RoleName))
-                    .Select(x => x.RoleName!)
-                    .Distinct(StringComparer.Ordinal)
-                    .OrderBy(x => x, StringComparer.Ordinal)
-                    .ToArray();
-
-                return new UserResponse(
-                    head.Id,
-                    head.Email,
-                    head.FirstName,
-                    head.LastName,
-                    head.IsActive,
-                    head.CreatedAtUtc,
-                    roles);
-            })
+            .Select(UserRow.ToResponse)
             .ToArray();
 
         return new PagedList<UserResponse>(users, page, pageSize, totalCount);
@@ -92,17 +74,6 @@ internal sealed class GetUsersQueryHandler(NpgsqlDataSource dataSource)
         LEFT JOIN users.user_roles ur ON ur.user_id = u.id
         ORDER BY u.created_at_utc DESC, u.id DESC
         """;
-
-    private sealed class UserFlatRow
-    {
-        public Guid Id { get; init; }
-        public string Email { get; init; } = string.Empty;
-        public string FirstName { get; init; } = string.Empty;
-        public string LastName { get; init; } = string.Empty;
-        public bool IsActive { get; init; }
-        public DateTime CreatedAtUtc { get; init; }
-        public string? RoleName { get; init; }
-    }
 }
 
 internal static class GetUsersEndpoint

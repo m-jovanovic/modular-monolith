@@ -43,8 +43,24 @@ internal sealed class GetUserQueryHandler(NpgsqlDataSource dataSource)
             return Result.Failure<UserResponse>(UserErrors.NotFound(query.UserId));
         }
 
-        UserRow first = materialized[0];
-        string[] roles = materialized
+        return UserRow.ToResponse(materialized);
+    }
+}
+
+internal sealed class UserRow
+{
+    public Guid Id { get; init; }
+    public string Email { get; init; } = string.Empty;
+    public string FirstName { get; init; } = string.Empty;
+    public string LastName { get; init; } = string.Empty;
+    public bool IsActive { get; init; }
+    public DateTime CreatedAtUtc { get; init; }
+    public string? RoleName { get; init; }
+
+    public static UserResponse ToResponse(IEnumerable<UserRow> rows)
+    {
+        UserRow first = rows.First();
+        string[] roles = rows
             .Where(r => !string.IsNullOrWhiteSpace(r.RoleName))
             .Select(r => r.RoleName!)
             .Distinct(StringComparer.Ordinal)
@@ -59,17 +75,6 @@ internal sealed class GetUserQueryHandler(NpgsqlDataSource dataSource)
             first.IsActive,
             first.CreatedAtUtc,
             roles);
-    }
-
-    private sealed class UserRow
-    {
-        public Guid Id { get; init; }
-        public string Email { get; init; } = string.Empty;
-        public string FirstName { get; init; } = string.Empty;
-        public string LastName { get; init; } = string.Empty;
-        public bool IsActive { get; init; }
-        public DateTime CreatedAtUtc { get; init; }
-        public string? RoleName { get; init; }
     }
 }
 

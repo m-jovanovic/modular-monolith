@@ -91,8 +91,7 @@ public sealed class OutboxOptions
 
     /// <summary>
     /// Outbox workers per module in this process, competing through <c>FOR UPDATE SKIP LOCKED</c>. Capped by
-    /// <see cref="OutboxWorkerCount"/> so claimed batches cannot take the whole connection pool. 1 dispatches a
-    /// module's messages strictly in outbox order.
+    /// <see cref="OutboxWorkerCount"/> so claimed batches cannot take the whole connection pool.
     /// </summary>
     public int Workers { get; set; } = 4;
 }

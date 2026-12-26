@@ -57,7 +57,6 @@ public sealed class CatalogDomainTests
         Assert.Equal(1200, draft.WeightGrams);
         Assert.Equal(100.00m, draft.UnitPrice);
 
-        // UpdateDetails on Draft succeeds
         Assert.True(draft.UpdateDetails("Edge Node v2", "Updated desc", 1500, Now.AddMinutes(1)).IsSuccess);
         Assert.Equal("Edge Node v2", draft.Name);
         Assert.Equal("Updated desc", draft.Description);
@@ -87,12 +86,10 @@ public sealed class CatalogDomainTests
         Assert.Equal(120.50m, draft.UnitPrice);
         Assert.Empty(draft.DomainEvents);
 
-        // Publish from Draft succeeds
         Assert.True(draft.Publish(Now.AddMinutes(4)).IsSuccess);
         Assert.Equal(ProductStatus.Active, draft.Status);
         Assert.Single(draft.DomainEvents.OfType<ProductPublishedDomainEvent>());
 
-        // Publishing again fails with AlreadyPublished
         Result republish = draft.Publish(Now.AddMinutes(5));
         Assert.True(republish.IsFailure);
         Assert.Equal(CatalogErrors.ProductAlreadyPublished, republish.Error);
@@ -109,15 +106,12 @@ public sealed class CatalogDomainTests
         Assert.True(draft.Discontinue(Now.AddMinutes(7)).IsSuccess);
         Assert.Single(draft.DomainEvents.OfType<ProductDiscontinuedDomainEvent>());
 
-        // Discontinuing again fails
         Assert.Equal(CatalogErrors.ProductNotActiveForDiscontinue, draft.Discontinue(Now.AddMinutes(8)).Error);
 
-        // Updating details on Discontinued fails
         Assert.Equal(
             CatalogErrors.CannotModifyDiscontinuedProduct,
             draft.UpdateDetails("Nope", "Nope", 10, Now.AddMinutes(9)).Error);
 
-        // Publishing Discontinued fails
         Assert.Equal(
             CatalogErrors.CannotPublishDiscontinuedProduct,
             draft.Publish(Now.AddMinutes(10)).Error);

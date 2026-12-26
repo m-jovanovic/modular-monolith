@@ -162,7 +162,7 @@ internal static class PasswordHasher
         return DeriveArgon2idManaged(password, salt, memoryKiB, iterations, parallelism, hashSize);
     }
 
-    private static byte[] DeriveArgon2idManaged(
+    internal static byte[] DeriveArgon2idManaged(
         string password,
         byte[] salt,
         int memoryKiB,
@@ -186,10 +186,6 @@ internal static class PasswordHasher
         generator.GenerateBytes(Encoding.UTF8.GetBytes(password), output);
         return output;
     }
-
-    /// <summary>Test hook: the managed path, to check both implementations agree.</summary>
-    internal static byte[] DeriveArgon2idWithBouncyCastle(string password, byte[] salt, int memoryKiB, int iterations, int hashSize) =>
-        DeriveArgon2idManaged(password, salt, memoryKiB, iterations, 1, hashSize);
 
     /// <summary>Test hook: the native path.</summary>
     internal static byte[] DeriveArgon2idNative(string password, byte[] salt, int memoryKiB, int iterations, int hashSize) =>

@@ -72,7 +72,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             null);
         Assert.Equal(HttpStatusCode.Forbidden, forbiddenReplay.StatusCode);
 
-        // Admin replaying non-existent dead-letter -> 404 NotFound
         HttpResponseMessage missingReplay = await adminClient.PostAsync(
             $"/api/system/event-bus/dead-letters/{Guid.NewGuid()}/replay",
             null);
@@ -278,24 +277,19 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
 
         // 2. Register valid user
         string uniqueEmail = $"user-{Guid.NewGuid():N}@example.test";
-        HttpResponseMessage regResp = await anonClient.PostAsJsonAsync("/api/users/register", new
+        var registration = new
         {
             email = uniqueEmail,
             password = "Demo!UserPass123",
             firstName = "Initial",
             lastName = "Buyer"
-        });
+        };
+        HttpResponseMessage regResp = await anonClient.PostAsJsonAsync("/api/users/register", registration);
         Assert.Equal(HttpStatusCode.Created, regResp.StatusCode);
         CreatedUserDto createdUser = (await regResp.Content.ReadFromJsonAsync<CreatedUserDto>())!;
 
         // 3. Duplicate registration -> 409 Conflict
-        HttpResponseMessage dupReg = await anonClient.PostAsJsonAsync("/api/users/register", new
-        {
-            email = uniqueEmail,
-            password = "Demo!UserPass123",
-            firstName = "Initial",
-            lastName = "Buyer"
-        });
+        HttpResponseMessage dupReg = await anonClient.PostAsJsonAsync("/api/users/register", registration);
         Assert.Equal(HttpStatusCode.Conflict, dupReg.StatusCode);
 
         await factory.WaitForAsyncProcessingAsync();
@@ -322,7 +316,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonClient.GetAsync("/api/users/me")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await userClient.GetAsync("/api/users")).StatusCode);
 
-        // Profile validation error (400)
         Assert.Equal(
             HttpStatusCode.BadRequest,
             (await userClient.PutAsJsonAsync("/api/users/me/profile", new { firstName = "", lastName = "Updated" })).StatusCode);
@@ -425,7 +418,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         Assert.True(deactivatedLogin.IsFailure);
         Assert.Equal("Users.Deactivated", deactivatedLogin.Error.Code);
 
-        // UpdateProfile on missing user returns NotFound
         UpdateUserProfileCommandHandler updateProfileHandler =
             scope.ServiceProvider.GetRequiredService<UpdateUserProfileCommandHandler>();
         Assert.True((await updateProfileHandler.Handle(new UpdateUserProfileCommand(Guid.NewGuid(), "X", "Y"))).IsFailure);
@@ -591,7 +583,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
 
         Assert.Equal(HttpStatusCode.NotFound, (await warehouseClient.GetAsync($"/api/inventory/stock/{Guid.NewGuid()}")).StatusCode);
 
-        // Restock valid + 404 + 400
         Assert.Equal(
             HttpStatusCode.NoContent,
             (await warehouseClient.PostAsJsonAsync($"/api/inventory/stock/{product.ProductId}/restock", new { quantity = 4, reference = "PO-1001" })).StatusCode);
@@ -653,7 +644,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         Assert.Equal(HttpStatusCode.BadRequest, (await catalogClient.PostAsync($"/api/catalog/products/{product.ProductId}/discontinue", null)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await catalogClient.PostAsync($"/api/catalog/products/{Guid.NewGuid()}/discontinue", null)).StatusCode);
 
-        // Modifying discontinued product details/price fails
         Assert.Equal(
             HttpStatusCode.BadRequest,
             (await catalogClient.PutAsJsonAsync($"/api/catalog/products/{product.ProductId}", new { name = "X", description = "Y", weightGrams = 10 })).StatusCode);
@@ -804,7 +794,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
 
         Assert.Equal(HttpStatusCode.NotFound, (await buyerClient.GetAsync($"/api/orders/{Guid.NewGuid()}")).StatusCode);
 
-        // Cancel unknown order -> 404
         Assert.Equal(
             HttpStatusCode.NotFound,
             (await buyerClient.PostAsJsonAsync($"/api/orders/{Guid.NewGuid()}/cancel", new { reason = "Missing" })).StatusCode);
@@ -843,12 +832,10 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         // Invalid transition: deliver while Pending -> 409 Conflict
         Assert.Equal(HttpStatusCode.Conflict, (await warehouseClient.PostAsync($"/api/shipments/{shipment.Id}/deliver", null)).StatusCode);
 
-        // Validation error: dispatch with empty carrier -> 400
         Assert.Equal(
             HttpStatusCode.BadRequest,
             (await warehouseClient.PostAsJsonAsync($"/api/shipments/{shipment.Id}/dispatch", new { carrier = "", trackingCode = "T1" })).StatusCode);
 
-        // Start picking twice -> second is 409
         Assert.Equal(HttpStatusCode.NoContent, (await warehouseClient.PostAsync($"/api/shipments/{shipment.Id}/start-picking", null)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await warehouseClient.PostAsync($"/api/shipments/{shipment.Id}/start-picking", null)).StatusCode);
 
@@ -863,7 +850,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
 
         await factory.WaitForAsyncProcessingAsync();
 
-        // Cancel order after shipping -> 409 Conflict
         Assert.Equal(
             HttpStatusCode.Conflict,
             (await buyerClient.PostAsJsonAsync($"/api/orders/{placed.OrderId}/cancel", new { reason = "Too late" })).StatusCode);
@@ -1014,7 +1000,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         await using AsyncServiceScope scope = oidcFactory.Services.CreateAsyncScope();
         IClaimsTransformation transformer = scope.ServiceProvider.GetRequiredService<IClaimsTransformation>();
 
-        // Unauthenticated principal is returned untouched
         ClaimsPrincipal unauth = new(new ClaimsIdentity());
         Assert.Same(unauth, await transformer.TransformAsync(unauth));
 
