@@ -142,7 +142,7 @@ function replaceInFile(filePath, from, to, { required = true } = {}) {
     }
     return;
   }
-  fs.writeFileSync(filePath, text.replaceAll(from, to), "utf8");
+  fs.writeFileSync(filePath, text.replaceAll(from, () => to), "utf8");
 }
 
 /**
@@ -184,7 +184,11 @@ function applyProjectIdentity(root, runtime, projectName) {
       }
       break;
     case "python":
-      replaceInFile(path.join(root, "pyproject.toml"), 'name = "modular-monolith-python"', `name = "${slug}"`);
+      for (const file of ["pyproject.toml", "uv.lock"]) {
+        const target = path.join(root, file);
+        if (file === "uv.lock" && !fs.existsSync(target)) continue;
+        replaceInFile(target, 'name = "modular-monolith-python"', `name = "${slug}"`);
+      }
       break;
     case "java":
       replaceInFile(path.join(root, "pom.xml"), "<artifactId>modular-monolith</artifactId>", `<artifactId>${slug}</artifactId>`);
@@ -301,6 +305,13 @@ export async function scaffoldProject({
       sourceRoot = tempStageDir;
     }
 
+    const required = ["infra/gateway/traefik.yml", "infra/gateway/dynamic/routes.yml"];
+    if (includeUi) required.push("web/Dockerfile", "web/package.json", "web/package-lock.json", "web/src/main.tsx");
+    for (const file of required) {
+      if (!fs.statSync(path.join(sourceRoot, file), { throwIfNoEntry: false })?.isFile()) {
+        throw new Error(`Incomplete template: missing required file '${file}'.`);
+      }
+    }
     fs.mkdirSync(absTarget, { recursive: true });
 
     onStep(`Promoting ${runtimeDescriptor.label} runtime to project root...`);
@@ -348,7 +359,11 @@ export async function scaffoldProject({
       for (const scriptName of ["new-module.ps1", "new-module.sh"]) {
         const srcScript = path.join(sourceRoot, "scripts", scriptName);
         if (fs.existsSync(srcScript)) {
-          writeExecutable(path.join(absTarget, "scripts", scriptName), fs.readFileSync(srcScript, "utf8"));
+          const script = fs.readFileSync(srcScript, "utf8");
+          const content = scriptName === "new-module.ps1"
+            ? script.replace(/\[ValidateSet\("dotnet",[^\n]+\)\]/, '[ValidateSet("dotnet")]')
+            : script;
+          writeExecutable(path.join(absTarget, "scripts", scriptName), content);
         }
       }
 

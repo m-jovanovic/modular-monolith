@@ -313,6 +313,30 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
     );
   });
 
+  it("encodes project names literally in the POM and Compose service name", async () => {
+    const targetDir = path.join(TMP_ROOT, "escaped-name");
+    const projectName = '_R&D $& "shop" \\ ${PRICE}';
+    await scaffoldProject({ targetDir, projectName, runtime: "java", includeUi: false, initGit: false, fromLocal: REPO_ROOT });
+    const pom = fs.readFileSync(path.join(targetDir, "pom.xml"), "utf8");
+    assert.ok(pom.includes('<name>_R&amp;D $&amp; "shop" \\ ${PRICE}</name>'));
+    const compose = fs.readFileSync(path.join(targetDir, "docker-compose.yml"), "utf8");
+    assert.match(compose, /^name: "r-d-shop-price"$/m);
+    assert.match(compose, /container_name: r-d-shop-price-api/);
+    const value = compose.match(/OTEL_SERVICE_NAME: (.+)/)[1];
+    assert.equal(JSON.parse(value), '_R&D $$& "shop" \\ $$' + '{PRICE}.Api');
+  });
+
+  it("fails before creating a project if a required gateway or UI file is missing", async () => {
+    const fromLocal = path.join(TMP_ROOT, "partial");
+    const targetDir = path.join(TMP_ROOT, "incomplete");
+    const options = { targetDir, projectName: "test", fromLocal, runtime: "go", initGit: false };
+    fs.cpSync(path.join(REPO_ROOT, "runtimes", "go"), path.join(fromLocal, "runtimes", "go"), { recursive: true });
+    await assert.rejects(scaffoldProject({ ...options, includeUi: false }), /infra\/gateway\/traefik\.yml/);
+    fs.cpSync(path.join(REPO_ROOT, "infra", "gateway"), path.join(fromLocal, "infra", "gateway"), { recursive: true });
+    await assert.rejects(scaffoldProject({ ...options, includeUi: true }), /web\/Dockerfile/);
+    assert.equal(fs.existsSync(targetDir), false);
+  });
+
   it("allows scaffolding into an existing empty directory and initializes git when initGit is true", async () => {
     const targetDir = path.join(TMP_ROOT, "existing-empty-git");
     fs.mkdirSync(targetDir, { recursive: true });

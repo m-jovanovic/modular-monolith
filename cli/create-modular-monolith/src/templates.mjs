@@ -194,7 +194,7 @@ ${authEnvBlock}
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-lgtm:4317"
       OTEL_EXPORTER_OTLP_HTTP_ENDPOINT: "http://otel-lgtm:4318"
       OTEL_EXPORTER_OTLP_PROTOCOL: "grpc"
-      OTEL_SERVICE_NAME: "${projectName}.Api"
+      OTEL_SERVICE_NAME: ${JSON.stringify(projectName.replaceAll("$", () => "$$") + ".Api")}
     expose:
       - "8080"
 
