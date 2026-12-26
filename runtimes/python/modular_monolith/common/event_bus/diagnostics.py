@@ -9,6 +9,10 @@ from modular_monolith.common.event_bus.dispatcher import DeadLetterItem, Subscri
 from modular_monolith.common.event_bus.events import EventBus
 from modular_monolith.common.event_bus.subscriptions import Subscriptions
 
+# How long a snapshot waits for the broker. The web console reads the snapshot before it shows anything, so a
+# broker that hangs must not hold it up.
+QUEUE_DEPTH_TIMEOUT_SECONDS = 2.0
+
 
 @dataclass(frozen=True)
 class SubscriptionTelemetry:
@@ -44,23 +48,25 @@ class EventBusDiagnostics:
         self._bus = bus
         self._subscriptions = subscriptions
         self._dispatcher = dispatcher
+        self._depth_read: asyncio.Task[dict[str, tuple[int, int]]] | None = None
 
     @property
     def transport_name(self) -> str:
         return self._bus.transport_name
 
     async def snapshot(self) -> EventBusSnapshot:
+        depths = await self._queue_depths()
         rows = [
             SubscriptionTelemetry(
                 topic_name=s.topic_name,
                 event_type_name=s.event_type.__name__,
                 subscription_name=s.name,
                 handler_type_name=s.handler_type_name,
-                pending_messages=await self._bus.pending_count(s.name),
+                pending_messages=depths.get(s.name, (0, 0))[0],
                 delivered_count=s.delivered,
                 retried_count=s.retried,
                 dead_lettered_count=s.dead_lettered,
-                dead_letter_queue_messages=await self._bus.dead_letter_count(s.name),
+                dead_letter_queue_messages=depths.get(s.name, (0, 0))[1],
             )
             for s in self._subscriptions.all()
         ]
@@ -73,6 +79,26 @@ class EventBusDiagnostics:
             active_in_flight=self._dispatcher.in_flight,
             subscriptions=rows,
         )
+
+    async def _queue_depths(self) -> dict[str, tuple[int, int]]:
+        """Pending messages and dead letters per subscription. Snapshots share a read that is still running, so a
+        broker that hangs collects only one. Without an answer in time there are no depths, which count as zero,
+        as they do while the broker is unreachable."""
+        if self._depth_read is None or self._depth_read.done():
+            self._depth_read = asyncio.create_task(self._read_queue_depths())
+        try:
+            return await asyncio.wait_for(asyncio.shield(self._depth_read), QUEUE_DEPTH_TIMEOUT_SECONDS)
+        except TimeoutError:
+            return {}
+
+    async def _read_queue_depths(self) -> dict[str, tuple[int, int]]:
+        # All at the same time, because each answer takes round trips to the broker.
+        names = [s.name for s in self._subscriptions.all()]
+        pending, dead_letters = await asyncio.gather(
+            asyncio.gather(*(self._bus.pending_count(name) for name in names)),
+            asyncio.gather(*(self._bus.dead_letter_count(name) for name in names)),
+        )
+        return dict(zip(names, zip(pending, dead_letters, strict=True), strict=True))
 
     def dead_letters(self) -> list[DeadLetterItem]:
         """Dead-lettered deliveries, newest first."""

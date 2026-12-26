@@ -3,10 +3,16 @@ package eventbus
 import (
 	"context"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/singleflight"
 )
+
+// queueDepthTimeout bounds how long a snapshot waits for the broker. The web console reads the snapshot before
+// it shows anything, so a broker that hangs must not hold it up.
+const queueDepthTimeout = 2 * time.Second
 
 // TopicSubscriptionTelemetry reports one subscription's counters.
 type TopicSubscriptionTelemetry struct {
@@ -38,13 +44,17 @@ type Diagnostics struct {
 	bus        Bus
 	subs       *Subscriptions
 	dispatcher *Dispatcher
+	depthReads singleflight.Group
 }
+
+type queueDepths struct{ pending, deadLetters int }
 
 func NewDiagnostics(bus Bus, subs *Subscriptions, dispatcher *Dispatcher) *Diagnostics {
 	return &Diagnostics{bus: bus, subs: subs, dispatcher: dispatcher}
 }
 
 func (d *Diagnostics) Snapshot(ctx context.Context) Snapshot {
+	depths := d.queueDepths(ctx)
 	snap := Snapshot{
 		Transport:      d.bus.TransportName(),
 		TotalPublished: d.dispatcher.published.Load(),
@@ -57,12 +67,12 @@ func (d *Diagnostics) Snapshot(ctx context.Context) Snapshot {
 			EventTypeName:     sub.EventTypeName,
 			SubscriptionName:  sub.Name,
 			HandlerTypeName:   sub.HandlerTypeName,
-			PendingMessages:   d.bus.PendingCount(ctx, sub.Name),
+			PendingMessages:   depths[sub.Name].pending,
 			DeliveredCount:    sub.delivered.Load(),
 			RetriedCount:      sub.retried.Load(),
 			DeadLetteredCount: sub.deadLettered.Load(),
 
-			DeadLetterQueueMessages: d.bus.DeadLetterCount(ctx, sub.Name),
+			DeadLetterQueueMessages: depths[sub.Name].deadLetters,
 		}
 		snap.TotalDelivered += row.DeliveredCount
 		snap.TotalRetried += row.RetriedCount
@@ -70,6 +80,35 @@ func (d *Diagnostics) Snapshot(ctx context.Context) Snapshot {
 		snap.Subscriptions = append(snap.Subscriptions, row)
 	}
 	return snap
+}
+
+// queueDepths asks for the depth of every queue at the same time, because each answer is a round trip to the
+// broker. Snapshots share a read that is still running, so a broker that hangs collects only one. Without an
+// answer in time the depths are zero, as they are while the broker is unreachable.
+func (d *Diagnostics) queueDepths(ctx context.Context) map[string]queueDepths {
+	read := d.depthReads.DoChan("", func() (any, error) {
+		ctx := context.WithoutCancel(ctx)
+		subs := d.subs.All()
+		found := make([]queueDepths, len(subs))
+		var reads sync.WaitGroup
+		for i, sub := range subs {
+			reads.Go(func() { found[i].pending = d.bus.PendingCount(ctx, sub.Name) })
+			reads.Go(func() { found[i].deadLetters = d.bus.DeadLetterCount(ctx, sub.Name) })
+		}
+		reads.Wait()
+		depths := make(map[string]queueDepths, len(subs))
+		for i, sub := range subs {
+			depths[sub.Name] = found[i]
+		}
+		return depths, nil
+	})
+	select {
+	case result := <-read:
+		return result.Val.(map[string]queueDepths)
+	case <-ctx.Done():
+	case <-time.After(queueDepthTimeout):
+	}
+	return nil
 }
 
 // DeadLetters lists dead-lettered deliveries, newest first.

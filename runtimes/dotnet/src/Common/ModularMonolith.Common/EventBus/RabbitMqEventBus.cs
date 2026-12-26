@@ -32,7 +32,6 @@ public sealed class RabbitMqEventBus(
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly RabbitMqOptions _options = options.Value.RabbitMq;
     private readonly SemaphoreSlim _connectLock = new(1, 1);
-    private readonly SemaphoreSlim _topologyLock = new(1, 1);
     private readonly ConcurrentDictionary<string, int> _unacked = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentBag<IChannel> _idlePublishChannels = [];
     private IConnection? _connection;
@@ -203,7 +202,6 @@ public sealed class RabbitMqEventBus(
         _topologyChannel?.Dispose();
         _connection?.Dispose();
         _connectLock.Dispose();
-        _topologyLock.Dispose();
         base.Dispose();
     }
 
@@ -281,27 +279,26 @@ public sealed class RabbitMqEventBus(
         return properties;
     }
 
-    /// <summary>The queue's ready messages, or 0 while the broker is unreachable.</summary>
+    /// <summary>
+    /// The queue's ready messages, or 0 while the broker is unreachable. It opens a channel of its own, because a
+    /// channel answers one question at a time and a missing queue closes it.
+    /// </summary>
     private async ValueTask<int> GetQueueDepthAsync(string queue, CancellationToken cancellationToken)
     {
-        if (_topologyChannel is not { IsOpen: true } channel)
+        if (_topologyChannel is not { IsOpen: true } || _connection is not { IsOpen: true } connection)
         {
             return 0;
         }
 
-        await _topologyLock.WaitAsync(cancellationToken);
         try
         {
+            await using IChannel channel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
             return (int)await channel.MessageCountAsync(queue, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             logger.LogDebug(ex, "Could not read the depth of RabbitMQ queue {Queue}.", queue);
             return 0;
-        }
-        finally
-        {
-            _topologyLock.Release();
         }
     }
 

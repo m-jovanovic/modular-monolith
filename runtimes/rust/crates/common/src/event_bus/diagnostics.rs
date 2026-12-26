@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures_util::future::{join, join_all};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -22,6 +23,10 @@ pub struct SubscriptionTelemetry {
     /// Depth of the broker dead-letter queue; zero in memory.
     pub dead_letter_queue_messages: usize,
 }
+
+/// How long a snapshot waits for the broker. The web console reads the snapshot before it shows
+/// anything, so a broker that hangs must not hold it up.
+const QUEUE_DEPTH_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Counters only: dead-letter details (with their error text) are served separately to `system:read`.
 #[derive(Debug, Clone, Serialize)]
@@ -61,18 +66,31 @@ impl EventBusDiagnostics {
     }
 
     pub async fn snapshot(&self) -> EventBusSnapshot {
+        let all = self.subscriptions.all();
+        // All at the same time, because each answer is a round trip to the broker. Without an answer in
+        // time a depth is zero, as it is while the broker is unreachable.
+        let depths = join_all(all.iter().map(|sub| async {
+            let depths = join(
+                self.bus.pending_count(&sub.name),
+                self.bus.dead_letter_count(&sub.name),
+            );
+            tokio::time::timeout(QUEUE_DEPTH_TIMEOUT, depths)
+                .await
+                .unwrap_or_default()
+        }))
+        .await;
         let mut subscriptions = Vec::new();
-        for sub in self.subscriptions.all() {
+        for (sub, (pending, dead_letters)) in all.iter().zip(depths) {
             subscriptions.push(SubscriptionTelemetry {
                 topic_name: sub.topic_name.clone(),
                 event_type_name: sub.event_type_name.clone(),
                 subscription_name: sub.name.clone(),
                 handler_type_name: sub.handler_type_name.clone(),
-                pending_messages: self.bus.pending_count(&sub.name).await,
+                pending_messages: pending,
                 delivered_count: sub.delivered.load(Ordering::SeqCst),
                 retried_count: sub.retried.load(Ordering::SeqCst),
                 dead_lettered_count: sub.dead_lettered.load(Ordering::SeqCst),
-                dead_letter_queue_messages: self.bus.dead_letter_count(&sub.name).await,
+                dead_letter_queue_messages: dead_letters,
             });
         }
         subscriptions.sort_by(|a, b| {

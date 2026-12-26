@@ -16,6 +16,17 @@ export interface TopicSubscriptionTelemetry {
   readonly deadLetterQueueMessages: number;
 }
 
+interface QueueDepths {
+  readonly pending: number;
+  readonly deadLetters: number;
+}
+
+/**
+ * How long a snapshot waits for the broker. The web console reads the snapshot before it shows anything, so a
+ * broker that hangs must not hold it up.
+ */
+const QUEUE_DEPTH_TIMEOUT_MS = 2000;
+
 /** The anonymous-safe view: counters and subscriptions, no error text. */
 export interface EventBusSnapshot {
   readonly transport: string;
@@ -29,6 +40,8 @@ export interface EventBusSnapshot {
 
 /** Reads the dispatcher and the selected transport for the system endpoints and tests. */
 export class EventBusDiagnostics {
+  private depthRead: Promise<ReadonlyMap<string, QueueDepths>> | null = null;
+
   public constructor(
     private readonly bus: IEventBus,
     private readonly subscriptions: EventBusSubscriptions,
@@ -40,20 +53,18 @@ export class EventBusDiagnostics {
   }
 
   public async getSnapshot(): Promise<EventBusSnapshot> {
-    const rows: TopicSubscriptionTelemetry[] = [];
-    for (const sub of this.subscriptions.all()) {
-      rows.push({
-        topicName: sub.topicName,
-        eventTypeName: sub.eventTypeName,
-        subscriptionName: sub.name,
-        handlerTypeName: sub.handler.handlerTypeName,
-        pendingMessages: await this.bus.pendingCount(sub.name),
-        deliveredCount: sub.delivered,
-        retriedCount: sub.retried,
-        deadLetteredCount: sub.deadLettered,
-        deadLetterQueueMessages: await this.bus.deadLetterCount(sub.name),
-      });
-    }
+    const depths = await this.queueDepths();
+    const rows = this.subscriptions.all().map((sub): TopicSubscriptionTelemetry => ({
+      topicName: sub.topicName,
+      eventTypeName: sub.eventTypeName,
+      subscriptionName: sub.name,
+      handlerTypeName: sub.handler.handlerTypeName,
+      pendingMessages: depths?.get(sub.name)?.pending ?? 0,
+      deliveredCount: sub.delivered,
+      retriedCount: sub.retried,
+      deadLetteredCount: sub.deadLettered,
+      deadLetterQueueMessages: depths?.get(sub.name)?.deadLetters ?? 0,
+    }));
     const sum = (pick: (r: TopicSubscriptionTelemetry) => number): number => rows.reduce((acc, r) => acc + pick(r), 0);
     return {
       transport: this.bus.transportName,
@@ -64,6 +75,37 @@ export class EventBusDiagnostics {
       activeInFlight: this.dispatcher.inFlight,
       subscriptions: rows,
     };
+  }
+
+  /**
+   * Asks for the depth of every queue at the same time, because each answer takes round trips to the broker.
+   * Snapshots share a read that is still running, so a broker that hangs collects only one. Without an answer in
+   * time there are no depths, which count as zero, as they do while the broker is unreachable.
+   */
+  private async queueDepths(): Promise<ReadonlyMap<string, QueueDepths> | undefined> {
+    this.depthRead ??= this.readQueueDepths().finally(() => {
+      this.depthRead = null;
+    });
+    const timeout = new AbortController();
+    try {
+      return await Promise.race([
+        this.depthRead,
+        delay(QUEUE_DEPTH_TIMEOUT_MS, undefined, { signal: timeout.signal, ref: false }),
+      ]);
+    } finally {
+      timeout.abort();
+    }
+  }
+
+  private async readQueueDepths(): Promise<ReadonlyMap<string, QueueDepths>> {
+    return new Map(
+      await Promise.all(
+        this.subscriptions.all().map(async ({ name }): Promise<[string, QueueDepths]> => {
+          const [pending, deadLetters] = await Promise.all([this.bus.pendingCount(name), this.bus.deadLetterCount(name)]);
+          return [name, { pending, deadLetters }];
+        }),
+      ),
+    );
   }
 
   /** Dead-lettered deliveries, newest first. */

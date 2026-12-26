@@ -18,6 +18,7 @@ import { buildTopicName, type IEventBus, type IIntegrationEvent } from "../src/c
 import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, Money, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
+import { EventBusDiagnostics } from "../src/common/event-bus/diagnostics.js";
 import { SubscriptionDispatcher } from "../src/common/event-bus/dispatcher.js";
 import { InMemoryEventBus } from "../src/common/event-bus/in-memory-event-bus.js";
 import { EventBusSubscriptions } from "../src/common/event-bus/subscriptions.js";
@@ -2825,5 +2826,47 @@ describe("Review fixes: exact money, limits and cancellation decided by Shipment
     assert.equal(picking.startPicking(T1).isSuccess, true);
     assert.equal(OrderCancellation.decide(picking.orderId, "ORD-1", picking, T1), null);
     assert.equal(picking.status, "Picking");
+  });
+});
+
+describe("Event bus snapshot", () => {
+  it("reads every queue depth at once and does not wait for a broker that hangs", async () => {
+    for (const responds of [true, false]) {
+      const subscriptions = new EventBusSubscriptions();
+      for (const name of ["orders.sample", "shipments.sample"]) {
+        subscriptions.subscribe({ eventTypeName: "SampleIntegrationEvent", name, handler: { handlerTypeName: "Handler", async handle() {} } });
+      }
+      // Answers no depth query until all four have arrived, and then only if it responds.
+      let asked = 0;
+      let release = (): void => {};
+      const all = new Promise<void>((resolve) => (release = resolve));
+      const answer = async (depth: number): Promise<number> => {
+        asked += 1;
+        if (asked === 4 && responds) release();
+        await all;
+        return depth;
+      };
+      const bus: IEventBus = {
+        transportName: "depths",
+        start() {},
+        stop: async () => {},
+        publish: async () => {},
+        pendingCount: () => answer(3),
+        deadLetterCount: () => answer(7),
+        redrive: async () => 0,
+      };
+      const diagnostics = new EventBusDiagnostics(bus, subscriptions, new SubscriptionDispatcher());
+
+      // The second snapshot joins the read that still runs instead of asking the broker again.
+      for (let i = 0; i < (responds ? 1 : 2); i++) {
+        const rows = (await diagnostics.getSnapshot()).subscriptions;
+        assert.deepEqual(
+          rows.map((r) => [r.pendingMessages, r.deadLetterQueueMessages]),
+          responds ? [[3, 7], [3, 7]] : [[0, 0], [0, 0]],
+        );
+      }
+      assert.equal(asked, 4);
+      release();
+    }
   });
 });

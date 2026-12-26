@@ -1082,3 +1082,60 @@ func TestRabbitMQBusReconnectsAndHandlesTheInterruptedDeliveryAgain(t *testing.T
 		t.Fatalf("expected no dead letters, got %d", dead)
 	}
 }
+
+// depthBus is a broker that answers no depth query until all of them have arrived, and then only if it responds.
+type depthBus struct {
+	expected int32
+	responds bool
+	asked    atomic.Int32
+	all      chan struct{}
+}
+
+func (b *depthBus) answer(depth int) int {
+	if b.asked.Add(1) == b.expected && b.responds {
+		close(b.all)
+	}
+	<-b.all
+	return depth
+}
+
+func (b *depthBus) PendingCount(context.Context, string) int                 { return b.answer(3) }
+func (b *depthBus) DeadLetterCount(context.Context, string) int              { return b.answer(7) }
+func (b *depthBus) TransportName() string                                    { return "depths" }
+func (b *depthBus) Publish(context.Context, eventbus.IntegrationEvent) error { return nil }
+func (b *depthBus) Redrive(context.Context, string) (int, error)             { return 0, nil }
+func (b *depthBus) Start(context.Context)                                    {}
+
+func TestSnapshotReadsEveryQueueDepthAtOnceAndDoesNotWaitForABrokerThatHangs(t *testing.T) {
+	for _, responds := range []bool{true, false} {
+		subs := eventbus.NewSubscriptions()
+		for _, name := range []string{"orders.order-stock-reserved", "shipments.order-stock-reserved"} {
+			eventbus.Subscribe(subs, name, "Handler", func(context.Context, stockReserved) error { return nil })
+		}
+		bus := &depthBus{expected: 4, responds: responds, all: make(chan struct{})}
+		diagnostics := eventbus.NewDiagnostics(bus, subs, eventbus.NewDispatcher(fastOptions(), nil))
+
+		pending, deadLetters, snapshots := 3, 7, 1
+		if !responds {
+			// The second snapshot joins the read that still runs instead of asking the broker again.
+			pending, deadLetters, snapshots = 0, 0, 2
+		}
+		for range snapshots {
+			rows := diagnostics.Snapshot(t.Context()).Subscriptions
+			if len(rows) != 2 {
+				t.Fatalf("want 2 subscriptions, got %d", len(rows))
+			}
+			for _, row := range rows {
+				if row.PendingMessages != pending || row.DeadLetterQueueMessages != deadLetters {
+					t.Errorf("responds=%t: want depths %d and %d, got %+v", responds, pending, deadLetters, row)
+				}
+			}
+		}
+		if asked := bus.asked.Load(); asked != 4 {
+			t.Errorf("responds=%t: want 4 depth queries, got %d", responds, asked)
+		}
+		if !responds {
+			close(bus.all)
+		}
+	}
+}

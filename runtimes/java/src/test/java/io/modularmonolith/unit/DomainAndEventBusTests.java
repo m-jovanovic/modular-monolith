@@ -13,6 +13,7 @@ import io.modularmonolith.common.eventbus.EventBusDiagnostics;
 import io.modularmonolith.common.eventbus.EventBusOptions;
 import io.modularmonolith.common.eventbus.EventBusSnapshot;
 import io.modularmonolith.common.eventbus.EventBusSubscriptions;
+import io.modularmonolith.common.eventbus.IEventBus;
 import io.modularmonolith.common.eventbus.IIntegrationEvent;
 import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.common.eventbus.InMemoryEventBus;
@@ -44,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -332,6 +334,94 @@ class DomainAndEventBusTests {
             assertTrue(diagnostics.deadLetters().isEmpty());
         } finally {
             eventBusLogger.setLevel(prevEventBusLogLevel);
+        }
+    }
+
+    /** Answers no depth query until all of them have arrived, and then only if it responds. */
+    private static final class DepthBus implements IEventBus {
+        private final CountDownLatch all;
+        private final AtomicInteger asked = new AtomicInteger();
+
+        private DepthBus(int answersAfter) {
+            all = new CountDownLatch(answersAfter);
+        }
+
+        private int answer(int depth) {
+            asked.incrementAndGet();
+            all.countDown();
+            try {
+                all.await();
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+            }
+            return depth;
+        }
+
+        @Override
+        public int pendingCount(String subscriptionName) {
+            return answer(3);
+        }
+
+        @Override
+        public int deadLetterCount(String subscriptionName) {
+            return answer(7);
+        }
+
+        @Override
+        public String transportName() {
+            return "depths";
+        }
+
+        @Override
+        public void publish(IIntegrationEvent integrationEvent) {
+        }
+
+        @Override
+        public void start() {
+        }
+
+        @Override
+        public int redrive(String subscriptionName) {
+            return 0;
+        }
+
+        @Override
+        public void close() {
+        }
+    }
+
+    @Test
+    void snapshotReadsEveryQueueDepthAtOnceAndDoesNotWaitForABrokerThatHangs() {
+        EventBusSubscriptions registry = new EventBusSubscriptions();
+        for (String name : List.of("orders.sample", "shipments.sample")) {
+            registry.subscribe(BetaTopicIntegrationEvent.class, name, "Handler", new IIntegrationEventHandler<>() {
+                @Override
+                public Class<BetaTopicIntegrationEvent> eventType() {
+                    return BetaTopicIntegrationEvent.class;
+                }
+
+                @Override
+                public void handle(BetaTopicIntegrationEvent ev) {
+                }
+            });
+        }
+        SubscriptionDispatcher dispatcher = new SubscriptionDispatcher(new EventBusOptions(64, 2, 10));
+
+        // Two subscriptions ask four times, so a bus that waits for five never answers.
+        for (int answersAfter : new int[] {4, 5}) {
+            boolean responds = answersAfter == 4;
+            DepthBus bus = new DepthBus(answersAfter);
+            EventBusDiagnostics diagnostics = new EventBusDiagnostics(bus, registry, dispatcher);
+            // The second snapshot joins the read that still runs instead of asking the broker again.
+            for (int i = 0; i < (responds ? 1 : 2); i++) {
+                EventBusSnapshot snapshot = diagnostics.snapshot();
+                assertEquals(2, snapshot.subscriptions().size());
+                snapshot.subscriptions().forEach(row -> {
+                    assertEquals(responds ? 3 : 0, row.pendingMessages());
+                    assertEquals(responds ? 7 : 0, row.deadLetterQueueMessages());
+                });
+            }
+            assertEquals(4, bus.asked.get());
         }
     }
 }

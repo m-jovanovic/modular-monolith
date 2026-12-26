@@ -39,24 +39,37 @@ public sealed class EventBusDiagnostics(
     EventBusSubscriptions subscriptions,
     SubscriptionDispatcher dispatcher)
 {
+    /// <summary>
+    /// How long a snapshot waits for the broker. The web console reads the snapshot before it shows anything, so a
+    /// broker that hangs must not hold it up.
+    /// </summary>
+    private static readonly TimeSpan QueueDepthTimeout = TimeSpan.FromSeconds(2);
+
+    private readonly record struct QueueDepths(int Pending, int DeadLetters);
+
+    private readonly Lock _depthReadLock = new();
+    private Task<Dictionary<string, QueueDepths>>? _depthRead;
+
     public string TransportName => eventBus.TransportName;
 
     public async Task<EventBusSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
     {
+        Dictionary<string, QueueDepths> depths = await GetQueueDepthsAsync(cancellationToken);
         List<TopicSubscriptionTelemetry> rows = [];
         foreach (EventBusSubscription subscription in subscriptions.All)
         {
             SubscriptionMetrics metrics = subscriptions.MetricsFor(subscription);
+            QueueDepths depth = depths.GetValueOrDefault(subscription.Name);
             rows.Add(new TopicSubscriptionTelemetry(
                 subscription.TopicName,
                 subscription.EventType.Name,
                 subscription.Name,
                 HandlerDisplayName(subscription.HandlerType),
-                await eventBus.GetPendingCountAsync(subscription.Name, cancellationToken),
+                depth.Pending,
                 metrics.Delivered,
                 metrics.Retried,
                 metrics.DeadLettered,
-                await eventBus.GetDeadLetterCountAsync(subscription.Name, cancellationToken)));
+                depth.DeadLetters));
         }
 
         return new EventBusSnapshot(
@@ -67,6 +80,44 @@ public sealed class EventBusDiagnostics(
             rows.Sum(r => r.DeadLetteredCount),
             dispatcher.InFlight,
             rows);
+    }
+
+    /// <summary>
+    /// Snapshots share a read that is still running, so a broker that hangs collects only one. Without an answer in
+    /// time there are no depths, which count as zero, as they do while the broker is unreachable.
+    /// </summary>
+    private async Task<Dictionary<string, QueueDepths>> GetQueueDepthsAsync(CancellationToken cancellationToken)
+    {
+        Task<Dictionary<string, QueueDepths>> read;
+        lock (_depthReadLock)
+        {
+            if (_depthRead is null or { IsCompleted: true })
+            {
+                _depthRead = ReadQueueDepthsAsync();
+            }
+
+            read = _depthRead;
+        }
+
+        try
+        {
+            return await read.WaitAsync(QueueDepthTimeout, cancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>Asks for every queue at the same time, because each answer takes round trips to the broker.</summary>
+    private async Task<Dictionary<string, QueueDepths>> ReadQueueDepthsAsync()
+    {
+        string[] names = [.. subscriptions.All.Select(s => s.Name)];
+        Task<int[]> pending = Task.WhenAll(names.Select(async name => await eventBus.GetPendingCountAsync(name)));
+        Task<int[]> deadLetters = Task.WhenAll(names.Select(async name => await eventBus.GetDeadLetterCountAsync(name)));
+        return names
+            .Zip(await pending, await deadLetters)
+            .ToDictionary(row => row.First, row => new QueueDepths(row.Second, row.Third));
     }
 
     public IReadOnlyCollection<DeadLetterItem> GetDeadLetters() =>

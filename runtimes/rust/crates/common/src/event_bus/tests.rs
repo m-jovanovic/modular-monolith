@@ -845,3 +845,62 @@ async fn wait_for_dead_letter_queue(
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+/// A broker that answers no depth query until all of them have arrived.
+struct DepthBus {
+    all: Barrier,
+}
+
+#[async_trait::async_trait]
+impl EventBus for DepthBus {
+    fn transport_name(&self) -> &'static str {
+        "depths"
+    }
+    async fn publish_raw(&self, _event: RawIntegrationEvent) -> AppResult<()> {
+        Ok(())
+    }
+    async fn start(&self) -> AppResult<()> {
+        Ok(())
+    }
+    async fn stop(&self) {}
+    async fn pending_count(&self, _subscription_name: &str) -> usize {
+        self.all.wait().await;
+        3
+    }
+    async fn dead_letter_count(&self, _subscription_name: &str) -> usize {
+        self.all.wait().await;
+        7
+    }
+    async fn redrive(&self, _subscription_name: &str) -> AppResult<usize> {
+        Ok(0)
+    }
+}
+
+#[tokio::test]
+async fn snapshot_reads_every_depth_at_once_and_does_not_wait_for_a_broker_that_hangs() {
+    // With two subscriptions four queries arrive, so the broker that waits for five never answers.
+    for (answers_after, depths) in [(4, (3, 7)), (5, (0, 0))] {
+        let subscriptions = Arc::new(Subscriptions::default());
+        counter(&subscriptions, "orders.sample-alpha", 0);
+        counter(&subscriptions, "shipments.sample-alpha", 0);
+        let bus = Arc::new(DepthBus {
+            all: Barrier::new(answers_after),
+        });
+        let dispatcher = Arc::new(SubscriptionDispatcher::new(
+            EventBusOptions::default(),
+            None,
+        ));
+        let diagnostics = EventBusDiagnostics::new(bus, subscriptions, dispatcher);
+
+        let snapshot = tokio::time::timeout(Duration::from_secs(10), diagnostics.snapshot())
+            .await
+            .expect("the snapshot must not wait for the broker");
+        assert_eq!(snapshot.subscriptions.len(), 2);
+        for row in snapshot.subscriptions {
+            assert_eq!(
+                (row.pending_messages, row.dead_letter_queue_messages),
+                depths
+            );
+        }
+    }
+}

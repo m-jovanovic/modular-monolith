@@ -37,7 +37,6 @@ type RabbitMQBus struct {
 	mu      sync.Mutex
 	conn    *amqp.Connection
 	publish *amqp.Channel
-	inspect *amqp.Channel
 	unacked map[string]*atomic.Int64
 
 	startOnce sync.Once
@@ -130,12 +129,7 @@ func (b *RabbitMQBus) connect() (*amqp.Connection, error) {
 		_ = conn.Close()
 		return nil, err
 	}
-	inspect, err := conn.Channel()
-	if err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	b.conn, b.publish, b.inspect = conn, publish, inspect
+	b.conn, b.publish = conn, publish
 	return conn, nil
 }
 
@@ -302,14 +296,21 @@ func (b *RabbitMQBus) PendingCount(_ context.Context, subscription string) int {
 	return pending + b.queueDepth(subscription)
 }
 
-// queueDepth is the queue's ready messages, or zero while the broker is unreachable.
+// queueDepth is the queue's ready messages, or zero while the broker is unreachable. It opens a channel of its
+// own, because a channel answers one question at a time and a missing queue closes it.
 func (b *RabbitMQBus) queueDepth(name string) int {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.inspect == nil || b.inspect.IsClosed() {
+	conn := b.conn
+	b.mu.Unlock()
+	if conn == nil || conn.IsClosed() {
 		return 0
 	}
-	queue, err := b.inspect.QueueDeclarePassive(name, true, false, false, false, nil)
+	inspect, err := conn.Channel()
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = inspect.Close() }()
+	queue, err := inspect.QueueDeclarePassive(name, true, false, false, false, nil)
 	if err != nil {
 		return 0
 	}

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 from modular_monolith.common.auth import (
@@ -38,6 +38,7 @@ from modular_monolith.common.config import (
 from modular_monolith.common.database import ActiveUnitOfWorkScope, WakeupSignal, qualified_table, where_clause
 from modular_monolith.common.domain import Error, ErrorType, Result, ValidationError, utc_now
 from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, RabbitMqOptions, create_event_bus
+from modular_monolith.common.event_bus.diagnostics import EventBusDiagnostics
 from modular_monolith.common.event_bus.dispatcher import SubscriptionDispatcher
 from modular_monolith.common.event_bus.events import IntegrationEvent, build_topic_name
 from modular_monolith.common.event_bus.in_memory import InMemoryEventBus
@@ -2441,6 +2442,38 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
         finally:
             gate.set()
             await runtime.bus.stop()
+
+
+class EventBusSnapshotTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reads_every_queue_depth_at_once_and_does_not_wait_for_a_broker_that_hangs(self) -> None:
+        for responds in (True, False):
+            subscriptions = Subscriptions()
+            for name in ("orders.sample", "shipments.sample"):
+                subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, name, "Handler", AsyncMock())
+            # Answers no depth query until all four have arrived, and then only if it responds.
+            asked, all_asked = [], asyncio.Event()
+
+            async def answer(
+                name: str, depth: int, asked: list[str] = asked, all_asked: asyncio.Event = all_asked
+            ) -> int:
+                asked.append(name)
+                if len(asked) == 4 and responds:  # noqa: B023
+                    all_asked.set()
+                await all_asked.wait()
+                return depth
+
+            bus = MagicMock(transport_name="depths")
+            bus.pending_count = lambda name, answer=answer: answer(name, 3)
+            bus.dead_letter_count = lambda name, answer=answer: answer(name, 7)
+            diagnostics = EventBusDiagnostics(bus, subscriptions, SubscriptionDispatcher(EventBusOptions()))
+
+            # The second snapshot joins the read that still runs instead of asking the broker again.
+            for _ in range(1 if responds else 2):
+                rows = (await diagnostics.snapshot()).subscriptions
+                depths = [(r.pending_messages, r.dead_letter_queue_messages) for r in rows]
+                self.assertEqual([(3, 7) if responds else (0, 0)] * 2, depths)
+            self.assertEqual(4, len(asked))
+            all_asked.set()
 
 
 class DeadLetterEndpointTests(unittest.IsolatedAsyncioTestCase):
