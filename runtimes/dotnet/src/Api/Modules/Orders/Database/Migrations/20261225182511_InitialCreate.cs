@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace ModularMonolith.Modules.Orders.Database.Migrations;
 
 /// <inheritdoc />
-public partial class _20261210151531_InitialCreate : Migration
+public partial class _20261225182511_InitialCreate : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -181,10 +181,11 @@ public partial class _20261210151531_InitialCreate : Migration
             column: "created_at_utc");
 
         migrationBuilder.CreateIndex(
-            name: "ix_orders_customer_id_created_at_utc",
+            name: "ix_orders_customer_id_created_at_utc_status",
             schema: "orders",
             table: "orders",
-            columns: new[] { "customer_id", "created_at_utc" });
+            columns: new[] { "customer_id", "created_at_utc", "status" })
+            .Annotation("Npgsql:IndexInclude", new[] { "currency", "total_amount" });
 
         migrationBuilder.CreateIndex(
             name: "ix_orders_customer_id_idempotency_key",
