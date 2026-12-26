@@ -9,6 +9,9 @@ namespace ModularMonolith.Common.EventBus;
 /// </summary>
 public sealed record EventBusSubscription(Type EventType, string TopicName, string Name, Type HandlerType)
 {
+    /// <summary>Waiting events of this subscription may be handled in one transaction.</summary>
+    public bool HandlesGroups { get; init; }
+
     public static EventBusSubscription Create<TIntegrationEvent, THandler>(string name)
         where TIntegrationEvent : class, IIntegrationEvent
         where THandler : class, IIntegrationEventHandler<TIntegrationEvent>

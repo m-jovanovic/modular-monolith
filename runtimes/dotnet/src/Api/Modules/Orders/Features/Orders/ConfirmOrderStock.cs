@@ -7,8 +7,11 @@ namespace ModularMonolith.Modules.Orders.Features.Orders;
 internal sealed class OrderStockReservedIntegrationEventHandler(
     TimeProvider timeProvider,
     OrdersDb db)
-    : IntegrationEventHandler<OrderStockReservedIntegrationEvent>
+    : GroupedIntegrationEventHandler<OrderStockReservedIntegrationEvent>
 {
+    public override Task LockAsync(IReadOnlyCollection<OrderStockReservedIntegrationEvent> integrationEvents, CancellationToken cancellationToken) =>
+        db.LockOrdersAsync([.. integrationEvents.Select(e => e.OrderId)], cancellationToken);
+
     public override Task Handle(
         OrderStockReservedIntegrationEvent integrationEvent,
         CancellationToken cancellationToken = default) =>

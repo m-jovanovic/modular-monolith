@@ -120,9 +120,12 @@ describe('long lists', () => {
     await open('orders', (url) =>
       url.startsWith('/api/orders?') ? pagedResponse(url, orders(70)) : undefined
     );
-    screen.getByRole('button', { name: 'Load more' }).focus();
-    click('Load more');
-    expect(await screen.findByText('70 of 70 sales orders')).toHaveFocus();
+    const more = screen.getByRole('button', { name: 'Load more' });
+    more.focus();
+    await act(async () => {
+      fireEvent.click(more);
+    });
+    await waitFor(() => expect(screen.getByText('70 of 70 sales orders')).toHaveFocus());
   });
 
   it('keeps the loaded rows when a page fails and retries that page only', async () => {

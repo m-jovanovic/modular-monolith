@@ -48,12 +48,18 @@ internal static partial class ModuleSql
         WHERE id = ANY(@ProcessedIds)
         """;
 
-    /// <summary>Keeps every worker from claiming messages that are still being handled.</summary>
+    /// <summary>
+    /// Keeps every worker from claiming messages that are still being handled, or makes them due with zero seconds.
+    /// Skips a message that a batch or its own outcome is writing at this moment: both set what comes next.
+    /// </summary>
     public static string LeaseOutbox(string schema) =>
         $"""
         UPDATE {Schema(schema)}.outbox_messages
         SET next_attempt_on_utc = clock_timestamp() + make_interval(secs => @LeaseSeconds)
-        WHERE id = ANY(@Ids) AND processed_on_utc IS NULL
+        WHERE id IN (
+            SELECT id FROM {Schema(schema)}.outbox_messages
+            WHERE id = ANY(@Ids) AND processed_on_utc IS NULL
+            FOR UPDATE SKIP LOCKED)
         """;
 
     public static string MarkOutboxFailed(string schema) =>
@@ -100,6 +106,29 @@ internal static partial class ModuleSql
             ON CONFLICT (id) DO NOTHING
         )
         SELECT COUNT(*)::int FROM claim
+        """;
+
+    /// <summary>
+    /// <see cref="ClaimInboxMessage"/> for several deliveries of one subscription, returning the ids of those this
+    /// transaction owns. The claims are inserted in id order, so two overlapping groups wait for each other instead
+    /// of deadlocking.
+    /// </summary>
+    public static string ClaimInboxMessages(string schema) =>
+        $$"""
+        WITH delivery AS (
+            SELECT unnest(@Ids) AS id, unnest(@Contents) AS content, unnest(@OccurredOnUtc) AS occurred_on_utc
+        ), claim AS (
+            INSERT INTO {{Schema(schema)}}.inbox_message_consumers (inbox_message_id, name)
+            SELECT id, @Name FROM delivery ORDER BY id
+            ON CONFLICT DO NOTHING
+            RETURNING inbox_message_id
+        ), record AS (
+            INSERT INTO {{Schema(schema)}}.inbox_messages (id, type, content, occurred_on_utc, processed_on_utc)
+            SELECT id, @Type, CAST(content AS jsonb), occurred_on_utc, now()
+            FROM delivery WHERE id IN (SELECT inbox_message_id FROM claim) ORDER BY id
+            ON CONFLICT (id) DO NOTHING
+        )
+        SELECT inbox_message_id FROM claim
         """;
 
     /// <summary>Deletes up to <paramref name="batchSize"/> expired processed outbox rows and their consumers; returns the count.</summary>
