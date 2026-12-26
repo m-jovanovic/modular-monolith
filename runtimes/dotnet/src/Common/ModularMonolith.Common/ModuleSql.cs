@@ -48,6 +48,14 @@ internal static partial class ModuleSql
         WHERE id = ANY(@ProcessedIds)
         """;
 
+    /// <summary>Keeps every worker from claiming messages that are still being handled.</summary>
+    public static string LeaseOutbox(string schema) =>
+        $"""
+        UPDATE {Schema(schema)}.outbox_messages
+        SET next_attempt_on_utc = clock_timestamp() + make_interval(secs => @LeaseSeconds)
+        WHERE id = ANY(@Ids) AND processed_on_utc IS NULL
+        """;
+
     public static string MarkOutboxFailed(string schema) =>
         $"""
         UPDATE {Schema(schema)}.outbox_messages

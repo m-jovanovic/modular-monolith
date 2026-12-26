@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { type PgPool, type PgPoolClient, runInSchemaTransaction } from "./database.js";
+import { type PgPool, type PgPoolClient, runInSchemaTransaction, setSilenceLimit } from "./database.js";
 
 export interface ModuleSchemaRegistration {
   readonly moduleName: string;
@@ -87,8 +87,14 @@ async function applyMigration(
   nextNumber: number,
 ): Promise<void> {
   await runInSchemaTransaction(pool, schema, async ({ client }) => {
-    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [MIGRATION_LOCK_KEY]);
-    await applyUnderLock(client, `"${schema}"."__EFMigrationsHistory"`, migration, nextNumber);
+    // An index on a large table, or the wait for another instance's migration, can take minutes.
+    setSilenceLimit(client, 0);
+    try {
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [MIGRATION_LOCK_KEY]);
+      await applyUnderLock(client, `"${schema}"."__EFMigrationsHistory"`, migration, nextNumber);
+    } finally {
+      setSilenceLimit(client);
+    }
   });
 }
 

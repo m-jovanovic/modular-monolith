@@ -132,10 +132,12 @@ services:
     volumes:
       - ${safeSlug}-postgres-data:/var/lib/postgresql
     healthcheck:
+      # The API waits for this, and Docker waits a whole interval before the first check. The server that creates the
+      # database only answers on the socket, so the check asks over TCP.
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \${POSTGRES_USER:-modular_monolith} -d \${POSTGRES_DB:-modular_monolith}"]
-      interval: 3s
+      interval: 1s
       timeout: 3s
-      retries: 20
+      retries: 60
 
   otel-lgtm:
     image: grafana/otel-lgtm:latest
@@ -214,9 +216,9 @@ ${upstreamNames(mode).map((name) => `      ${name}: \${${name}:-http://api:8080}
       - "127.0.0.1:\${API_PORT:-5000}:8080"
     healthcheck:
       test: ["CMD", "traefik", "healthcheck", "--ping"]
-      interval: 5s
+      interval: 2s
       timeout: 3s
-      retries: 10
+      retries: 25
 ${webBlock}
 volumes:
   ${safeSlug}-postgres-data:

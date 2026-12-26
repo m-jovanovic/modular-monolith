@@ -27,14 +27,22 @@ export interface ScreenProps {
 }
 
 export const number = (value: number) => value.toLocaleString();
-export const money = (amount: number, currency: string) =>
-  new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(amount);
-export const date = (value: string) =>
-  new Date(value).toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric'
-  });
+// Making an Intl formatter takes far longer than using one, and a list formats every row.
+const moneyFormats = new Map<string, Intl.NumberFormat>();
+export function money(amount: number, currency: string) {
+  let format = moneyFormats.get(currency);
+  if (!format) {
+    format = new Intl.NumberFormat(undefined, { style: 'currency', currency });
+    moneyFormats.set(currency, format);
+  }
+  return format.format(amount);
+}
+const dateFormat = new Intl.DateTimeFormat(undefined, {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric'
+});
+export const date = (value: string) => dateFormat.format(new Date(value));
 export const words = (value: string) => value.replace(/([a-z])([A-Z])/g, '$1 $2');
 export const poNumber = (id: string) => 'PO-' + id.slice(0, 8).toUpperCase();
 export const field = (form: FormData, name: string) => String(form.get(name) ?? '').trim();

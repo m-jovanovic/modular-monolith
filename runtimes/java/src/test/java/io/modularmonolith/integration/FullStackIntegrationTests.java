@@ -82,6 +82,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -98,6 +99,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -1334,6 +1336,67 @@ class FullStackIntegrationTests {
     }
 
     @Test
+    @Order(14)
+    void slowMessagesDoNotHoldUpTheOutboxAndFinishOnTheirOwn() throws Exception {
+        awaitAllMessagingIdle();
+        workers.forEach(OutboxProcessor::close);
+        int messages = 60;
+        int slow = 2; // They take every slot of the only worker.
+        List<UUID> ids = new ArrayList<>();
+        List<UUID> calls = new CopyOnWriteArrayList<>();
+        AtomicInteger started = new AtomicInteger();
+        AtomicReference<UUID> failed = new AtomicReference<>();
+        CountDownLatch release = new CountDownLatch(1);
+        IDomainEventHandler<UserRegisteredDomainEvent> handler = new IDomainEventHandler<>() {
+            public Class<UserRegisteredDomainEvent> eventType() { return UserRegisteredDomainEvent.class; }
+            public void handle(UserRegisteredDomainEvent item) {
+                calls.add(item.id());
+                int call = started.incrementAndGet();
+                if (call <= slow) {
+                    awaitLatch(release);
+                }
+                if (call == 1) {
+                    failed.set(item.id());
+                    throw new IllegalStateException("slow and failing");
+                }
+            }
+        };
+        OutboxWakeupSignal signal = new OutboxWakeupSignal();
+        OutboxProcessor processor = new OutboxProcessor(UsersSchemaMigration.SCHEMA, "users-slow-test", jdbcTemplate,
+                transactionTemplate, signal, outboxSerializer, outboxTracker, new OutboxOptions(10, 0, 7, 1, slow),
+                List.of(handler));
+        try {
+            processor.start();
+            ids.addAll(insertUsersOutboxRowsInOneCommit(messages));
+            signal.pulse();
+            String count = "SELECT COUNT(*) FROM users.outbox_messages"
+                    + " WHERE id = ANY(CAST(string_to_array(?, ',') AS uuid[])) AND ";
+            long deadline = System.nanoTime() + Duration.ofSeconds(8).toNanos();
+            while (jdbcTemplate.queryForObject(count + "processed_on_utc IS NOT NULL", Integer.class,
+                    commaSeparated(ids)) < messages - slow) {
+                assertTrue(System.nanoTime() < deadline, "the slow messages held up the others");
+                Thread.sleep(25);
+            }
+            // They are not done and have not failed, and no other worker claims them meanwhile.
+            assertEquals(slow, jdbcTemplate.queryForObject(count + "processed_on_utc IS NULL AND attempt_count = 0"
+                    + " AND next_attempt_on_utc > now() + interval '5 seconds'", Integer.class, commaSeparated(ids)));
+            assertTrue(outboxTracker.isBusy());
+
+            release.countDown();
+            awaitUsersOutboxRowsProcessed(ids);
+            assertEquals(1, jdbcTemplate.queryForObject(count + "attempt_count = 1", Integer.class, commaSeparated(ids)));
+            assertEquals(messages + 1, calls.size());
+            assertEquals(Set.copyOf(ids), Set.copyOf(calls));
+            assertEquals(2, Collections.frequency(calls, failed.get()));
+        } finally {
+            release.countDown();
+            processor.close();
+            deleteUsersOutboxRows(ids);
+            workers.forEach(OutboxProcessor::start);
+        }
+    }
+
+    @Test
     @Order(15)
     void oneOutboxWorkerAndOneConsumerHandleMessagesInOutboxOrder() throws Exception {
         awaitAllMessagingIdle();
@@ -1350,6 +1413,10 @@ class FullStackIntegrationTests {
                         return OutboxOrderProbeIntegrationEvent.class;
                     }
                     public void handle(OutboxOrderProbeIntegrationEvent event) {
+                        if (handledInOrder.isEmpty()) {
+                            // Longer than a worker's patience: the others still wait.
+                            LockSupport.parkNanos(Duration.ofMillis(1200).toNanos());
+                        }
                         handledInOrder.add(event.id());
                         allHandled.countDown();
                     }
