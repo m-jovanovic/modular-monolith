@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +11,30 @@ import { API } from "typescript/sync";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(THIS_DIR, "..");
+
+it("fast verification isolates tests from inherited service URLs and broker settings", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fast-gate-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const windows = process.platform === "win32";
+  const script = windows ? "verify.ps1" : "verify.sh";
+  fs.copyFileSync(path.join(PROJECT_ROOT, script), path.join(dir, script));
+  fs.mkdirSync(path.join(dir, "node_modules"));
+  const probe = windows
+    ? '@if "%1"=="test" echo test:%APP_TEST_DATABASE_URL%:%APP_TEST_RABBITMQ_URL%:%APP_TEST_EVENT_BUS%>probe.txt\r\n'
+    : '#!/bin/sh\nif [ "$1" = test ]; then echo "test:$APP_TEST_DATABASE_URL:$APP_TEST_RABBITMQ_URL:$APP_TEST_EVENT_BUS" >probe.txt; fi\n';
+  fs.writeFileSync(path.join(dir, windows ? "npm.cmd" : "npm"), probe, { mode: 0o755 });
+  const args = windows ? ["-NoProfile", "-File", script, "-Fast"] : [script, "--fast"];
+  const result = spawnSync(windows ? "pwsh" : "bash", args, {
+    cwd: dir,
+    encoding: "utf8",
+    env: {
+      ...process.env, PATH: dir + path.delimiter + process.env["PATH"],
+      APP_TEST_DATABASE_URL: "postgresql://test.invalid/db", APP_TEST_RABBITMQ_URL: "amqp://test.invalid", APP_TEST_EVENT_BUS: "RabbitMq",
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(path.join(dir, "probe.txt"), "utf8").trim(), "test:::");
+});
 
 interface ModuleDescriptor {
   readonly folder: string;
