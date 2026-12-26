@@ -51,13 +51,26 @@ def _runtime(exchange: str, url: str = TEST_RABBITMQ_URL, consumer_concurrency: 
     )
 
 
+async def _delete_topology(exchange: str, *subscriptions: str) -> None:
+    """Run after the last bus stop, including tests that restart it or leave dead letters."""
+    async with await aio_pika.connect(TEST_RABBITMQ_URL) as connection:
+        channel = await connection.channel()
+        for name in subscriptions:
+            await channel.queue_delete(name)
+            await channel.queue_delete(f"{name}.dead-letter")
+        await channel.exchange_delete(exchange)
+        await channel.exchange_delete(f"{exchange}.dead-letter")
+
+
 @unittest.skipUnless(TEST_RABBITMQ_URL, SKIP_REASON)
 class RabbitMqConsumerConcurrencyTests(unittest.IsolatedAsyncioTestCase):
     async def test_one_queue_is_consumed_by_consumer_concurrency_deliveries_at_a_time(self) -> None:
         concurrency, total = 3, 9
-        run = uuid4().hex[:8]
+        run = uuid4().hex
         subscription = f"rabbitmq-concurrency-test.{run}"
-        runtime = _runtime(f"concurrency-test-{run}", consumer_concurrency=concurrency)
+        exchange = f"concurrency-test-{run}"
+        self.addAsyncCleanup(_delete_topology, exchange, subscription)
+        runtime = _runtime(exchange, consumer_concurrency=concurrency)
         # The barrier opens only for `concurrency` handlers that are inside the handler at the same time.
         together = asyncio.Barrier(concurrency)
         handled: list[int] = []
@@ -107,9 +120,11 @@ async def _until_dead_letters(bus: Any, subscription: str, count: int) -> None:
 @unittest.skipUnless(TEST_RABBITMQ_URL, SKIP_REASON)
 class RabbitMqRedriveTests(unittest.IsolatedAsyncioTestCase):
     async def test_redriving_moves_a_message_once_and_only_to_the_subscription_that_failed(self) -> None:
-        run = uuid4().hex[:8]
+        run = uuid4().hex
         healthy, failing = f"redrive-test.{run}.ok", f"redrive-test.{run}.fails"
-        runtime = _runtime(f"redrive-test-{run}")
+        exchange = f"redrive-test-{run}"
+        self.addAsyncCleanup(_delete_topology, exchange, healthy, failing)
+        runtime = _runtime(exchange)
         bus, diagnostics = runtime.bus, runtime.diagnostics
         delivered: list[UUID] = []
         attempted: list[UUID] = []
@@ -156,8 +171,9 @@ class RabbitMqRedriveTests(unittest.IsolatedAsyncioTestCase):
             await bus.stop()
 
     async def test_a_redriven_copy_keeps_its_properties_and_a_failure_keeps_the_dead_letter(self) -> None:
-        name = f"redrive-test.{uuid4().hex[:8]}.copy"
+        name = f"redrive-test.{uuid4().hex}.copy"
         options = RabbitMqOptions(connection_string=TEST_RABBITMQ_URL, exchange=f"{name}.exchange")
+        self.addAsyncCleanup(_delete_topology, options.exchange, name)
         bus = RabbitMqEventBus(options, Subscriptions(), SubscriptionDispatcher(EventBusOptions()))
         await bus.start()
         connection = await aio_pika.connect(TEST_RABBITMQ_URL)
@@ -197,8 +213,6 @@ class RabbitMqRedriveTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(aio_pika.DeliveryMode.PERSISTENT, copy.delivery_mode)
             self.assertEqual(datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC), copy.timestamp)
             self.assertEqual({"traceparent": "00-trace"}, copy.headers)
-            await queue.delete()
-            await dead_letters.delete()
         finally:
             await connection.close()
             await bus.stop()
@@ -207,13 +221,15 @@ class RabbitMqRedriveTests(unittest.IsolatedAsyncioTestCase):
 @unittest.skipUnless(TEST_RABBITMQ_URL, SKIP_REASON)
 class RabbitMqDeliveryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
-        run = uuid4().hex[:8]
+        run = uuid4().hex
         self.topic = build_topic_name(_StepIntegrationEvent)
         self.exchange, self.subscription = f"delivery-test-{run}", f"delivery-test.{run}"
+        self.addAsyncCleanup(_delete_topology, self.exchange, self.subscription)
         self.runtime = _runtime(self.exchange)
         self.addAsyncCleanup(self.runtime.bus.stop)
         connection = await aio_pika.connect(TEST_RABBITMQ_URL)
         self.addAsyncCleanup(connection.close)
+        self.connection = connection
         self.channel = await connection.channel()
 
     def _event(self, sequence: int) -> Any:
@@ -221,6 +237,22 @@ class RabbitMqDeliveryTests(unittest.IsolatedAsyncioTestCase):
 
     def _subscribe(self, handler: Any) -> None:
         self.runtime.subscriptions.subscribe(_StepIntegrationEvent, self.subscription, "StepHandler", handler)
+
+    async def test_cleanup_removes_only_this_runs_durable_topology(self) -> None:
+        async def consume(_event: _StepIntegrationEvent) -> None: ...
+
+        self._subscribe(consume)
+        await self.runtime.bus.start()
+        await self.runtime.bus.stop()
+        untouched = await self.channel.declare_queue(exclusive=True)
+        await _delete_topology(self.exchange, self.subscription)
+        await self.channel.get_queue(untouched.name)
+        for suffix in ("", ".dead-letter"):
+            for method, name in (("get_queue", self.subscription), ("get_exchange", self.exchange)):
+                # A missing passive declaration closes its channel.
+                async with self.connection.channel() as probe:
+                    with self.assertRaises(aio_pika.exceptions.ChannelNotFoundEntity):
+                        await getattr(probe, method)(name + suffix)
 
     async def test_publish_requires_a_route_only_when_subscribers_exist(self) -> None:
         class OptionalIntegrationEvent(IntegrationEvent):
@@ -315,7 +347,9 @@ class RabbitMqDeliveryTests(unittest.IsolatedAsyncioTestCase):
 class RabbitMqUnavailableTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(TEST_RABBITMQ_URL, SKIP_REASON)
     async def test_startup_waits_for_a_broker_that_is_not_up_yet(self) -> None:
-        runtime = _runtime(f"unavailable-test-{uuid4().hex[:8]}")
+        exchange = f"unavailable-test-{uuid4().hex}"
+        self.addAsyncCleanup(_delete_topology, exchange)
+        runtime = _runtime(exchange)
         connect = aio_pika.connect_robust
         attempts = 0
 
@@ -340,7 +374,7 @@ class RabbitMqUnavailableTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(connection, runtime.bus._connection)
 
     async def test_a_bus_that_is_not_connected_refuses_to_publish_and_reports_empty_queues(self) -> None:
-        bus = _runtime(f"unavailable-test-{uuid4().hex[:8]}", url="amqp://localhost").bus
+        bus = _runtime(f"unavailable-test-{uuid4().hex}", url="amqp://localhost").bus
         # The outbox keeps the message and retries it: publish must raise, never drop it.
         with self.assertRaisesRegex(RuntimeError, "not connected"):
             await bus.publish(_StepIntegrationEvent(uuid4(), utc_now(), 1))

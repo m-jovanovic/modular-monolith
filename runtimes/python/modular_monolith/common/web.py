@@ -13,7 +13,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, BeforeValidator, StringConstraints, model_validator
+from pydantic import BaseModel, BeforeValidator, StringConstraints, WithJsonSchema, model_validator
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -191,7 +191,7 @@ def _exact_number(text: str) -> Decimal:
     return value
 
 
-JsonDecimal = Annotated[Decimal, BeforeValidator(_require_json_number)]
+JsonDecimal = Annotated[Decimal, BeforeValidator(_require_json_number), WithJsonSchema({"type": "number"})]
 """A decimal that must arrive as a JSON number (never a string)."""
 
 QueryText = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
@@ -200,6 +200,15 @@ QueryText = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
 EMPTY_UUID = UUID(int=0)
 
 _RequestModelT = TypeVar("_RequestModelT", bound=BaseModel)
+
+
+def exact_json_schema(model: type[BaseModel], *required: str) -> dict[str, Any]:
+    """FastAPI cannot infer a body for a dependency that consumes the raw request."""
+    schema = model.model_json_schema()
+    schema["required"] = list(required)
+    for name in required:
+        schema["properties"][name].pop("default", None)
+    return {"requestBody": {"required": True, "content": {"application/json": {"schema": schema}}}}
 
 
 def exact_json_body(model: type[_RequestModelT]) -> Callable[[Request], Awaitable[_RequestModelT]]:
