@@ -54,6 +54,10 @@ func TestUsersEndpointsAgainstAnEmptyDatabase(t *testing.T) {
 	}
 	uid := uuid.New()
 	mod := users.New(pool, "Local", auth.NewArgon2idPasswordHasher(), auth.NewJWTManager(common.Config{JwtSecretKey: strings.Repeat("k", 64), JwtExpirationInMinutes: 5}), common.Clock(common.SystemClock), auth.NewCache(), moduletest.NewBus(), nil, moduletest.Outbox)
+	invalid := users.DemoUser{Email: "invalid@example.com", Password: "tooWeak", FirstName: "Test", LastName: "User", Role: "Customer"}
+	if err := mod.SeedDemoUsers(t.Context(), []users.DemoUser{invalid}); err == nil || strings.Contains(err.Error(), invalid.Password) {
+		t.Fatalf("invalid demo account must fail without disclosing credentials: %v", err)
+	}
 	srv := moduletest.NewServer(t, uid, "users:read", "users:modify")
 	mod.MapEndpoints(srv.Router, srv.Guard, web.NewRateLimiter(1000, time.Minute, nil))
 	id := uuid.New().String()

@@ -201,19 +201,12 @@ func ParseDatabaseURL(raw string) (string, error) {
 		return trimmed, nil
 	}
 
-	kv := make(map[string]string)
-	for _, segment := range strings.Split(trimmed, ";") {
-		segment = strings.TrimSpace(segment)
-		if segment == "" {
-			continue
-		}
-		eq := strings.IndexByte(segment, '=')
-		if eq <= 0 {
-			continue
-		}
-		k := strings.ToLower(strings.TrimSpace(segment[:eq]))
-		v := strings.TrimSpace(segment[eq+1:])
-		kv[k] = v
+	kv, err := databaseSettings(trimmed)
+	if err != nil {
+		return "", err
+	}
+	if firstMapVal(kv, "host", "server", "data source", "port", "database", "initial catalog", "username", "user id", "userid", "uid", "user", "password", "pwd") == "" {
+		return "", fmt.Errorf("database connection string has no PostgreSQL settings")
 	}
 
 	host := firstMapVal(kv, "host", "server", "data source")
@@ -228,7 +221,7 @@ func ParseDatabaseURL(raw string) (string, error) {
 	if database == "" {
 		database = "modular_monolith"
 	}
-	username := firstMapVal(kv, "username", "user id", "uid", "user")
+	username := firstMapVal(kv, "username", "user id", "userid", "uid", "user")
 	password := firstMapVal(kv, "password", "pwd")
 	sslMode, err := postgresSSLMode(FirstNonEmpty(firstMapVal(kv, "ssl mode", "sslmode"), "disable"))
 	if err != nil {
@@ -352,4 +345,49 @@ func postgresSSLMode(value string) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown SSL Mode %q in the database connection string", value)
 	}
+}
+
+// Npgsql accepts either quote around a value. A doubled matching quote escapes it.
+func databaseSettings(raw string) (map[string]string, error) {
+	settings := make(map[string]string)
+	for raw != "" {
+		i := strings.IndexAny(raw, "=;")
+		if i < 0 {
+			break
+		}
+		if raw[i] == ';' {
+			raw = raw[i+1:]
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(raw[:i]))
+		raw = strings.TrimSpace(raw[i+1:])
+		if raw == "" || (raw[0] != '"' && raw[0] != '\'') {
+			value, rest, _ := strings.Cut(raw, ";")
+			settings[key] = strings.TrimSpace(value)
+			raw = rest
+			continue
+		}
+		quote := raw[0]
+		raw = raw[1:]
+		var value strings.Builder
+		for {
+			end := strings.IndexByte(raw, quote)
+			if end < 0 {
+				return nil, fmt.Errorf("unterminated quoted database setting")
+			}
+			value.WriteString(raw[:end])
+			raw = raw[end+1:]
+			if raw == "" || raw[0] != quote {
+				break
+			}
+			value.WriteByte(quote)
+			raw = raw[1:]
+		}
+		settings[key] = value.String()
+		raw = strings.TrimSpace(raw)
+		if raw != "" && raw[0] != ';' {
+			return nil, fmt.Errorf("unexpected characters after quoted database setting")
+		}
+	}
+	return settings, nil
 }

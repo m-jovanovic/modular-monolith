@@ -21,10 +21,10 @@ type ProvisionStockItemCommand struct {
 type ProvisionStockItemHandler struct {
 	db           *database.DB
 	clock        common.Clock
-	openingStock *DemoOpeningStock
+	openingStock DemoOpeningStock
 }
 
-func NewProvisionStockItemHandler(db *database.DB, clock common.Clock, openingStock *DemoOpeningStock) *ProvisionStockItemHandler {
+func NewProvisionStockItemHandler(db *database.DB, clock common.Clock, openingStock DemoOpeningStock) *ProvisionStockItemHandler {
 	return &ProvisionStockItemHandler{db: db, clock: clock, openingStock: openingStock}
 }
 

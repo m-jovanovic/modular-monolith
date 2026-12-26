@@ -644,7 +644,7 @@ pub fn openapi_document(title: &str, version: &str, routes: &[ApiRoute]) -> serd
         let mut op = serde_json::json!({
             "operationId": operation_id(route),
             "tags": [tag_for(&route.path)],
-            "responses": { "200": { "description": "Success" } }
+            "responses": { "2XX": { "description": "Success" } }
         });
         if !params.is_empty() {
             op["parameters"] = serde_json::Value::Array(params);

@@ -17,6 +17,8 @@ import (
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 	catcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/contracts"
 	invcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/contracts"
+	invdb "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/database"
+	invfeatures "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/features"
 	ordcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/contracts"
 	orddatabase "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/database"
 	ordfeatures "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/features"
@@ -177,7 +179,32 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 			http.StatusBadRequest, "Users.Deactivated")
 	})
 
+	t.Run("MissingReservedStockRollsBackReleaseAndDispatch", func(t *testing.T) {
+		product := w.createProduct(5)
+		order := uuid.MustParse(w.placeOrder(product))
+		w.flush()
+		exec("DELETE FROM inventory.stock_items WHERE product_id = $1", product)
+		db := invdb.NewDB(pool, outbox.NewSignal())
+		release := invfeatures.NewReleaseOrderStockHandler(db, common.Clock(common.SystemClock))
+		commit := invfeatures.NewCommitDispatchedStockHandler(db, common.Clock(common.SystemClock))
+		for _, err := range []error{
+			release.Handle(ctx, invfeatures.ReleaseOrderStockCommand{OrderID: order}),
+			commit.Handle(ctx, invfeatures.CommitDispatchedStockCommand{OrderID: order}),
+		} {
+			if err == nil || !strings.Contains(err.Error(), product) {
+				t.Fatalf("missing reserved item should prevent the transition: %v", err)
+			}
+		}
+		if count(t, "SELECT count(*) FROM inventory.stock_reservations WHERE order_id = $1 AND status = 'Reserved'", order) != 1 {
+			t.Fatal("an incomplete reservation must remain retryable")
+		}
+	})
+
 	t.Run("PagingIsClamped", func(t *testing.T) {
+		if w.placeOrder(w.productID) == "" {
+			t.Fatal("the paging fixture needs its own order")
+		}
+		w.flush()
 		var page struct {
 			Page     int `json:"page"`
 			PageSize int `json:"pageSize"`

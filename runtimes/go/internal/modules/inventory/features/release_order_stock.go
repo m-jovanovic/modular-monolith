@@ -2,6 +2,7 @@ package features
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -62,10 +63,12 @@ func applyToReservedLines(
 	var mutated []*invdomain.StockItem
 	var movements []invdomain.StockMovement
 	for _, line := range reservation.Lines {
-		if item, ok := locked[line.ProductID]; ok {
-			movements = append(movements, change(item, line.Quantity))
-			mutated = append(mutated, item)
+		item, ok := locked[line.ProductID]
+		if !ok {
+			return fmt.Errorf("reservation %s references missing stock for product %s", reservation.ID, line.ProductID)
 		}
+		movements = append(movements, change(item, line.Quantity))
+		mutated = append(mutated, item)
 	}
 	return db.SaveReservationBatch(ctx, mutated, movements, reservation, false)
 }

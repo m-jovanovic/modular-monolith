@@ -71,20 +71,27 @@ func (h *CreateFirstAdminHandler) Handle(ctx context.Context, cmd CreateFirstAdm
 	if !verified {
 		return domain.Failure[bool](usersdomain.ErrFirstAdminEmailTaken), nil
 	}
-	if err := promoteToAdmin(ctx, h.db, user.ID); err != nil {
+	promoted, err := promoteToAdmin(ctx, h.db, user.ID)
+	if err != nil {
 		return domain.Result[bool]{}, err
+	}
+	if !promoted {
+		return domain.Failure[bool](usersdomain.ErrFirstAdminEmailTaken), nil
 	}
 	return domain.Success(true), nil
 }
 
 // promoteToAdmin replaces an active user's roles with Admin. The row stays locked until commit.
-func promoteToAdmin(ctx context.Context, db *database.DB, userID uuid.UUID) error {
-	return db.ExecuteInTx(ctx, func(txCtx context.Context) error {
+func promoteToAdmin(ctx context.Context, db *database.DB, userID uuid.UUID) (bool, error) {
+	promoted := false
+	err := db.ExecuteInTx(ctx, func(txCtx context.Context) error {
 		user, err := db.GetByID(txCtx, userID)
 		if err != nil || user == nil || !user.IsActive {
 			return err
 		}
 		user.SetSingleRole(usersdomain.RoleAdmin)
+		promoted = true
 		return db.ReplaceRoles(txCtx, user)
 	})
+	return promoted && err == nil, err
 }
