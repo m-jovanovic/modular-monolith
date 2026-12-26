@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Box,
   Check,
@@ -293,7 +293,7 @@ export function Listing<T>({
   const asked = useRef(false);
   // The button goes away with the last page. Focus then moves to the count, or a keyboard user would start again
   // at the top of the page.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (asked.current && document.activeElement === document.body) summary.current?.focus();
     asked.current = false;
   }, [loaded]);
