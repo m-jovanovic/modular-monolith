@@ -144,6 +144,18 @@ export function isUniqueViolation(error: unknown, constraint: string): boolean {
   return pgError?.code === "23505" && pgError.constraint === constraint;
 }
 
+let lastTableScan: Promise<unknown> = Promise.resolve();
+
+/**
+ * Runs one search that reads a whole table at a time in this process. The scan is parallel, so a few of them would use
+ * every processor of the database server and slow down everything else.
+ */
+export function runTableScan<T>(scan: () => Promise<T>): Promise<T> {
+  const result = lastTableScan.then(scan);
+  lastTableScan = result.catch(() => undefined);
+  return result;
+}
+
 /** Runs read-only projection queries on the pool. */
 export class DbQueryExecutor {
   private readonly pool: PgPool;

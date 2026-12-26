@@ -1098,7 +1098,7 @@ describe(
       assert.equal(openapi.status, 200);
       assert.equal(openapi.data.openapi, "3.1.0");
       const operations = Object.values(openapi.data.paths).reduce<number>((sum, path) => sum + Object.keys(path as object).length, 0);
-      assert.equal(operations, 45, "all 46 endpoints except the OpenAPI document itself");
+      assert.equal(operations, 46, "all 47 endpoints except the OpenAPI document itself");
       for (const [path, method] of [
         ["/api/system/event-bus/subscriptions/{name}/redrive", "post"],
         ["/api/system/outbox/failed", "get"],
@@ -2330,6 +2330,47 @@ describe(
       );
       assert.equal(adminOrders.status, 200);
       assert.equal(adminOrders.data.items.length, 0);
+
+      const orderNumber = (
+        await reqJson<{ orderNumber: string }>(runtime, "GET", `/api/orders/${happyOrderId}`, { token: buyerToken })
+      ).data.orderNumber;
+      const searched = async (path: string, token: string | undefined): Promise<string[]> => {
+        const page = await reqJson<{ items: Array<{ id: string }>; totalCount: number }>(runtime, "GET", path, { token });
+        assert.equal(page.status, 200);
+        assert.equal(page.data.totalCount, page.data.items.length);
+        return page.data.items.map((item) => item.id);
+      };
+      const orderSearch = `/api/orders?pageSize=100&search=${orderNumber.toLowerCase()}`;
+      assert.deepEqual(await searched(orderSearch, buyerToken), [happyOrderId]);
+      assert.deepEqual(await searched(orderSearch, adminToken), [happyOrderId]);
+      assert.deepEqual(await searched(`${orderSearch}&mineOnly=true`, adminToken), [], "A search stays in the caller's scope");
+      assert.ok((await searched("/api/users?pageSize=100&search=buyer@EXAMPLE", adminToken)).length >= 1);
+      for (const list of ["orders", "shipments", "inventory/stock", "inventory/purchase-orders", "users"]) {
+        assert.deepEqual(await searched(`/api/${list}?search=no-such-row`, adminToken), []);
+      }
+      const totals = async (token: string | undefined) =>
+        (await reqJson<Record<string, number | null>>(runtime, "GET", "/api/inventory/overview", { token })).data;
+      for (const filter of ["inventory/stock?status", "inventory/purchase-orders?status", "users?status", "users?role"]) {
+        assert.deepEqual(await searched(`/api/${filter}=Unknown`, adminToken), []);
+      }
+      const total = async (path: string) =>
+        (await reqJson<{ totalCount: number }>(runtime, "GET", path, { token: adminToken })).data.totalCount;
+      const byStatus = ["Discontinued", "OutOfStock", "LowStock", "InStock"].map((s) => total(`/api/inventory/stock?status=${s}`));
+      assert.equal((await Promise.all(byStatus)).reduce((sum, n) => sum + n), await total("/api/inventory/stock"));
+      assert.equal(await total("/api/inventory/purchase-orders?status=Outstanding"), (await totals(adminToken))["outstandingPurchaseOrderCount"]);
+      assert.ok((await total("/api/users?role=Admin&status=Active")) >= 1);
+      const lowFirst = await reqJson<{ items: Array<{ isLowStock: boolean }> }>(
+        runtime, "GET", "/api/inventory/stock?lowStockFirst=true&pageSize=100",
+      );
+      const low = lowFirst.data.items.map((item) => Number(item.isLowStock));
+      assert.deepEqual(low, low.toSorted((a, b) => b - a));
+
+      const staffTotals = await totals(adminToken);
+      assert.equal(staffTotals["availableQuantity"], staffTotals["quantityOnHand"]! - staffTotals["quantityReserved"]!);
+      assert.equal(typeof staffTotals["quantityOnOrder"], "number");
+      for (const token of [undefined, buyerToken]) {
+        assert.deepEqual(await totals(token), { ...staffTotals, outstandingPurchaseOrderCount: null, quantityOnOrder: null });
+      }
 
       const overview = await reqJson<{ totalOrders: number; confirmedRevenueByCurrency: Array<{ currency: string; amount: number }> }>(
         runtime,

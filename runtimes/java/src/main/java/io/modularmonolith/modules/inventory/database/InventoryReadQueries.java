@@ -16,10 +16,24 @@ public final class InventoryReadQueries {
     public InventoryReadQueries(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
-    private static SqlFilters stockItemFilters(boolean lowStockOnly) {
+    /** Each item has one status. "Low stock" elsewhere (lowStockOnly, isLowStock) also covers what is out of stock. */
+    private static final String STOCK_STATUS = "(CASE WHEN is_discontinued THEN 'Discontinued' "
+            + "WHEN quantity_on_hand = quantity_reserved THEN 'OutOfStock' "
+            + "WHEN quantity_on_hand - quantity_reserved <= reorder_threshold THEN 'LowStock' ELSE 'InStock' END)";
+
+    private static final String IS_LOW_STOCK =
+            "((quantity_on_hand - quantity_reserved) <= reorder_threshold AND NOT is_discontinued)";
+
+    private static SqlFilters stockItemFilters(boolean lowStockOnly, String status, String search) {
         SqlFilters filters = new SqlFilters();
         if (lowStockOnly) {
-            filters.and("((quantity_on_hand - quantity_reserved) <= reorder_threshold AND NOT is_discontinued)");
+            filters.and(IS_LOW_STOCK);
+        }
+        if (status != null) {
+            filters.and(STOCK_STATUS + " = ?", status);
+        }
+        if (search != null) {
+            filters.and("(sku || ' ' || product_name) COLLATE pg_c_utf8 ILIKE ?", "%" + search + "%");
         }
         return filters;
     }
@@ -28,8 +42,13 @@ public final class InventoryReadQueries {
      * One page of stock items and the count of all that match, in one statement: one pooled connection, one round
      * trip and one snapshot. A page past the end still returns the count row, with NULL item columns.
      */
-    public PagedList<StockItemRow> findStockItems(boolean lowStockOnly, PagedList.Paging paging) {
-        String where = stockItemFilters(lowStockOnly).where();
+    public PagedList<StockItemRow> findStockItems(
+            boolean lowStockOnly, String status, String search, boolean lowStockFirst, PagedList.Paging paging) {
+        SqlFilters filters = stockItemFilters(lowStockOnly, status, search);
+        String orderBy = " ORDER BY " + (lowStockFirst ? IS_LOW_STOCK + " DESC, product_name ASC, " : "") + "sku ASC";
+        String where = filters.where();
+        List<Object> args = new ArrayList<>(List.of(filters.args()));
+        args.addAll(List.of(filters.args(paging.pageSize(), paging.offset())));
         int[] totalCount = {0};
         List<StockItemRow> items = new ArrayList<>();
         jdbc.query(
@@ -37,14 +56,14 @@ public final class InventoryReadQueries {
                         + "FROM (SELECT COUNT(*)::int AS total_count FROM inventory.stock_items" + where + ") t "
                         + "LEFT JOIN (SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, "
                         + "reorder_threshold, is_discontinued, updated_at_utc FROM inventory.stock_items" + where
-                        + " ORDER BY sku ASC LIMIT ? OFFSET ?) s ON true ORDER BY s.sku ASC",
+                        + orderBy + " LIMIT ? OFFSET ?) s ON true" + orderBy,
                 (ResultSet rs) -> {
                     totalCount[0] = rs.getInt("total_count");
                     if (rs.getObject("id") != null) {
                         items.add(mapStockItemRow(rs));
                     }
                 },
-                paging.pageSize(), paging.offset());
+                args.toArray());
         return PagedList.of(items, paging, totalCount[0]);
     }
     public Optional<StockItemRow> findStockByProductId(UUID productId) {
@@ -74,25 +93,68 @@ public final class InventoryReadQueries {
                         rs.getTimestamp("occurred_at_utc").toInstant()),
                 filters.args(limit));
     }
-    public int countPurchaseOrders() {
-        Integer total = jdbc.queryForObject("SELECT COUNT(*)::int FROM inventory.purchase_orders", Integer.class);
+
+    /** The stock totals, and the purchase order totals only for a caller who may read purchase orders. */
+    public InventoryOverviewResponse computeOverview(boolean includePurchaseOrders) {
+        return jdbc.queryForObject("""
+                SELECT s.on_hand, s.reserved, s.on_hand - s.reserved AS available, p.outstanding, p.on_order
+                FROM (
+                    SELECT COALESCE(SUM(quantity_on_hand), 0)::bigint AS on_hand,
+                           COALESCE(SUM(quantity_reserved), 0)::bigint AS reserved
+                    FROM inventory.stock_items
+                ) s
+                LEFT JOIN (
+                    SELECT COUNT(*)::int AS outstanding,
+                           COALESCE(SUM(ordered_quantity - received_quantity), 0)::bigint AS on_order
+                    FROM inventory.purchase_orders
+                    WHERE status IN ('Open', 'PartiallyReceived')
+                ) p ON ?::boolean
+                """, (rs, n) -> new InventoryOverviewResponse(
+                        rs.getLong("on_hand"), rs.getLong("reserved"), rs.getLong("available"),
+                        rs.getObject("outstanding", Integer.class), rs.getObject("on_order", Long.class)),
+                includePurchaseOrders);
+    }
+
+    private static final String JOIN_STOCK = "JOIN inventory.stock_items s ON s.product_id = p.product_id";
+
+    private static SqlFilters purchaseOrderFilters(String status, String search) {
+        SqlFilters filters = new SqlFilters();
+        if ("Outstanding".equals(status)) {
+            filters.and("p.status IN ('Open', 'PartiallyReceived')");
+        } else if (status != null) {
+            filters.and("p.status = ?", status);
+        }
+        if (search != null) {
+            // The last value is the number that the console shows for a purchase order: PO- and the start of its ID.
+            filters.and("(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8)) COLLATE pg_c_utf8 ILIKE ?",
+                    "%" + search + "%");
+        }
+        return filters;
+    }
+
+    public int countPurchaseOrders(String status, String search) {
+        SqlFilters filters = purchaseOrderFilters(status, search);
+        Integer total = jdbc.queryForObject(
+                "SELECT COUNT(*)::int FROM inventory.purchase_orders p "
+                        + (search == null ? "" : JOIN_STOCK) + filters.where(),
+                Integer.class,
+                filters.args());
         return total == null ? 0 : total;
     }
 
-    public List<PurchaseOrderResponse> findPurchaseOrders(int limit, long offset) {
+    public List<PurchaseOrderResponse> findPurchaseOrders(String status, String search, int limit, long offset) {
+        SqlFilters filters = purchaseOrderFilters(status, search);
         return jdbc.query("""
                 SELECT p.id, p.product_id, s.sku, s.product_name, p.supplier, p.ordered_quantity,
                        p.received_quantity, p.status, p.created_at_utc, p.updated_at_utc
                 FROM inventory.purchase_orders p
-                JOIN inventory.stock_items s ON s.product_id = p.product_id
-                ORDER BY p.created_at_utc DESC, p.id DESC
-                LIMIT ? OFFSET ?
-                """, (rs, n) -> new PurchaseOrderResponse(
+                """ + JOIN_STOCK + filters.where() + " ORDER BY p.created_at_utc DESC, p.id DESC LIMIT ? OFFSET ?",
+                (rs, n) -> new PurchaseOrderResponse(
                         rs.getObject("id", UUID.class), rs.getObject("product_id", UUID.class),
                         rs.getString("sku"), rs.getString("product_name"), rs.getString("supplier"),
                         rs.getInt("ordered_quantity"), rs.getInt("received_quantity"), rs.getString("status"),
                         rs.getTimestamp("created_at_utc").toInstant(), rs.getTimestamp("updated_at_utc").toInstant()),
-                limit, offset);
+                filters.args(limit, offset));
     }
 
     private static StockItemRow mapStockItemRow(ResultSet rs) throws SQLException {

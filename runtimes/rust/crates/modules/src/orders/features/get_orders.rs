@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::Json;
-use modular_monolith_common::database::where_clause;
+use modular_monolith_common::database::{run_table_scan, where_clause};
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::normalize_paging;
@@ -29,6 +29,7 @@ use uuid::Uuid;
 pub struct GetOrdersQuery {
     pub customer_id: Option<Uuid>,
     pub status: Option<String>,
+    pub search: Option<String>,
     pub page: i32,
     pub page_size: i32,
 }
@@ -46,7 +47,22 @@ impl GetOrdersHandler {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        query_get_orders(pool, query.customer_id, status, page, page_size, offset).await
+        let search = query
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{s}%"));
+        query_get_orders(
+            pool,
+            query.customer_id,
+            status,
+            search,
+            page,
+            page_size,
+            offset,
+        )
+        .await
     }
 }
 
@@ -55,6 +71,7 @@ impl GetOrdersHandler {
 pub(crate) struct GetOrdersParams {
     mine_only: Option<bool>,
     status: Option<String>,
+    search: Option<String>,
     page: Option<i32>,
     page_size: Option<i32>,
 }
@@ -81,6 +98,7 @@ pub(crate) async fn get_orders(
         GetOrdersQuery {
             customer_id: filter_customer_id,
             status: params.status,
+            search: params.search,
             page: params.page.unwrap_or(1),
             page_size: params.page_size.unwrap_or(25),
         },
@@ -96,6 +114,7 @@ pub(crate) async fn query_get_orders(
     pool: &PgPool,
     customer_id: Option<Uuid>,
     status: Option<&str>,
+    search: Option<String>,
     page: i32,
     page_size: i32,
     offset: i64,
@@ -107,17 +126,38 @@ pub(crate) async fn query_get_orders(
     if status.is_some() {
         filters.push("o.status = $2");
     }
+    if search.is_some() {
+        filters
+            .push("(o.order_number || ' ' || o.customer_name || ' ' || o.customer_email) COLLATE pg_c_utf8 ILIKE $5");
+    }
+    let filter = where_clause(&filters);
+    // No index serves a search, so it reads every row that the other filters leave. It does that
+    // once, for the count and the page together. A page query of its own would walk the rows newest
+    // first until the page is full, which is much slower than a parallel scan when few rows match.
+    let (found_ids, lateral, paged) = if search.is_some() {
+        (
+            ", array_agg(o.id ORDER BY o.created_at_utc DESC, o.id DESC) AS ids",
+            "LATERAL",
+            "WHERE o.id = ANY(ARRAY(SELECT unnest(t.ids) LIMIT $3 OFFSET $4))".to_string(),
+        )
+    } else {
+        (
+            "",
+            "",
+            format!("{filter} ORDER BY o.created_at_utc DESC, o.id DESC LIMIT $3 OFFSET $4"),
+        )
+    };
     // The count, the page and each order's lines in one statement: one round trip, one snapshot.
     // A page past the end still returns the single count row, with NULL order columns.
     let sql = format!(
         concat!(
             r#"SELECT t.total_count, p.*, i.*
         FROM (
-            SELECT COUNT(*)::int AS total_count
+            SELECT COUNT(*)::int AS total_count {found_ids}
             FROM orders.orders o
             {filter}
         ) t
-        LEFT JOIN (
+        LEFT JOIN {lateral} (
             SELECT
                 o.id,
                 o.order_number,
@@ -138,25 +178,39 @@ pub(crate) async fn query_get_orders(
                 o.created_at_utc,
                 o.updated_at_utc
             FROM orders.orders o
-            {filter}
-            ORDER BY o.created_at_utc DESC, o.id DESC
-            LIMIT $3 OFFSET $4
+            {paged}
         ) p ON true
         "#,
             order_items_lateral!("p.id"),
             r#"
         ORDER BY p.created_at_utc DESC, p.id DESC"#
         ),
-        filter = where_clause(&filters)
+        filter = filter,
+        found_ids = found_ids,
+        lateral = lateral,
+        paged = paged
     );
-    let rows = sqlx::query(AssertSqlSafe(sql))
-        .bind(customer_id)
-        .bind(status)
-        .bind(page_size as i64)
-        .bind(offset)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| AppError::failure("Orders.QueryError", e.to_string()))?;
+    let whole_table = search.is_some() && customer_id.is_none();
+    let read = {
+        let pool = pool.clone();
+        let status = status.map(str::to_owned);
+        async move {
+            sqlx::query(AssertSqlSafe(sql))
+                .bind(customer_id)
+                .bind(status)
+                .bind(page_size as i64)
+                .bind(offset)
+                .bind(search)
+                .fetch_all(&pool)
+                .await
+        }
+    };
+    let rows = if whole_table {
+        run_table_scan(read).await
+    } else {
+        read.await
+    }
+    .map_err(|e| AppError::failure("Orders.QueryError", e.to_string()))?;
 
     let total_count: i32 = rows.first().map_or(0, |r| r.get("total_count"));
     let responses = rows

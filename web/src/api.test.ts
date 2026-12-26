@@ -171,12 +171,12 @@ describe('api client', () => {
     it('calls getStock, getStockItem, adjustStock, restock and getMovements', async () => {
       fetchMock.mockResolvedValue(jsonResponse([]));
       await api.getStock();
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/stock?lowStockOnly=false&page=1&pageSize=100', {
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/stock?page=1&pageSize=100', {
         headers: { Accept: 'application/json' }
       });
 
-      await api.getStock(2, true);
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/stock?lowStockOnly=true&page=2&pageSize=100', {
+      await api.getStock({ page: 2, lowStockOnly: true });
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/stock?page=2&pageSize=100&lowStockOnly=true', {
         headers: { Accept: 'application/json' }
       });
 

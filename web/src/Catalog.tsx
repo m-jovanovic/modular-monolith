@@ -16,8 +16,7 @@ import {
   Title,
   type ScreenProps
 } from './ui';
-import { useSearch } from './scan';
-import { latest, onePage, useList } from './workspace';
+import { latest, onePage, shown, typingPause, useList } from './workspace';
 
 export default function Catalog({ version, token, can, done }: ScreenProps) {
   const [active, setActive] = useState<Product | 'category' | 'new' | null>(null);
@@ -32,11 +31,10 @@ export default function Catalog({ version, token, can, done }: ScreenProps) {
     'products',
     version,
     (page, signal) => api.getProducts({ search, status, categoryId, page }, signal),
-    { key: JSON.stringify([search, status, categoryId]), delay: search ? 250 : 0 }
+    { key: JSON.stringify([search, status, categoryId]), delay: search ? typingPause : 0 }
   );
-  const products = useSearch(
+  const products = shown(
     list,
-    '',
     (p) =>
       matches(query, p.name, p.sku) &&
       (!status || p.status === status) &&
@@ -103,7 +101,7 @@ export default function Catalog({ version, token, can, done }: ScreenProps) {
             ))}
           </div>
         )}
-        <Listing list={list} search={products} empty="No products match this view.">
+        <Listing list={list} rows={products} empty="No products match this view.">
           <table>
             <thead>
               <tr>
@@ -114,7 +112,7 @@ export default function Catalog({ version, token, can, done }: ScreenProps) {
               </tr>
             </thead>
             <tbody>
-              {products.rows.map((p) => (
+              {products.map((p) => (
                 <tr key={p.id}>
                   <td>
                     <button className="product-cell" onClick={() => setActive(p)}>

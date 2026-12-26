@@ -29,6 +29,7 @@ import io.modularmonolith.common.auth.IPermissionService.PermissionsResponse;
 import io.modularmonolith.common.auth.IPermissionService;
 import io.modularmonolith.common.auth.InMemoryCache;
 import io.modularmonolith.common.auth.RequestAuthenticator;
+import io.modularmonolith.common.auth.OptionalAuthentication;
 import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.DomainError;
 import io.modularmonolith.common.domain.ErrorType;
@@ -103,6 +104,10 @@ class CommonAndSecurityUnitTests {
         }
 
         public void publicAction() {
+        }
+
+        @OptionalAuthentication
+        public void optionalAction() {
         }
     }
 
@@ -1052,6 +1057,20 @@ class CommonAndSecurityUnitTests {
 
         assertNull(AppAuthContext.currentUser(new MockHttpServletRequest()));
 
+        Method optionalMethod = DummyController.class.getMethod("optionalAction");
+        MockHttpServletRequest knownReq = new MockHttpServletRequest("GET", "/api/inventory/overview");
+        knownReq.addHeader("Authorization", "Bearer valid");
+        MockHttpServletResponse knownRes = new MockHttpServletResponse();
+        assertTrue(interceptor.preHandle(knownReq, knownRes, new HandlerMethod(ctrl, optionalMethod)));
+        assertEquals(buyer, AppAuthContext.currentUser(knownReq));
+        interceptor.afterCompletion(knownReq, knownRes, ctrl, null);
+
+        MockHttpServletRequest anonymousReq = new MockHttpServletRequest("GET", "/api/inventory/overview");
+        MockHttpServletResponse anonymousRes = new MockHttpServletResponse();
+        assertTrue(interceptor.preHandle(anonymousReq, anonymousRes, new HandlerMethod(ctrl, optionalMethod)));
+        assertEquals(200, anonymousRes.getStatus());
+        assertNull(AppAuthContext.currentUser(anonymousReq));
+        interceptor.afterCompletion(anonymousReq, anonymousRes, ctrl, null);
     }
 
     private static String signCustom(JWTClaimsSet claims, byte[] secret, JWSAlgorithm alg) throws Exception {

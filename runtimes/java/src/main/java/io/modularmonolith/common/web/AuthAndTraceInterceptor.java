@@ -2,6 +2,7 @@ package io.modularmonolith.common.web;
 
 import io.modularmonolith.common.auth.AppAuthContext;
 import io.modularmonolith.common.auth.IPermissionService;
+import io.modularmonolith.common.auth.OptionalAuthentication;
 import io.modularmonolith.common.auth.RequestAuthenticator;
 import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.telemetry.Metrics;
@@ -51,7 +52,7 @@ public final class AuthAndTraceInterceptor implements HandlerInterceptor {
         }
 
         RequirePermission requirePermission = handlerMethod.getMethodAnnotation(RequirePermission.class);
-        if (requirePermission == null) {
+        if (requirePermission == null && !handlerMethod.hasMethodAnnotation(OptionalAuthentication.class)) {
             return true;
         }
 
@@ -65,14 +66,13 @@ public final class AuthAndTraceInterceptor implements HandlerInterceptor {
             throw failure;
         }
         if (authResult.status() != RequestAuthenticator.Status.AUTHORIZED || authResult.user() == null) {
-            return reject(request, response, HttpServletResponse.SC_UNAUTHORIZED);
+            return requirePermission == null || reject(request, response, HttpServletResponse.SC_UNAUTHORIZED);
         }
 
         IPermissionService.AuthenticatedUser user = authResult.user();
         request.setAttribute(AppAuthContext.ATTR_USER, user);
 
-        String needed = requirePermission.value();
-        if (!user.permissions().contains(needed)) {
+        if (requirePermission != null && !user.permissions().contains(requirePermission.value())) {
             return reject(request, response, HttpServletResponse.SC_FORBIDDEN);
         }
 

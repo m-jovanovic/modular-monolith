@@ -84,6 +84,18 @@ class PostgresQueryExecutor:
 
     def __init__(self, pool: Any) -> None:
         self._pool = pool
+        self._table_scan = asyncio.Lock()
+
+    @asynccontextmanager
+    async def table_scan(self, whole_table: bool) -> AsyncIterator[None]:
+        """Runs one search that reads a whole table at a time in this process. The scan is parallel, so a few of
+        them would use every processor of the database server and slow down everything else. Open the session
+        inside it, or waiting searches would empty the pool."""
+        if not whole_table:
+            yield
+            return
+        async with self._table_scan:
+            yield
 
     @asynccontextmanager
     async def _connection(self) -> AsyncIterator[Any]:

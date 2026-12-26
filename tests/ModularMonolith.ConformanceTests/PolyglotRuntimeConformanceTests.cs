@@ -193,6 +193,8 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         await Phase("9 Supplier purchase orders and idempotent receiving", async () =>
             cancelledPurchase = await VerifySupplierReceivingAsync(runtime, baseUri, anonClient));
 
+        await Phase("9a Search on the lists and the inventory totals", () => VerifySearchAndInventoryOverviewAsync(runtime, baseUri, anonClient, db));
+
         await Phase("9b First administrator of a new installation", async () =>
         {
             // In memory on both buses: over the same broker, the two installations would take each other's events.

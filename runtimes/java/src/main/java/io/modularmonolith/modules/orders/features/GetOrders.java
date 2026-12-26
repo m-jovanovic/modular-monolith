@@ -25,6 +25,7 @@ public final class GetOrders {
     public static record GetOrdersQuery(
             UUID customerId,
             String status,
+            String search,
             int page,
             int pageSize) {
     }
@@ -39,7 +40,8 @@ public final class GetOrders {
             int page = Math.max(1, q.page());
             int pageSize = Math.clamp(q.pageSize(), 1, 100);
             String status = (q.status() == null || q.status().isBlank()) ? null : q.status().trim();
-            PagedList<OrderRow> rows = readQueries.findOrders(q.customerId(), status, page, pageSize);
+            String search = (q.search() == null || q.search().isBlank()) ? null : q.search().trim();
+            PagedList<OrderRow> rows = readQueries.findOrders(q.customerId(), status, search, page, pageSize);
             List<OrderResponse> items = rows.items().stream().map(OrderResponse::fromRow).toList();
             return Result.success(PagedList.of(items, rows.page(), rows.pageSize(), rows.totalCount()));
         }
@@ -59,13 +61,14 @@ public final class GetOrders {
                 HttpServletRequest req,
                 @RequestParam(required = false) Boolean mineOnly,
                 @RequestParam(required = false) String status,
+                @RequestParam(required = false) String search,
                 @RequestParam(required = false) Integer page,
                 @RequestParam(required = false) Integer pageSize) {
             IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
             boolean canManage = caller.permissions().contains("orders:manage");
             UUID filterCustomer = (Boolean.TRUE.equals(mineOnly) || !canManage) ? caller.userId() : null;
             return ApiResults.ok(getOrdersHandler.handle(new GetOrdersQuery(
-                    filterCustomer, status, page != null ? page : 1, pageSize != null ? pageSize : 25)));
+                    filterCustomer, status, search, page != null ? page : 1, pageSize != null ? pageSize : 25)));
         }
     }
 }

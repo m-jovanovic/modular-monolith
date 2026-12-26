@@ -19,7 +19,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('users', () => {
   it('lists everybody and filters by name, role and status', async () => {
-    installFetchMock();
+    const requests = installFetchMock();
     await open();
     const names = () => screen.getAllByRole('row').slice(1).map((row) => within(row).getByRole('button').textContent);
     expect(names()).toHaveLength(3);
@@ -29,7 +29,11 @@ describe('users', () => {
     fireEvent.change(screen.getByLabelText('All statuses'), { target: { value: 'Deactivated' } });
     expect(names()).toEqual(['Ada Byronformer@example.com']);
     fireEvent.change(screen.getByLabelText('All roles'), { target: { value: 'Admin' } });
-    expect(screen.getByText('No users match this view.')).toBeInTheDocument();
+    expect(await screen.findByText('No users match this view.')).toBeInTheDocument();
+    expect(requests).toHaveBeenLastCalledWith(
+      '/api/users?page=1&pageSize=100&role=Admin&status=Deactivated',
+      expect.anything()
+    );
   });
 
   it('changes a role, deactivates, reactivates and shows why a change was refused', async () => {

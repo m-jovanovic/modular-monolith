@@ -9,10 +9,18 @@ import { type AppHttpEnv, resultProblemResponse } from "../../../common/web/api-
 
 export interface GetStockItemsQuery {
   readonly lowStockOnly: boolean;
+  readonly status?: string | null;
+  readonly search?: string | null;
+  readonly lowStockFirst?: boolean;
   readonly page?: number;
   readonly pageSize?: number;
 }
 
+/** Each item has one status. "Low stock" elsewhere (lowStockOnly, isLowStock) also covers what is out of stock. */
+const STOCK_STATUS = `(CASE WHEN s.is_discontinued THEN 'Discontinued'
+              WHEN s.quantity_on_hand = s.quantity_reserved THEN 'OutOfStock'
+              WHEN s.quantity_on_hand - s.quantity_reserved <= s.reorder_threshold THEN 'LowStock'
+              ELSE 'InStock' END)`;
 
 export class GetStockItemsQueryHandler {
   public constructor(
@@ -21,6 +29,19 @@ export class GetStockItemsQueryHandler {
 
   public async handle(query: GetStockItemsQuery): Promise<Result<PagedList<StockItemResponse>>> {
     const { page, pageSize, offset } = normalizePaging(query.page, query.pageSize);
+    const params: unknown[] = [query.lowStockOnly, pageSize, offset];
+    let filters = "";
+    const status = query.status?.trim() ?? "";
+    if (status !== "") {
+      params.push(status);
+      filters += ` AND ${STOCK_STATUS} = $${params.length}`;
+    }
+    const search = query.search?.trim() ?? "";
+    if (search !== "") {
+      params.push(`%${search}%`);
+      filters += ` AND (s.sku || ' ' || s.product_name) COLLATE pg_c_utf8 ILIKE $${params.length}`;
+    }
+    const lowFirst = query.lowStockFirst === true;
     // The count and the page in one statement: one round trip and one snapshot. A page past the end still
     // returns the count row, with NULL stock columns.
     const sql = `
@@ -28,7 +49,7 @@ export class GetStockItemsQueryHandler {
       FROM (
         SELECT COUNT(*)::int AS total_count
         FROM inventory.stock_items s
-        WHERE (NOT $1::boolean OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
+        WHERE (NOT $1::boolean OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))${filters}
       ) t
       LEFT JOIN (
         SELECT
@@ -44,13 +65,13 @@ export class GetStockItemsQueryHandler {
           s.is_discontinued,
           s.updated_at_utc
         FROM inventory.stock_items s
-        WHERE (NOT $1::boolean OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))
-        ORDER BY s.sku ASC
+        WHERE (NOT $1::boolean OR ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued))${filters}
+        ORDER BY ${lowFirst ? "is_low_stock DESC, s.product_name ASC, " : ""}s.sku ASC
         LIMIT $2 OFFSET $3
       ) p ON true
-      ORDER BY p.sku ASC
+      ORDER BY ${lowFirst ? "p.is_low_stock DESC, p.product_name ASC, " : ""}p.sku ASC
     `;
-    const rows = await this.db.query<StockSqlRow & { total_count: number }>(sql, [query.lowStockOnly, pageSize, offset]);
+    const rows = await this.db.query<StockSqlRow & { total_count: number }>(sql, params);
     const totalCount = Number(rows[0]?.total_count ?? 0);
     const items = rows.filter((r) => r.id !== null).map(mapStockRow);
     return Result.ok(createPagedList(items, page, pageSize, totalCount));
@@ -64,11 +85,13 @@ export function registerGetStockItemsEndpoint(
   },
 ): void {
   router.get("/api/inventory/stock", async (c) => {
-    const lowStockRaw = (c.req.query("lowStockOnly") ?? "false").trim().toLowerCase();
-    const lowStockOnly = lowStockRaw === "true" || lowStockRaw === "1";
+    const isSet = (name: string): boolean => ["true", "1"].includes((c.req.query(name) ?? "").trim().toLowerCase());
 
     const result = await deps.getStockItemsHandler.handle({
-      lowStockOnly,
+      lowStockOnly: isSet("lowStockOnly"),
+      status: c.req.query("status") ?? null,
+      lowStockFirst: isSet("lowStockFirst"),
+      search: c.req.query("search") ?? null,
       ...pagingFromQuery((name) => c.req.query(name)),
     });
     if (result.isFailure) {
