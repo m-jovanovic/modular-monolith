@@ -1,10 +1,16 @@
 import type { IDomainEvent } from "../domain/index.js";
 import type { DomainEventHandler } from "../kernel.js";
+import { toIsoUtc } from "../timestamps.js";
 
 export interface IIntegrationEvent {
   readonly id: string;
   readonly eventTypeName: string;
   readonly occurredOnUtc: Date;
+}
+
+/** RabbitMQ and the inbox must agree on the instant that orders competing profile updates. */
+export function serializeIntegrationEvent(event: IIntegrationEvent): string {
+  return JSON.stringify({ ...event, occurredOnUtc: toIsoUtc(event.occurredOnUtc) });
 }
 
 export interface IIntegrationEventHandler<TEvent extends IIntegrationEvent = IIntegrationEvent> {

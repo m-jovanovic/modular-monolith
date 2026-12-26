@@ -1391,6 +1391,36 @@ describe(
       }
     });
 
+    it("pending Python profile updates keep microsecond order through the outbox and inbox", async () => {
+      const older = "2026-12-10T10:00:00.123456+00:00";
+      const newer = "2026-12-10T10:00:00.123789+00:00";
+      for (const instants of [[older, newer], [newer, older]]) {
+        const userId = newUuid();
+        for (const occurredOnUtc of instants) {
+          const event = {
+            id: newUuid(), userId, email: `precision-${userId}@example.com`,
+            firstName: occurredOnUtc === newer ? "New" : "Old", lastName: "Hopper", occurredOnUtc,
+          };
+          await runtime.pool.query(
+            `INSERT INTO users.outbox_messages (id, type, content, occurred_on_utc)
+             VALUES ($1, 'UserProfileUpdatedDomainEvent.v1', $2::jsonb, $3)`,
+            [event.id, JSON.stringify(event), occurredOnUtc],
+          );
+          await drainAsyncPipeline(runtime);
+          const inbox = await runtime.pool.query(
+            `SELECT occurred_on_utc = $2 AND (content->>'occurredOnUtc')::timestamptz = $2 AS precise
+             FROM orders.inbox_messages WHERE id = $1`, [event.id, occurredOnUtc],
+          );
+          assert.deepEqual(inbox.rows, [{ precise: true }]);
+        }
+        const projected = await runtime.pool.query(
+          "SELECT first_name, profile_updated_at_utc = $2 AS precise FROM orders.customers WHERE id = $1",
+          [userId, newer],
+        );
+        assert.deepEqual(projected.rows, [{ first_name: "New", precise: true }]);
+      }
+    });
+
     it("two writers in one clock tick project the last committed profile in either delivery order", async () => {
       const email = `tie-${newUuid()}@example.com`;
       const registration = await reqJson<{ userId: string }>(runtime, "POST", "/api/users/register", {
