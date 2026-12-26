@@ -63,6 +63,7 @@ internal static class CancelPurchaseOrderEndpoint
                 new CancelPurchaseOrderCommand(id), cancellationToken);
             return result.Match(Results.NoContent, ApiResults.Problem);
         })
+        .Produces(StatusCodes.Status204NoContent)
         .RequirePermission(Permissions.ModifyInventory)
         .WithTags(Tags.Inventory);
     }

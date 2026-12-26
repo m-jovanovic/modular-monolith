@@ -1,10 +1,13 @@
 package io.modularmonolith.modules.users.database;
 
+import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.SqlFilters;
 import io.modularmonolith.common.auth.IPermissionService;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.modules.users.domain.users.Role;
 import io.modularmonolith.modules.users.domain.users.User;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -191,25 +194,31 @@ public final class UsersDb {
         return filters;
     }
 
-    public int countUsers(String search, String role, String status) {
+    public PagedList<UserResponse> findUsersPage(String search, String role, String status, PagedList.Paging paging) {
         SqlFilters filters = userFilters(search, role, status);
-        Integer total = jdbc.queryForObject(
-                "SELECT COUNT(*)::int FROM users.users" + filters.where(), Integer.class, filters.args());
-        return total == null ? 0 : total;
+        String where = filters.where();
+        List<Object> args = new ArrayList<>(List.of(filters.args()));
+        args.addAll(List.of(filters.args(paging.pageSize(), paging.offset())));
+        int[] totalCount = {0};
+        Map<UUID, List<FlatUserRow>> grouped = new LinkedHashMap<>();
+        // Page the users before joining their roles. The count survives an offset past the last user.
+        jdbc.query(
+                "SELECT t.total_count, u.*, ur.role_name "
+                        + "FROM (SELECT COUNT(*)::int AS total_count FROM users.users" + where + ") t "
+                        + "LEFT JOIN (SELECT * FROM users.users" + where
+                        + " ORDER BY created_at_utc DESC, id DESC LIMIT ? OFFSET ?) u ON true "
+                        + "LEFT JOIN users.user_roles ur ON ur.user_id = u.id ORDER BY u.created_at_utc DESC, u.id DESC",
+                (ResultSet rs) -> {
+                    totalCount[0] = rs.getInt("total_count");
+                    if (rs.getObject("id") != null) {
+                        FlatUserRow row = mapUser(rs);
+                        grouped.computeIfAbsent(row.id(), k -> new ArrayList<>()).add(row);
+                    }
+                },
+                args.toArray());
+        return PagedList.of(grouped.values().stream().map(UsersDb::toResponse).toList(), paging, totalCount[0]);
     }
 
-    public List<UserResponse> findUsersPage(String search, String role, String status, int limit, long offset) {
-        SqlFilters filters = userFilters(search, role, status);
-        List<FlatUserRow> rows = queryFlat(
-                USER_COLUMNS + "FROM (SELECT * FROM users.users" + filters.where() + " ORDER BY created_at_utc DESC, id DESC LIMIT ? OFFSET ?) u "
-                        + "LEFT JOIN users.user_roles ur ON ur.user_id = u.id ORDER BY u.created_at_utc DESC, u.id DESC",
-                filters.args(limit, offset));
-        Map<UUID, List<FlatUserRow>> grouped = new LinkedHashMap<>();
-        for (FlatUserRow r : rows) {
-            grouped.computeIfAbsent(r.id(), k -> new ArrayList<>()).add(r);
-        }
-        return grouped.values().stream().map(UsersDb::toResponse).toList();
-    }
     public Optional<IPermissionService.PermissionsResponse> findActivePermissions(String identityId) {
         record PermRow(UUID userId, String code) {
         }
@@ -232,19 +241,20 @@ public final class UsersDb {
     }
 
     private List<FlatUserRow> queryFlat(String sql, Object... args) {
-        return jdbc.query(
-                sql,
-                (rs, rowNum) -> new FlatUserRow(
-                        rs.getObject("id", UUID.class),
-                        rs.getString("email"),
-                        rs.getString("first_name"),
-                        rs.getString("last_name"),
-                        rs.getString("password_hash"),
-                        rs.getString("identity_id"),
-                        rs.getBoolean("is_active"),
-                        rs.getTimestamp("created_at_utc").toInstant(),
-                        rs.getString("role_name")),
-                args);
+        return jdbc.query(sql, (rs, rowNum) -> mapUser(rs), args);
+    }
+
+    private static FlatUserRow mapUser(ResultSet rs) throws SQLException {
+        return new FlatUserRow(
+                rs.getObject("id", UUID.class),
+                rs.getString("email"),
+                rs.getString("first_name"),
+                rs.getString("last_name"),
+                rs.getString("password_hash"),
+                rs.getString("identity_id"),
+                rs.getBoolean("is_active"),
+                rs.getTimestamp("created_at_utc").toInstant(),
+                rs.getString("role_name"));
     }
 
     private static Optional<User> toDomainUser(List<FlatUserRow> rows) {

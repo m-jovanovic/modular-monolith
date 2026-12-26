@@ -472,6 +472,7 @@ public sealed class RabbitMqEventBusTests(RabbitMqBroker broker) : IClassFixture
             EventBusDiagnostics diagnostics = host.Services.GetRequiredService<EventBusDiagnostics>();
             Assert.True(await diagnostics.WaitForIdleAsync(TimeSpan.FromSeconds(10)));
             Assert.Equal([1, 1], probe.Gated.ToArray());
+            Assert.Single(probe.Pongs);
             Assert.Empty(diagnostics.GetDeadLetters());
             Assert.Equal(0, await bus.GetPendingCountAsync(subscription));
         }
@@ -541,12 +542,25 @@ public sealed class RabbitMqEventBusTests(RabbitMqBroker broker) : IClassFixture
         return await action(channel);
     }
 
+    [Fact]
+    public async Task WaitUntil_DoesNotRepeatASuccessfulProbe()
+    {
+        int calls = 0;
+        Assert.True(await WaitUntilAsync(() => ++calls == 1));
+        Assert.Equal(1, calls);
+    }
+
     private static Task<bool> WaitUntilAsync(Func<bool> condition) => WaitUntilAsync(() => Task.FromResult(condition()));
 
     private static async Task<bool> WaitUntilAsync(Func<Task<bool>> condition)
     {
-        for (int i = 0; i < 200 && !await condition(); i++)
+        for (int i = 0; i < 200; i++)
         {
+            if (await condition())
+            {
+                return true;
+            }
+
             await Task.Delay(50);
         }
 

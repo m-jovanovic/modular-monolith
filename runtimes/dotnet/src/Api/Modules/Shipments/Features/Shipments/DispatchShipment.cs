@@ -62,6 +62,7 @@ internal static class DispatchShipmentEndpoint
 
             return result.Match(Results.NoContent, ApiResults.Problem);
         })
+        .Produces(StatusCodes.Status204NoContent)
         .RequirePermission(Permissions.ManageShipments)
         .WithTags(Tags.Shipments);
     }

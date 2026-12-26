@@ -53,6 +53,7 @@ internal static class RestockItemEndpoint
 
             return result.Match(Results.NoContent, ApiResults.Problem);
         })
+        .Produces(StatusCodes.Status204NoContent)
         .RequirePermission(Permissions.ModifyInventory)
         .WithTags(Tags.Inventory);
     }

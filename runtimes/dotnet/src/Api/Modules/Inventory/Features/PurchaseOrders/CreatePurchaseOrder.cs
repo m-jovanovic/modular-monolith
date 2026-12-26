@@ -78,6 +78,7 @@ internal static class CreatePurchaseOrderEndpoint
                 new CreatePurchaseOrderCommand(request.ProductId, request.Supplier?.Trim() ?? string.Empty, request.Quantity), cancellationToken);
             return result.Match(id => Results.Created("/api/inventory/purchase-orders", new { purchaseOrderId = id }), ApiResults.Problem);
         })
+        .Produces(StatusCodes.Status201Created)
         .RequirePermission(Permissions.ModifyInventory)
         .WithTags(Tags.Inventory);
     }

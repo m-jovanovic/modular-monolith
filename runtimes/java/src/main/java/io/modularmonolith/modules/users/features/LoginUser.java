@@ -4,6 +4,7 @@ import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.ValidationSupport;
 import io.modularmonolith.common.auth.AppJwtCodec;
 import io.modularmonolith.common.auth.Argon2idPasswordHasher;
+import io.modularmonolith.common.auth.IPermissionService.PermissionsResponse;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.domain.ValidationDomainError;
 import io.modularmonolith.common.web.ApiResults;
@@ -70,9 +71,18 @@ public final class LoginUser {
                 return Result.failure(UserErrors.DEACTIVATED);
             }
 
+            Optional<PermissionsResponse> permissions = uow.findActivePermissions(user.identityId());
+            if (permissions.isEmpty()) {
+                // An active user without grants is different from one disabled during password verification.
+                Optional<User> current = uow.getByIdentityId(user.identityId());
+                if (current.isEmpty() || !current.get().id().equals(user.id()) || !current.get().isActive()) {
+                    return Result.failure(UserErrors.DEACTIVATED);
+                }
+                user = current.get();
+            }
             List<String> roles = user.roles().stream().map(Role::name).sorted().toList();
             String token = jwtProvider.createToken(user.id(), user.identityId(), user.email(), roles);
-            List<String> perms = uow.findActivePermissions(user.identityId())
+            List<String> perms = permissions
                     .map(p -> p.permissions().stream().sorted().toList())
                     .orElse(List.of());
 

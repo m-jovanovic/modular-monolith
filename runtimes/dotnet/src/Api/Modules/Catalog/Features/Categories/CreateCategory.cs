@@ -75,6 +75,7 @@ internal static class CreateCategoryEndpoint
                 id => Results.Created($"/api/catalog/categories/{id}", new { categoryId = id }),
                 ApiResults.Problem);
         })
+        .Produces(StatusCodes.Status201Created)
         .RequirePermission(Permissions.ModifyCatalog)
         .WithTags(Tags.Catalog);
     }

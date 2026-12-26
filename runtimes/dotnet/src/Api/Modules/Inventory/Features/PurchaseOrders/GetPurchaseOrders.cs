@@ -61,9 +61,9 @@ internal sealed class GetPurchaseOrdersQueryHandler(NpgsqlDataSource db)
         return new PagedList<PurchaseOrderResponse>(rows, page, pageSize, totalCount);
     }
 
-    /// <summary>A search also finds the number the console shows: PO- and the first eight characters of the id.</summary>
+    /// <summary>Match the console label and its original PO- prefix.</summary>
     private const string SearchFilter =
-        "(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8)) COLLATE pg_c_utf8 ILIKE @SearchPattern";
+        "(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8) || '-' || right(p.id::text, 8)) COLLATE pg_c_utf8 ILIKE @SearchPattern";
 
     private const string JoinStock = "JOIN inventory.stock_items s ON s.product_id = p.product_id";
 

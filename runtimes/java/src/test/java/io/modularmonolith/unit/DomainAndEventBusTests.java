@@ -77,18 +77,21 @@ class DomainAndEventBusTests {
     @Test
     void argon2idMatchesCanonicalCrossRuntimeVector() {
         Argon2idPasswordHasher hasher = new Argon2idPasswordHasher();
-        byte[] salt = HexFormat.of().parseHex("000102030405060708090A0B0C0D0E0F");
-        String expectedArgon2id =
-                "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY";
+        try (hasher) {
+            byte[] salt = HexFormat.of().parseHex("000102030405060708090A0B0C0D0E0F");
+            String expectedArgon2id =
+                    "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY";
 
-        String encoded = hasher.hashWithSalt("Demo!Admin123", salt);
-        assertEquals(expectedArgon2id, encoded);
-        assertTrue(hasher.verify("Demo!Admin123", expectedArgon2id));
-        assertFalse(hasher.verify("WrongPassword!", expectedArgon2id));
+            String encoded = hasher.hashWithSalt("Demo!Admin123", salt);
+            assertEquals(expectedArgon2id, encoded);
+            assertTrue(hasher.verify("Demo!Admin123", expectedArgon2id));
+            assertFalse(hasher.verify("WrongPassword!", expectedArgon2id));
 
-        // Only Argon2id hashes verify; anything else is rejected.
-        assertFalse(hasher.verify("Demo!Admin123",
-                "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F"));
+            // Only Argon2id hashes verify; anything else is rejected.
+            assertFalse(hasher.verify("Demo!Admin123",
+                    "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F"));
+        }
+        assertThrows(java.util.concurrent.RejectedExecutionException.class, () -> hasher.verifyDummy("after-close"));
     }
 
     @Test

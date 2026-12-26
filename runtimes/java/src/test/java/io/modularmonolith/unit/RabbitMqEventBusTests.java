@@ -247,6 +247,35 @@ class RabbitMqEventBusTests {
 
     @Test
     @EnabledIfEnvironmentVariable(named = "APP_TEST_RABBITMQ_URL", matches = ".+")
+    void handlerErrorReleasesTheOnlyPrefetchSlot() throws Exception {
+        String exchange = "java-test-" + UUID.randomUUID();
+        String queue = exchange + ".assertion";
+        List<String> delivered = new CopyOnWriteArrayList<>();
+        EventBusSubscriptions subscriptions = new EventBusSubscriptions();
+        subscriptions.subscribe(RabbitProbeIntegrationEvent.class, queue, "TestHandler",
+                handler(RabbitProbeIntegrationEvent.class, event -> {
+                    if ("poison".equals(event.payload())) {
+                        throw new AssertionError("handler invariant failed");
+                    }
+                    delivered.add(event.payload());
+                }));
+        try (Connection connection = brokerFactory(BROKER_URL).newConnection("rabbitmq-event-bus-test");
+                Channel channel = connection.createChannel()) {
+            try (RabbitMqEventBus consumer = bus(BROKER_URL, exchange, subscriptions)) {
+                consumer.start();
+                consumer.publish(new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "poison"));
+                consumer.publish(new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "next"));
+                awaitSize(delivered, 1);
+                assertEquals(List.of("next"), delivered);
+                awaitMessageCount(channel, queue + ".dead-letter", 1);
+            } finally {
+                deleteTopology(channel, exchange, queue);
+            }
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "APP_TEST_RABBITMQ_URL", matches = ".+")
     void publishRequiresARouteOnlyForEventsWithSubscribers() throws Exception {
         String exchange = "java-test-" + UUID.randomUUID();
         String queue = exchange + ".publish";

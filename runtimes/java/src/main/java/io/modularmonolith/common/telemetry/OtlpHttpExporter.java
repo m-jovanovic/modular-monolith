@@ -100,10 +100,12 @@ public final class OtlpHttpExporter implements TraceContext.Exporter, AutoClosea
         }
     }
 
-    /** Sends every queued span and log record. */
+    /** Limit each pass to records already queued, so a busy producer cannot starve the other signals. */
     public void flush() {
         List<TraceContext.RecordedSpan> spanBatch = new ArrayList<>();
-        while (spans.drainTo(spanBatch, 256) > 0) {
+        int pendingSpans = spans.size();
+        while (pendingSpans > 0 && spans.drainTo(spanBatch, Math.min(pendingSpans, 256)) > 0) {
+            pendingSpans -= spanBatch.size();
             List<Map<String, Object>> otlpSpans = spanBatch.stream().map(OtlpHttpExporter::toOtlpSpan).toList();
             post("/v1/traces", Map.of("resourceSpans", List.of(Map.of(
                     "resource", resource,
@@ -111,7 +113,9 @@ public final class OtlpHttpExporter implements TraceContext.Exporter, AutoClosea
             spanBatch.clear();
         }
         List<Map<String, Object>> logBatch = new ArrayList<>();
-        while (logs.drainTo(logBatch, 256) > 0) {
+        int pendingLogs = logs.size();
+        while (pendingLogs > 0 && logs.drainTo(logBatch, Math.min(pendingLogs, 256)) > 0) {
+            pendingLogs -= logBatch.size();
             post("/v1/logs", Map.of("resourceLogs", List.of(Map.of(
                     "resource", resource,
                     "scopeLogs", List.of(Map.of("scope", Map.of("name", SCOPE), "logRecords", List.copyOf(logBatch)))))));
