@@ -76,8 +76,9 @@ public sealed class RabbitMqEventBus(
         IChannel channel = await RentPublishChannelAsync(cancellationToken);
         try
         {
-            // Publisher confirms are enabled, so this throws unless the broker persisted the message.
-            await channel.BasicPublishAsync(_options.Exchange, topic, mandatory: false, properties, body, cancellationToken);
+            // Tracked confirms also throw on a mandatory return. Some topics intentionally have no subscribers.
+            bool mandatory = !subscriptions.For(eventType).IsEmpty;
+            await channel.BasicPublishAsync(_options.Exchange, topic, mandatory, properties, body, cancellationToken);
         }
         finally
         {
@@ -111,17 +112,18 @@ public sealed class RabbitMqEventBus(
             string deadLetterQueue = DeadLetterQueue(subscriptionName);
             QueueDeclareOk source = await channel.QueueDeclarePassiveAsync(deadLetterQueue, cancellationToken);
 
-            // A copy published to a missing queue would be confirmed and lost.
+            // Fail before reading the first message if the destination is already missing.
             await channel.QueueDeclarePassiveAsync(subscriptionName, cancellationToken);
 
             // Only what is there now: a message that fails again comes back to this queue.
             while (moved < source.MessageCount &&
                    await channel.BasicGetAsync(deadLetterQueue, autoAck: false, cancellationToken) is { } message)
             {
+                // The queue can disappear after the passive check. Require a route for every copy.
                 await channel.BasicPublishAsync(
                     exchange: string.Empty,
                     routingKey: subscriptionName,
-                    mandatory: false,
+                    mandatory: true,
                     CopyProperties(message.BasicProperties),
                     message.Body,
                     cancellationToken);
