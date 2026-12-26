@@ -86,6 +86,9 @@ class InventoryApiTests {
             items().map { it.text("sku") },
         )
         assertEquals(listOf("GPU-MOD-H200"), items("?lowStockOnly=true").map { it.text("sku") })
+        assertEquals("GPU-MOD-H200", items("?lowStockFirst=true&pageSize=1").single().text("sku"))
+        assertEquals("GPU-MOD-H200", items("?status=LowStock&search=gpu-mod").single().text("sku"))
+        assertEquals(0, items("?status=InStock&search=gpu-mod").size)
         val page = call("GET", "/api/inventory/stock?page=9").json
         assertEquals(5, page.number("totalCount"))
         assertEquals(400, call("GET", "/api/inventory/stock?lowStockOnly=x").status)
@@ -168,9 +171,21 @@ class InventoryApiTests {
         assertEquals(List(6) { 204 }, duplicates.map { it.status })
         assertEquals("PartiallyReceived", read(first).text("status"))
         assertEquals(3, read(first).number("receivedQuantity"))
+        val outstanding = call("GET", "$path?search=northline&status=Outstanding", token).json
+        assertEquals(first, outstanding.jsonObject.getValue("items").jsonArray.single().text("id"))
+        val overview = "/api/inventory/overview"
+        val totals = call("GET", overview, token).json
+        assertEquals(1, totals.number("outstandingPurchaseOrderCount"))
+        assertEquals(4, totals.number("quantityOnOrder"))
+        val publicTotals = call("GET", overview).json
+        assertEquals(items().sumOf { it.number("availableQuantity") }, publicTotals.number("availableQuantity"))
+        assertEquals("null", publicTotals.text("quantityOnOrder"))
+        assertEquals("null", publicTotals.text("outstandingPurchaseOrderCount"))
         assertEquals("Inventory.ReceiptConflict", receive(first, 2, "Delivery 71").title)
         assertEquals("Inventory.OverReceipt", receive(first, 5, "Too many").title)
         assertEquals(204, call("POST", "$path/$first/cancel", token).status)
+        assertEquals(0, call("GET", "$path?status=Outstanding", token).json.number("totalCount"))
+        assertEquals(1, call("GET", "$path?status=Cancelled", token).json.number("totalCount"))
         assertEquals(204, call("POST", "$path/$first/cancel", token).status)
         assertEquals(204, receive(first, 3, " Delivery 71 ").status)
         assertEquals("Inventory.PurchaseOrderClosed", receive(first, 1, "Later").title)

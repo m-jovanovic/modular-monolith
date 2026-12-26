@@ -55,7 +55,7 @@ class KernelDomainTests {
             field("Long", "abc" as String?).maxLength(2)
             field("Emoji", "\uD83D\uDE00\uD83D\uDE00" as String?).maxCodePoints(1)
             field("Code", "ab ").exactLength(3)
-            field("Email", "a@b").email()
+            field("Email", "a@@b").email()
             field("Slug", "a b").matches(Regex("[a-z]+"), "must be letters.")
             field("A", 0).greaterThan(0)
             field("B", 0).atLeast(1)
@@ -81,6 +81,7 @@ class KernelDomainTests {
             field("Name", "a").notBlank().maxLength(1)
             field("Note", null as String?).maxLength(1).maxCodePoints(1)
             field("Email", " a@b.co ").email()
+            field("LocalEmail", "a@b").email()
             field("Code", "abc").exactLength(3)
         },
     )
@@ -142,8 +143,11 @@ class KernelDomainTests {
     }
 
     @Test
-    fun `money is only ever a JSON number`() {
-        for (json in listOf("\"1\"", "[]", "true", "null")) {
+    fun `money reads numeric strings from events and writes a JSON number`() {
+        val amount = AppJson.decodeFromString<Money>("\"1\"")
+        assertEquals(Money.of("1"), amount)
+        assertEquals("1.00", AppJson.encodeToString(amount))
+        for (json in listOf("\"invalid\"", "[]", "true", "null")) {
             assertFailsWith<SerializationException>(json) { AppJson.decodeFromString<Money>(json) }
         }
     }

@@ -58,6 +58,18 @@ class HostEndpointTests {
         assertNull(read["security"])
         assertContains(read.getValue("parameters").toString(), "\"name\":\"id\"")
         assertContains(paths.getValue("/health").toString(), "System")
+        assertTrue("get" in paths.getValue("/api/inventory/overview").jsonObject)
+    }
+
+    @Test
+    fun `user search combines role and account status before paging`() {
+        val query = "/api/users?search=ADMIN%40example.com&role=Admin"
+        val result = app.call("GET", "$query&status=Active&pageSize=1", token = app.admin).expect(200)
+        assertEquals("1", result.text("totalCount"))
+        val user = result.json.jsonObject.getValue("items").jsonArray.single().jsonObject
+        assertEquals("admin@example.com", user.getValue("email").jsonPrimitive.content)
+        val inactive = app.call("GET", "$query&status=Deactivated", token = app.admin).expect(200)
+        assertEquals("0", inactive.text("totalCount"))
     }
 
     @Test
