@@ -1379,7 +1379,7 @@ class FullStackIntegrationTests {
             }
             // They are not done and have not failed, and no other worker claims them meanwhile.
             assertEquals(slow, jdbcTemplate.queryForObject(count + "processed_on_utc IS NULL AND attempt_count = 0"
-                    + " AND next_attempt_on_utc > now() + interval '5 seconds'", Integer.class, commaSeparated(ids)));
+                    + " AND next_attempt_on_utc > now() + interval '2 seconds'", Integer.class, commaSeparated(ids)));
             assertTrue(outboxTracker.isBusy());
 
             release.countDown();
@@ -1394,6 +1394,57 @@ class FullStackIntegrationTests {
             deleteUsersOutboxRows(ids);
             workers.forEach(OutboxProcessor::start);
         }
+    }
+
+    @Test
+    @Order(14)
+    void onlyAStoppedProcessGivesUpASlowMessage() throws Exception {
+        awaitAllMessagingIdle();
+        workers.forEach(OutboxProcessor::close);
+        List<UUID> ids = new ArrayList<>();
+        AtomicInteger firstCalls = new AtomicInteger();
+        AtomicInteger secondCalls = new AtomicInteger();
+        CountDownLatch never = new CountDownLatch(1);
+        // Each stands for one process with its own workers.
+        OutboxProcessor first = usersProcessor(() -> {
+            firstCalls.incrementAndGet();
+            awaitLatch(never);
+        });
+        OutboxProcessor second = usersProcessor(secondCalls::incrementAndGet);
+        try {
+            ids.addAll(insertUsersOutboxRowsInOneCommit(1));
+            assertEquals(1, first.processBatch());
+            // Nothing renews the lease yet. The process does not dispatch its own message again when it ends.
+            jdbcTemplate.update("UPDATE users.outbox_messages SET next_attempt_on_utc = now() WHERE id = ?", ids.getFirst());
+            assertEquals(1, first.processBatch());
+            first.start();
+            second.start();
+            // Longer than the first lease, so it must have been renewed.
+            Thread.sleep(6000);
+            assertEquals(1, firstCalls.get());
+            assertEquals(0, secondCalls.get());
+
+            first.close();
+            awaitUsersOutboxRowsProcessed(ids);
+            assertEquals(1, firstCalls.get());
+            assertEquals(1, secondCalls.get());
+        } finally {
+            never.countDown();
+            first.close();
+            second.close();
+            deleteUsersOutboxRows(ids);
+            workers.forEach(OutboxProcessor::start);
+        }
+    }
+
+    private OutboxProcessor usersProcessor(Runnable handle) {
+        IDomainEventHandler<UserRegisteredDomainEvent> handler = new IDomainEventHandler<>() {
+            public Class<UserRegisteredDomainEvent> eventType() { return UserRegisteredDomainEvent.class; }
+            public void handle(UserRegisteredDomainEvent item) { handle.run(); }
+        };
+        return new OutboxProcessor(UsersSchemaMigration.SCHEMA, "users-lease-test", jdbcTemplate, transactionTemplate,
+                new OutboxWakeupSignal(), outboxSerializer, outboxTracker, new OutboxOptions(10, 0, 7, 1, 2),
+                List.of(handler));
     }
 
     @Test

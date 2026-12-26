@@ -63,10 +63,11 @@ PATIENCE_SECONDS = 1.0
 SHORT_PATIENCE_SECONDS = 0.025
 # Bounds the messages that finish on their own, per module. At the limit the workers wait again.
 MAX_LEFT = 1000
-# No other worker claims a left message during its lease, which is renewed until the message is finished. If the
-# process dies, the message is dispatched again when the lease ends.
-LEASE_SECONDS = 30.0
-LEASE_INTERVAL_SECONDS = 10.0
+# No other process claims a left message during its lease, which is renewed until the message is finished. If the
+# process dies, the message is dispatched again when the lease ends. A normal stop gives the leases back.
+LEASE_SECONDS = 5.0
+LEASE_INTERVAL_SECONDS = 1.0
+RELEASE_TIMEOUT_SECONDS = 2.0
 
 
 def next_outbox_attempt(attempts: int, age_seconds: float, retry_delay_seconds: float) -> tuple[int, float]:
@@ -114,7 +115,7 @@ class OutboxProcessor:
         self._tasks: list[asyncio.Task[None]] = []
         self._busy = 0
         # The messages that finish on their own.
-        self._left: set[asyncio.Task[None]] = set()
+        self._left: dict[UUID, asyncio.Task[None]] = {}
 
     @property
     def module_name(self) -> str:
@@ -130,13 +131,27 @@ class OutboxProcessor:
                 asyncio.create_task(self._loop(index), name=f"outbox-{self._db.schema_name}-{index}")
                 for index in range(self._options.workers)
             ]
+            self._tasks.append(asyncio.create_task(self._renew_leases(), name=f"leases-{self._db.schema_name}"))
 
     async def stop(self) -> None:
-        for tasks in (self._tasks, self._left):
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            tasks.clear()
+        """Stops the workers and gives back the leases, so another process can dispatch the messages that were still
+        being handled at once."""
+        tasks, self._tasks = self._tasks, []
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if self._left:
+            try:
+                async with asyncio.timeout(RELEASE_TIMEOUT_SECONDS), self._db.pool.connection() as conn:
+                    await self._lease(conn, list(self._left), 0)
+            except Exception as exc:
+                logger.warning(
+                    "Giving back the leases of slow outbox messages in %s failed: %s", self._db.db_context_name, exc
+                )
+        left = list(self._left.values())
+        for task in left:
+            task.cancel()
+        await asyncio.gather(*left, return_exceptions=True)
 
     async def process_pending(self) -> None:
         """Dispatches batches until one comes back short: a batch that was not full left nothing due, so
@@ -168,7 +183,7 @@ class OutboxProcessor:
                 outcomes, left = await self._dispatch_all(rows, handled_before)
                 await self._complete_batch(conn, outcomes)
                 if left:
-                    await self._lease(conn, left)
+                    await self._lease(conn, left, LEASE_SECONDS)
                 return len(rows)
         finally:
             self._busy -= 1
@@ -282,6 +297,9 @@ class OutboxProcessor:
         """Dispatches one message and waits for it, but not longer than its patience. A message that takes longer
         keeps running and writes its own outcome; this returns None. With a `dispatch_concurrency` of 1 the
         messages are handled in order, so the next one always waits."""
+        if row["id"] in self._left:
+            # Its lease ended because it could not be renewed, but this process still handles it.
+            return None
         if self._options.dispatch_concurrency == 1:
             return await self._dispatch(row, handled_before)
         dispatch = asyncio.create_task(self._dispatch(row, handled_before))
@@ -300,44 +318,54 @@ class OutboxProcessor:
                 row["type"],
                 self._db.db_context_name,
             )
-        finish = asyncio.create_task(self._finish_left(row["id"], dispatch))
-        self._left.add(finish)
-        finish.add_done_callback(self._left.discard)
+        message_id = row["id"]
+        finish = asyncio.create_task(self._finish_left(message_id, dispatch))
+        self._left[message_id] = finish
+        finish.add_done_callback(lambda _: self._left.pop(message_id, None))
         return None
 
     async def _finish_left(self, message_id: UUID, dispatch: asyncio.Task[_DispatchOutcome]) -> None:
-        """Waits for a message that no batch waits for and writes its outcome. If a write fails, the message is
+        """Waits for a message that no batch waits for and writes its outcome. If the write fails, the message is
         dispatched again when its lease ends."""
         try:
-            while True:
-                finished, _ = await asyncio.wait({dispatch}, timeout=LEASE_INTERVAL_SECONDS)
-                try:
-                    async with self._db.pool.connection() as conn, conn.transaction():
-                        if finished:
-                            # The batch that claimed the message may still hold its row. The update waits for
-                            # that commit.
-                            await self._complete_batch(conn, [dispatch.result()])
-                        else:
-                            await self._lease(conn, [message_id])
-                except Exception as exc:
-                    logger.error(
-                        "Writing the state of slow outbox message %s in %s failed: %s",
-                        message_id,
-                        self._db.db_context_name,
-                        exc,
-                    )
-                if finished:
-                    return
+            outcome = await dispatch
+            async with self._db.pool.connection() as conn, conn.transaction():
+                # The batch that claimed the message may still hold its row. The update waits for that commit.
+                await self._complete_batch(conn, [outcome])
         except asyncio.CancelledError:
             dispatch.cancel()
             await asyncio.gather(dispatch, return_exceptions=True)
             raise
+        except Exception as exc:
+            logger.error(
+                "Writing the outcome of slow outbox message %s in %s failed: %s",
+                message_id,
+                self._db.db_context_name,
+                exc,
+            )
 
-    async def _lease(self, conn: Any, message_ids: list[UUID]) -> None:
+    async def _renew_leases(self) -> None:
+        """Keeps other processes from claiming the messages that finish on their own, with one statement for all of
+        them."""
+        while True:
+            await asyncio.sleep(LEASE_INTERVAL_SECONDS)
+            if not self._left:
+                continue
+            try:
+                async with self._db.pool.connection() as conn:
+                    await self._lease(conn, list(self._left), LEASE_SECONDS)
+            except Exception as exc:
+                logger.warning(
+                    "Renewing the leases of slow outbox messages in %s failed: %s", self._db.db_context_name, exc
+                )
+
+    async def _lease(self, conn: Any, message_ids: list[UUID], seconds: float) -> None:
+        # Skips a message that a batch or its own outcome is writing at this moment: both set what comes next.
         await conn.execute(
             f"UPDATE {self._messages} SET next_attempt_on_utc = clock_timestamp() + make_interval(secs => %s) "
-            "WHERE id = ANY(%s::uuid[]) AND processed_on_utc IS NULL",
-            (LEASE_SECONDS, message_ids),
+            f"WHERE id IN (SELECT id FROM {self._messages} WHERE id = ANY(%s::uuid[]) AND processed_on_utc IS NULL "
+            "FOR UPDATE SKIP LOCKED)",
+            (seconds, message_ids),
         )
 
     async def _complete_batch(self, conn: Any, outcomes: list[_DispatchOutcome]) -> None:

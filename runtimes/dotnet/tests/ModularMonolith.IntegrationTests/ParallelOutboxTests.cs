@@ -327,7 +327,7 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
             Assert.Equal(slow, await connection.ExecuteScalarAsync<int>(
                 """
                 SELECT COUNT(*) FROM relay.outbox_messages
-                WHERE processed_on_utc IS NULL AND attempt_count = 0 AND next_attempt_on_utc > now() + interval '5 seconds'
+                WHERE processed_on_utc IS NULL AND attempt_count = 0 AND next_attempt_on_utc > now() + interval '2 seconds'
                 """));
             Assert.True(host.Services.GetRequiredService<OutboxActivityTracker>().IsBusy);
 
@@ -341,6 +341,54 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
         {
             release.TrySetResult();
             await host.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OnlyAStoppedProcess_GivesUpASlowMessage()
+    {
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Probe firstProbe = new(1, requireOverlap: false) { BeforeRelay = (_, _) => release.Task };
+        Probe secondProbe = new(1, requireOverlap: false);
+        using IHost first = await StartHostAsync(firstProbe, outboxWorkers: 1, consumerConcurrency: 2);
+        IHost? second = null;
+
+        try
+        {
+            await EmitAsync(first, 1);
+            await using NpgsqlConnection connection = await first.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
+            using CancellationTokenSource timeout = new(TestTimeout);
+            while (await connection.ExecuteScalarAsync<int>(
+                "SELECT COUNT(*) FROM relay.outbox_messages WHERE next_attempt_on_utc > now() + interval '2 seconds'") == 0)
+            {
+                await Task.Delay(20, timeout.Token);
+            }
+
+            // The poll finds the message due before the lease is renewed, but the process still handles it.
+            await connection.ExecuteAsync("UPDATE relay.outbox_messages SET next_attempt_on_utc = now()");
+            first.Services.GetRequiredService<OutboxWakeupSignal<RelayDbContext>>().Pulse();
+            await Task.Delay(200, timeout.Token);
+            second = await StartHostAsync(secondProbe, outboxWorkers: 1, consumerConcurrency: 2);
+
+            // Longer than the first lease, so it must have been renewed.
+            await Task.Delay(TimeSpan.FromSeconds(6), CancellationToken.None);
+            Assert.Equal(1, Assert.Single(firstProbe.Dispatched).Value);
+            Assert.Empty(secondProbe.Dispatched);
+
+            await first.StopAsync();
+            await WaitForEmptyOutboxAsync(second);
+            Assert.Equal(1, Assert.Single(firstProbe.Dispatched).Value);
+            Assert.Equal(1, Assert.Single(secondProbe.Dispatched).Value);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await first.StopAsync();
+            if (second is not null)
+            {
+                await second.StopAsync();
+                second.Dispose();
+            }
         }
     }
 

@@ -16,6 +16,8 @@ namespace ModularMonolith.Common.EventBus;
 /// </summary>
 public sealed class InMemoryEventBus : BackgroundService, IEventBus
 {
+    private const int MaxGroupSize = 16;
+
     private readonly EventBusSubscriptions _subscriptions;
     private readonly SubscriptionDispatcher _dispatcher;
     private readonly ILogger<InMemoryEventBus> _logger;
@@ -119,24 +121,50 @@ public sealed class InMemoryEventBus : BackgroundService, IEventBus
         }
     }
 
+    /// <summary>
+    /// A consumer whose subscription handles groups takes what is waiting in the channel, up to
+    /// <see cref="MaxGroupSize"/>, and commits it once. It never waits for more events to arrive, so a single event
+    /// is handled as soon as before.
+    /// </summary>
     private async Task ConsumeAsync(EventBusSubscription subscription, CancellationToken stoppingToken)
     {
-        await foreach (Delivery delivery in _channels[subscription.Name].Reader.ReadAllAsync(stoppingToken))
+        ChannelReader<Delivery> reader = _channels[subscription.Name].Reader;
+        List<Delivery> group = [];
+        await foreach (Delivery first in reader.ReadAllAsync(stoppingToken))
         {
+            group.Clear();
+            group.Add(first);
+            while (subscription.HandlesGroups && group.Count < MaxGroupSize && reader.TryRead(out Delivery? next))
+            {
+                group.Add(next);
+            }
+
             try
             {
                 stoppingToken.ThrowIfCancellationRequested();
-                bool delivered = await _dispatcher.DeliverAsync(
+                bool handledTogether = group.Count > 1 && await _dispatcher.TryDeliverGroupAsync(
                     subscription,
-                    delivery.Event,
-                    delivery.ProducerContext,
+                    [.. group.Select(d => (d.Event, d.ProducerContext))],
                     TransportName,
                     stoppingToken);
-                delivery.Receipt.TrySetResult(delivered);
+
+                foreach (Delivery delivery in group)
+                {
+                    delivery.Receipt.TrySetResult(handledTogether || await _dispatcher.DeliverAsync(
+                        subscription,
+                        delivery.Event,
+                        delivery.ProducerContext,
+                        TransportName,
+                        stoppingToken));
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
-                delivery.Receipt.TrySetCanceled(stoppingToken);
+                foreach (Delivery delivery in group)
+                {
+                    delivery.Receipt.TrySetCanceled(stoppingToken);
+                }
+
                 throw;
             }
         }

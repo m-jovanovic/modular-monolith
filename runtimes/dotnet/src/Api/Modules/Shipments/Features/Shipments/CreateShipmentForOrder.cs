@@ -29,9 +29,8 @@ internal sealed class CreateShipmentForOrderCommandHandler(
         return await db.Session.InTransactionAsync(
             async () =>
             {
-                await db.LockOrderAsync(command.OrderId, cancellationToken);
                 (bool wasCancelled, Guid? existingShipmentId) =
-                    await db.GetOrderStateAsync(command.OrderId, cancellationToken);
+                    await db.LockOrderAndGetStateAsync(command.OrderId, cancellationToken);
                 if (wasCancelled)
                 {
                     return Result.Success(Guid.Empty);
@@ -62,9 +61,13 @@ internal sealed class CreateShipmentForOrderCommandHandler(
 }
 
 internal sealed class OrderStockReservedIntegrationEventHandler(
-    CreateShipmentForOrderCommandHandler handler)
-    : IntegrationEventHandler<OrderStockReservedIntegrationEvent>
+    CreateShipmentForOrderCommandHandler handler,
+    ShipmentsDb db)
+    : GroupedIntegrationEventHandler<OrderStockReservedIntegrationEvent>
 {
+    public override Task LockAsync(IReadOnlyCollection<OrderStockReservedIntegrationEvent> integrationEvents, CancellationToken cancellationToken) =>
+        db.LockOrdersAsync([.. integrationEvents.Select(e => e.OrderId)], cancellationToken);
+
     public override async Task Handle(
         OrderStockReservedIntegrationEvent integrationEvent,
         CancellationToken cancellationToken = default)
