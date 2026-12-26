@@ -116,7 +116,7 @@ export class User extends Entity {
     this.props.lastName = trimmedLast;
 
     this.raise({
-      id: newUuid(),
+      id: newUuid(occurredOnUtc.getTime()),
       eventType: "Users.UserProfileUpdatedDomainEvent",
       occurredOnUtc,
       userId: this.props.id,
