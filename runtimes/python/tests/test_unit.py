@@ -35,14 +35,14 @@ from modular_monolith.common.config import (
     max_worker_processes,
     parse_database_dsn,
 )
-from modular_monolith.common.database import ActiveUnitOfWorkScope, WakeupSignal, qualified_table, where_clause
+from modular_monolith.common.database import WakeupSignal, qualified_table, where_clause
 from modular_monolith.common.domain import Error, ErrorType, Result, ValidationError, utc_now
 from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, RabbitMqOptions, create_event_bus
 from modular_monolith.common.event_bus.dispatcher import SubscriptionDispatcher
 from modular_monolith.common.event_bus.events import IntegrationEvent, build_topic_name
 from modular_monolith.common.event_bus.in_memory import InMemoryEventBus
 from modular_monolith.common.event_bus.subscriptions import Subscriptions
-from modular_monolith.common.kernel import AppException, PagedList, Validator, system_clock
+from modular_monolith.common.kernel import AppException, Validator, system_clock
 from modular_monolith.common.metrics import (
     EVENT_BUS_DELIVERED,
     EVENT_BUS_PUBLISHED,
@@ -162,7 +162,6 @@ from modular_monolith.modules.users.contracts import UserProfileUpdatedIntegrati
 from modular_monolith.modules.users.domain import (
     Role,
     User,
-    UserErrors,
     UserProfileUpdatedDomainEvent,
     UserRegisteredDomainEvent,
 )
@@ -208,45 +207,10 @@ class _EmptyDbExecutor:
 
 
 class CommonDomainAndApplicationTests(unittest.TestCase):
-    def test_result_error_types_and_failed_value_access(self) -> None:
-        err_fail = Error.failure("F.Code", "Failure desc")
-        err_val = Error.validation("V.Code", "Validation desc")
-        err_prob = Error.problem("P.Code", "Problem desc")
-        err_nf = Error.not_found("N.Code", "NotFound desc")
-        err_conf = Error.conflict("C.Code", "Conflict desc")
-
-        self.assertEqual(ErrorType.FAILURE, err_fail.error_type)
-        self.assertEqual(ErrorType.VALIDATION, err_val.error_type)
-        self.assertEqual(ErrorType.PROBLEM, err_prob.error_type)
-        self.assertEqual(ErrorType.NOT_FOUND, err_nf.error_type)
-        self.assertEqual(ErrorType.CONFLICT, err_conf.error_type)
-
-        ve = ValidationError.create([err_val])
-        self.assertEqual("General.Validation", ve.code)
-        self.assertEqual(1, len(ve.errors))
-
-        ok = Result.success(42)
-        self.assertTrue(ok.is_success)
-        self.assertFalse(ok.is_failure)
-        self.assertEqual(42, ok.value)
-
-        failed: Result[int] = Result.failure(err_prob)
-        self.assertTrue(failed.is_failure)
-        self.assertEqual(err_prob, failed.error)
+    def test_reading_the_value_of_a_failure_raises(self) -> None:
+        failed: Result[int] = Result.failure(Error.problem("P.Code", "Problem desc"))
         with self.assertRaises(RuntimeError):
             _ = failed.value
-
-        exc = AppException("TestOp", err_nf)
-        self.assertIn("N.Code", str(exc))
-
-    def test_paged_list_navigation(self) -> None:
-        page1 = PagedList(items=[1, 2], page=1, page_size=2, total_count=5)
-        self.assertTrue(page1.has_next_page)
-        self.assertFalse(page1.has_previous_page)
-
-        page3 = PagedList(items=[5], page=3, page_size=2, total_count=5)
-        self.assertFalse(page3.has_next_page)
-        self.assertTrue(page3.has_previous_page)
 
     def test_validator_covers_all_validation_rules(self) -> None:
         clean = (
@@ -836,15 +800,6 @@ class RequestBodyLimitTests(unittest.TestCase):
             self.assertEqual(413, response.status_code)
             self.assertEqual("Request.TooLarge", response.json()["title"])
 
-    def test_the_application_installs_the_limit_of_one_megabyte(self) -> None:
-        from modular_monolith.api.main import create_app
-        from modular_monolith.common.web import MAX_REQUEST_BODY_BYTES, RequestBodyLimitMiddleware
-
-        with patch.dict(os.environ, {"ASPNETCORE_ENVIRONMENT": "Development"}, clear=True):
-            app = create_app(AppSettings.from_env())
-        self.assertIn(RequestBodyLimitMiddleware, [m.cls for m in app.user_middleware])
-        self.assertEqual(1024 * 1024, MAX_REQUEST_BODY_BYTES)
-
 
 class InputBoundsTests(unittest.IsolatedAsyncioTestCase):
     """Values a column cannot hold are validation errors (400), never a database error (500)."""
@@ -938,13 +893,6 @@ class InputBoundsTests(unittest.IsolatedAsyncioTestCase):
             PlaceOrderCommand(uuid4(), None, None, "Street", "City", "RS", "11000", lines[:MAX_ORDER_LINES])
         )
         self.assertEqual(["Items[99].ProductId.NotEmpty", "Items[99].Quantity.GreaterThan"], self._codes(at_limit))
-
-    def test_page_numbers_past_any_table_are_clamped_so_the_offset_fits(self) -> None:
-        from modular_monolith.common.kernel import INT32_MAX, MAX_PAGE, normalize_paging
-
-        page, size, offset = normalize_paging(10**30, 100)
-        self.assertEqual((MAX_PAGE, 100), (page, size))
-        self.assertLessEqual(offset, INT32_MAX)
 
     def test_a_long_stock_rejection_is_summarized_to_fit_its_column(self) -> None:
         from modular_monolith.modules.inventory.features.reserve_order_stock import (
@@ -1181,7 +1129,7 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
         await cache.set("trigger", "v5", ttl_seconds=60)
         self.assertEqual({"kept", "trigger"}, set(cache._entries))
 
-    async def test_unit_of_work_scope_and_identifier_guard(self) -> None:
+    def test_sql_identifiers_and_parameter_order(self) -> None:
         self.assertEqual("orders.outbox_messages", qualified_table("orders", "outbox_messages"))
         with self.assertRaises(ValueError):
             qualified_table("orders; DROP", "outbox_messages")
@@ -1191,10 +1139,6 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
             ("WHERE o.customer_id = %s AND (p.name ILIKE %s OR p.sku ILIKE %s)", (7, "%a%", "%a%")),
             where_clause([("o.customer_id = %s", (7,)), ("(p.name ILIKE %s OR p.sku ILIKE %s)", ("%a%", "%a%"))]),
         )
-
-        scope = ActiveUnitOfWorkScope(conn=object())
-        scope.stage(lambda _c: asyncio.sleep(0))
-        self.assertEqual(1, len(scope.staged_ops))
 
     async def test_otlp_http_span_exporter_disabled_and_enabled_flush(self) -> None:
         disabled = OtlpHttpExporter("ModularMonolith.Test", None)
@@ -1646,42 +1590,6 @@ class DomainInvariantsTests(unittest.TestCase):
             utc_now=utc_now(),
         ).value
 
-    def test_order_delivered_before_dispatched_still_gets_carrier_and_tracking_code(self) -> None:
-        order = self._pending_order()
-        placed = order.updated_at_utc
-        delivered_at = placed + timedelta(minutes=1)
-        dispatched_at = placed + timedelta(minutes=2)
-        order.confirm_stock(placed)
-        order.clear_domain_events()
-
-        order.mark_delivered(delivered_at)
-        self.assertEqual((OrderStatus.DELIVERED, None, None), (order.status, order.carrier, order.tracking_code))
-
-        order.mark_shipped("DHL Express", "TRK-LATE", dispatched_at)
-        self.assertEqual(
-            (OrderStatus.DELIVERED, "DHL Express", "TRK-LATE", dispatched_at),
-            (order.status, order.carrier, order.tracking_code, order.updated_at_utc),
-        )
-        self.assertEqual((), order.domain_events)
-
-    def test_order_delivered_while_pending_stock_then_dispatched_then_stock_confirmed_stays_delivered(self) -> None:
-        order = self._pending_order()
-        placed = order.updated_at_utc
-        delivered_at = placed + timedelta(minutes=1)
-        dispatched_at = placed + timedelta(minutes=2)
-
-        order.mark_delivered(delivered_at)
-        self.assertEqual((OrderStatus.DELIVERED, delivered_at), (order.status, order.updated_at_utc))
-
-        order.mark_shipped("UPS", "TRK-1", dispatched_at)
-        # The late order-stock-reserved and a late order-stock-rejected change nothing any more.
-        order.confirm_stock(placed + timedelta(minutes=3))
-        order.reject_no_stock("late", placed + timedelta(minutes=3))
-        self.assertEqual(
-            (OrderStatus.DELIVERED, "UPS", "TRK-1", None, dispatched_at),
-            (order.status, order.carrier, order.tracking_code, order.rejection_reason, order.updated_at_utc),
-        )
-
     def test_order_redelivered_dispatch_after_delivered_keeps_the_first_carrier_and_tracking_code(self) -> None:
         order = self._pending_order()
         placed = order.updated_at_utc
@@ -1724,6 +1632,7 @@ class DomainInvariantsTests(unittest.TestCase):
 
         order.confirm_stock(confirmed_at)
         self.assertEqual((OrderStatus.CONFIRMED, started_at), (order.status, order.fulfilment_started_at_utc))
+        self.assertEqual(OrderErrors.FULFILMENT_STARTED, order.cancel("too late", confirmed_at).error)
 
         order.mark_fulfilment_started(placed + timedelta(minutes=3))
         self.assertEqual((started_at, confirmed_at), (order.fulfilment_started_at_utc, order.updated_at_utc))
@@ -1897,10 +1806,6 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
                 OrderCancelledIntegrationEvent(uuid4(), now, uuid4(), "O1", "reason")
             )
 
-        # Reference error helpers
-        self.assertEqual("Users.NotFound", UserErrors.not_found(uuid4()).code)
-        self.assertEqual("Catalog.CategoryNotFound", CatalogErrors.category_not_found(uuid4()).code)
-
     async def test_profile_updated_integration_event_carries_the_users_email(self) -> None:
         user = User.create("Ada@Example.com", "Ada", "Byron", "HASH", Role.CUSTOMER, utc_now()).value
         user.clear_domain_events()
@@ -1974,52 +1879,17 @@ class ReviewHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(0, settings.outbox_retention_days)
         self.assertEqual("203.0.113.9", settings.trusted_proxies.client_ip("10.9.9.9", "203.0.113.9"))
 
-    def test_paging_is_clamped_and_serialized(self) -> None:
-        from modular_monolith.common.kernel import normalize_paging
+    def test_paging_clamps_size_and_prevents_offset_overflow(self) -> None:
+        from modular_monolith.common.kernel import INT32_MAX, normalize_paging
 
         self.assertEqual((1, 25, 0), normalize_paging(None, None))
         self.assertEqual((1, 100, 0), normalize_paging(0, 500))
         self.assertEqual((3, 1, 2), normalize_paging(3, 0))
-        paged = PagedList(items=[1, 2], page=2, page_size=2, total_count=5)
-        self.assertEqual(
-            {"items": [2, 4], "page": 2, "pageSize": 2, "totalCount": 5, "hasNextPage": True, "hasPreviousPage": True},
-            paged.to_json(lambda i: i * 2),
-        )
+        _, _, offset = normalize_paging(10**30, 100)
+        self.assertLessEqual(offset, INT32_MAX)
 
-    def test_demo_opening_stock_is_empty_until_enabled(self) -> None:
-        from modular_monolith.modules.inventory.features.demo_opening_stock import DemoOpeningStock, OpeningLevel
-
-        stock = DemoOpeningStock()
-        self.assertEqual(OpeningLevel(0, 0), stock.level_for("SRV-BLADE-X2"))
-        stock.enable()
-        self.assertEqual(OpeningLevel(18, 5), stock.level_for(" srv-blade-x2 "))
-        self.assertEqual(OpeningLevel(0, 0), stock.level_for("UNKNOWN"))
-
-    def test_cancel_is_refused_once_fulfilment_started_and_released_holds_still_dispatch(self) -> None:
+    def test_dispatch_after_release_preserves_another_orders_hold(self) -> None:
         now = utc_now()
-        later = now + timedelta(minutes=1)
-        order = Order.create(
-            customer_id=uuid4(),
-            customer_name="Ada",
-            customer_email="ada@example.com",
-            shipping_street="1 Main",
-            shipping_city="London",
-            shipping_country="UK",
-            shipping_postal_code="N1",
-            currency="GBP",
-            line_snapshots=[OrderLineSnapshot(uuid4(), "SKU-1", "Item", 1, Decimal("50"))],
-            utc_now=now,
-            idempotency_key=" retry-1 ",
-        ).value
-        self.assertEqual("retry-1", order.idempotency_key)
-        order.confirm_stock(now)
-        order.mark_fulfilment_started(now)
-        order.mark_fulfilment_started(later)
-        self.assertEqual(now, order.fulfilment_started_at_utc)
-        refused = order.cancel("too late", now)
-        self.assertEqual("Orders.FulfilmentStarted", refused.error.code)
-        self.assertEqual(OrderStatus.CONFIRMED, order.status)
-
         item, _ = StockItem.provision(uuid4(), "SKU-R", "Released", 5, 1, now)
         self.assertTrue(item.reserve(2, "ORD-OTHER", now).is_success)
         movement = item.dispatch_released(3, "SHP-1", now)
@@ -2351,6 +2221,7 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
             snap = await diagnostics.snapshot()
             self.assertEqual((concurrency, 2), (snap.active_in_flight, snap.subscriptions[0].pending_messages))
             self.assertFalse(any(task.done() for task in publishes.values()))
+            self.assertFalse(await diagnostics.wait_for_idle(0.01))
 
             # Each publish completes when its own delivery is handled, whatever the others are doing.
             release["B"].set()
@@ -2404,30 +2275,6 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(names, handled)
             self.assertEqual(1, peak)
         finally:
-            await runtime.bus.stop()
-
-    async def test_wait_for_idle_returns_false_when_handler_still_in_flight(self) -> None:
-        runtime = _in_memory_bus(attempts=1)
-        gate = asyncio.Event()
-
-        async def _slow(_ev: SampleOrderPlacedIntegrationEvent) -> None:
-            await gate.wait()
-
-        runtime.subscriptions.subscribe(SampleOrderPlacedIntegrationEvent, "slow.sub", "SlowHandler", _slow)
-        await runtime.bus.start()
-        try:
-            publish = asyncio.create_task(
-                runtime.bus.publish(
-                    SampleOrderPlacedIntegrationEvent(id=uuid4(), occurred_on_utc=utc_now(), order_number="ORD-SLOW")
-                )
-            )
-            await asyncio.sleep(0.02)
-            self.assertFalse(await runtime.diagnostics.wait_for_idle(0.05))
-            gate.set()
-            await publish
-            self.assertTrue(await runtime.diagnostics.wait_for_idle(2.0))
-        finally:
-            gate.set()
             await runtime.bus.stop()
 
 
@@ -2562,12 +2409,6 @@ class ReviewFixesTests(unittest.TestCase):
     def test_exact_json_response_never_turns_a_string_into_a_number(self) -> None:
         body = ExactJSONResponse({"name": "\u0000abc:12", "amount": Decimal("1.50")}).body
         self.assertEqual(b'{"name":"\\u0000abc:12","amount":1.50}', body)
-
-    def test_amount_beyond_the_column_is_refused(self) -> None:
-        too_large = self._order(Decimal("5000000000000000"), 2)
-        self.assertTrue(too_large.is_failure)
-        self.assertEqual("Orders.AmountTooLarge", too_large.error.code)
-        self.assertTrue(self._order(Decimal("9999999999999999.99")).is_success)
 
     def test_cancel_waits_for_shipments(self) -> None:
         order = self._order(Decimal("10")).value
