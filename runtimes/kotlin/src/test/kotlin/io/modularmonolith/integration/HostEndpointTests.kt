@@ -27,7 +27,12 @@ class HostEndpointTests {
     private lateinit var app: HostFixture
 
     @BeforeAll
-    fun start(): Unit = runBlocking { app = HostFixture().start() }
+    fun start(): Unit = runBlocking {
+        app = HostFixture(
+            "OTEL_EXPORTER_OTLP_ENDPOINT" to "http://collector:4317",
+            "OTEL_EXPORTER_OTLP_PROTOCOL" to "grpc",
+        ).start()
+    }
 
     @AfterAll
     fun stop() = app.close()
@@ -44,6 +49,8 @@ class HostEndpointTests {
         assertEquals("in-memory", architecture.text("messagingTransport"))
         assertContains(architecture.body, "\"moduleName\":\"Catalog\",\"schemaName\":\"catalog\",\"dbContext\":\"CatalogDbContext\"")
         assertContains(architecture.body, "\"oidcAuthority\":null")
+        assertEquals("false", architecture.json.jsonObject.getValue("openTelemetry").jsonObject
+            .getValue("otlpExporterEnabled").jsonPrimitive.content)
         val personas = app.call("GET", "/api/system/demo-personas").expect(200).json.jsonArray
         assertEquals("Admin", personas.first().jsonObject.getValue("role").jsonPrimitive.content)
     }

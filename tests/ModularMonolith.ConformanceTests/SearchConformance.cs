@@ -112,7 +112,9 @@ public sealed partial class PolyglotRuntimeConformanceTests
         }
 
         Assert.All(await FindAsync(runtime, anonClient, "/api/inventory/stock?lowStockOnly=true", sku), s => Assert.True(s.GetProperty("isLowStock").GetBoolean()));
-        foreach (string term in new[] { sku.ToLowerInvariant(), product.ToUpperInvariant(), $" {supplier.ToLowerInvariant()} ", $"PO-{purchaseId[..8].ToUpperInvariant()}" })
+        string prefix = $"PO-{purchaseId[..8].ToUpperInvariant()}";
+        string label = $"{prefix}-{purchaseId[^8..].ToUpperInvariant()}";
+        foreach (string term in new[] { sku.ToLowerInvariant(), product.ToUpperInvariant(), $" {supplier.ToLowerInvariant()} ", prefix, label })
         {
             Assert.Contains(
                 await FindAsync(runtime, warehouse, "/api/inventory/purchase-orders", term),

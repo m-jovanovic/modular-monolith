@@ -56,7 +56,8 @@ private fun operation(route: ApiRoute) = buildJsonObject {
         putJsonArray("security") { addJsonObject { putJsonArray("bearer") {} } }
     }
     putJsonObject("responses") {
-        putJsonObject("default") { put("description", "The result, or problem details.") }
+        putJsonObject("2XX") { put("description", "Success") }
+        putJsonObject("default") { put("description", "Problem details") }
     }
 }
 

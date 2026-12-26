@@ -153,7 +153,7 @@ class InventoryQueries(private val database: Database) {
         }
         if (search != null) {
             filters.add(
-                "(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8)) " +
+                "(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8) || '-' || right(p.id::text, 8)) " +
                     "COLLATE pg_c_utf8 ILIKE ?",
                 "%$search%",
             )

@@ -123,7 +123,7 @@ class SystemEndpoints(
             oidcAuthority = config.oidc.authority.takeIf { config.isOidc },
         ),
         openTelemetry = Architecture.OpenTelemetry(
-            config.telemetry.isEndpointConfigured, listOf("Traces", "Metrics", "Logs"),
+            config.telemetry.tracesUrl != null, listOf("Traces", "Metrics", "Logs"),
         ),
         modules = modules.sortedBy { it.name }
             .map { Architecture.ModuleInfo(it.name, it.schema, "${it.name}DbContext") },
