@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,13 +30,37 @@ const (
 )
 
 // Argon2idPasswordHasher implements cross-runtime Argon2id PHC hashing (the only supported password hash format).
-type Argon2idPasswordHasher struct{}
-
-func NewArgon2idPasswordHasher() *Argon2idPasswordHasher {
-	return &Argon2idPasswordHasher{}
+//
+// One hash needs 19 MiB and a core for tens of milliseconds, so the hasher runs a limited number at once. A burst of
+// sign-ins waits for a slot, holding neither memory nor a database connection, instead of allocating all at once.
+type Argon2idPasswordHasher struct {
+	slots chan struct{}
 }
 
-func (h *Argon2idPasswordHasher) Hash(password string) (string, error) {
+func NewArgon2idPasswordHasher() *Argon2idPasswordHasher {
+	// With a hash on every processor, a new request waits up to 10 ms for the scheduler to preempt one: leave one free.
+	// main adds a processor for this, so a hash can still run on every core.
+	return &Argon2idPasswordHasher{slots: make(chan struct{}, max(1, runtime.GOMAXPROCS(0)-1))}
+}
+
+// acquire waits for a slot, or until ctx is cancelled. A hash that has started always runs to its end.
+func (h *Argon2idPasswordHasher) acquire(ctx context.Context) error {
+	select {
+	case h.slots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (h *Argon2idPasswordHasher) release() { <-h.slots }
+
+func (h *Argon2idPasswordHasher) Hash(ctx context.Context, password string) (string, error) {
+	if err := h.acquire(ctx); err != nil {
+		return "", err
+	}
+	defer h.release()
+
 	salt := make([]byte, argon2SaltSize)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
@@ -56,8 +81,13 @@ func (h *Argon2idPasswordHasher) HashWithSalt(password string, salt []byte) stri
 	)
 }
 
-func (h *Argon2idPasswordHasher) Verify(password, encodedHash string) bool {
-	return verifyArgon2idPHC(password, encodedHash)
+func (h *Argon2idPasswordHasher) Verify(ctx context.Context, password, encodedHash string) (bool, error) {
+	if err := h.acquire(ctx); err != nil {
+		return false, err
+	}
+	defer h.release()
+
+	return verifyArgon2idPHC(password, encodedHash), nil
 }
 
 func verifyArgon2idPHC(password, encodedHash string) bool {

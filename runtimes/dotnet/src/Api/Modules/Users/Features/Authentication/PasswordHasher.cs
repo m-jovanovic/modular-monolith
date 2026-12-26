@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -13,6 +14,20 @@ internal static class PasswordHasher
     private const int Argon2MemoryKiB = 19_456;
     private const int Argon2Iterations = 2;
     private const int Argon2Parallelism = 1;
+
+    private static readonly HashingThreads Threads = new(Environment.ProcessorCount);
+
+    /// <summary><see cref="Hash"/> for request handlers.</summary>
+    public static Task<string> HashAsync(string password, CancellationToken cancellationToken) =>
+        RunAsync(Threads, () => Hash(password), cancellationToken);
+
+    /// <summary><see cref="Verify"/> for request handlers.</summary>
+    public static Task<bool> VerifyAsync(string password, string passwordHash, CancellationToken cancellationToken) =>
+        RunAsync(Threads, () => Verify(password, passwordHash), cancellationToken);
+
+    /// <summary>A cancelled hash is skipped when its turn comes. One that has started runs to its end.</summary>
+    internal static Task<T> RunAsync<T>(HashingThreads threads, Func<T> work, CancellationToken cancellationToken) =>
+        Task.Factory.StartNew(work, cancellationToken, TaskCreationOptions.RunContinuationsAsynchronously, threads);
 
     public static string Hash(string password)
     {
@@ -179,4 +194,37 @@ internal static class PasswordHasher
     /// <summary>Test hook: the native path.</summary>
     internal static byte[] DeriveArgon2idNative(string password, byte[] salt, int memoryKiB, int iterations, int hashSize) =>
         DeriveArgon2id(password, salt, memoryKiB, iterations, 1, hashSize);
+}
+
+/// <summary>
+/// The threads that compute password hashes. One hash takes 19 MiB and tens of milliseconds of CPU, so on the thread
+/// pool a burst of sign-ins would hold every thread while all other requests wait. Here the operating system schedules
+/// the hashes next to the pool, their number is limited, and a sign-in that waits holds no thread. The threads are
+/// kept because a new one for each hash makes sign-ins about 20% slower.
+/// </summary>
+internal sealed class HashingThreads : TaskScheduler
+{
+    private readonly BlockingCollection<Task> _waiting = [];
+
+    public HashingThreads(int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            new Thread(RunHashes) { IsBackground = true, Name = $"argon2id-{i}" }.Start();
+        }
+    }
+
+    protected override void QueueTask(Task task) => _waiting.Add(task);
+
+    protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
+
+    protected override IEnumerable<Task> GetScheduledTasks() => _waiting.ToArray();
+
+    private void RunHashes()
+    {
+        foreach (Task hash in _waiting.GetConsumingEnumerable())
+        {
+            TryExecuteTask(hash);
+        }
+    }
 }
