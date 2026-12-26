@@ -222,7 +222,7 @@ describe('workspace account and navigation', () => {
       ? jsonResponse({ authentication: { mode: 'Oidc', oidcAuthority: 'https://issuer.test' } }) : undefined);
     try {
       await boot();
-      expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('access_denied');
+      expect(within(await screen.findByRole('dialog')).getByRole('alert')).toHaveTextContent('access_denied');
       expect(localStorage.getItem(SESSION_KEY)).toBeNull();
       // A refresh must not replay the used callback.
       expect(window.location.search).toBe('');
@@ -240,7 +240,7 @@ describe('workspace account and navigation', () => {
     installFetchMock(url => url === '/api/system/architecture'
       ? jsonResponse({ authentication: { mode: 'Oidc' } }) : undefined);
     await boot();
-    const dialog = within(screen.getByRole('dialog'));
+    const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByRole('alert')).toHaveTextContent('Missing identity provider authority.');
     click('Sign in');
     expect(await dialog.findByRole('alert')).toHaveTextContent('Missing identity provider authority.');
