@@ -149,7 +149,11 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 	}
 
 	// A value that cannot be read stops startup and names the setting.
-	for key, bad := range map[string]string{"Database__ApplyMigrationsOnStartup": "notabool", "EventBus__ChannelCapacity": "1.5"} {
+	for key, bad := range map[string]string{
+		"Database__ApplyMigrationsOnStartup":       "notabool",
+		"EventBus__ChannelCapacity":                "1.5",
+		"Authentication__Oidc__AutoProvisionUsers": "flase",
+	} {
 		t.Setenv(key, bad)
 		if _, err := common.LoadConfigFromEnv(); err == nil || !strings.Contains(err.Error(), key) {
 			t.Fatalf("expected %s=%s to be refused by name, got %v", key, bad, err)

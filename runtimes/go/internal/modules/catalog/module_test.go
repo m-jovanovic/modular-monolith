@@ -78,6 +78,15 @@ func TestInterruptedDemoCatalogSeedResumesWithoutRewritingData(t *testing.T) {
 	if _, err := pool.Exec(ctx, "INSERT INTO catalog.categories (id, slug, name, description, created_at_utc) VALUES ($1,'compute-nodes','Customized','',now())", id); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(ctx, "ALTER TABLE catalog.products ADD CONSTRAINT reject_demo CHECK (sku <> 'GPU-MOD-H200')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mod.SeedDemoCatalog(ctx); err == nil {
+		t.Fatal("a product write failure must stop seeding")
+	}
+	if _, err := pool.Exec(ctx, "ALTER TABLE catalog.products DROP CONSTRAINT reject_demo"); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if err := mod.SeedDemoCatalog(ctx); err != nil {
 			t.Fatal(err)

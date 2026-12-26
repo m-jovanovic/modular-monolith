@@ -442,40 +442,71 @@ pub fn unix_time_nanos() -> u64 {
         .unwrap_or(0)
 }
 
-/// Records a producer span for a publish and returns the traceparent subscribers continue from.
-pub fn record_publish_span(
-    sink: Option<&SpanSink>,
-    parent: &W3cTraceContext,
-    transport: &str,
-    topic: &str,
-    event_id: uuid::Uuid,
-    subscriber_count: usize,
-) -> String {
-    let (ctx, parent_span_id) = parent.child_span();
-    let traceparent = ctx.to_traceparent();
-    if let Some(sink) = sink {
-        let now = unix_time_nanos();
-        sink.record_span(RecordedSpan {
-            trace_id: ctx.trace_id,
-            span_id: ctx.span_id,
-            parent_span_id: Some(parent_span_id),
-            name: format!("publish {topic}"),
-            kind: SpanKind::Producer,
-            start_time_unix_nano: now,
-            end_time_unix_nano: now,
-            status_error: None,
-            attributes: vec![
-                ("messaging.system".into(), transport.to_string()),
-                ("messaging.destination.name".into(), topic.to_string()),
-                ("messaging.message.id".into(), event_id.to_string()),
-                (
-                    "messaging.destination.subscription.count".into(),
-                    subscriber_count.to_string(),
-                ),
-            ],
+/// Subscribers need the span ID before publication, but the outcome is known only after the receipt.
+pub(crate) struct PublishSpan<'a> {
+    pub traceparent: String,
+    recording: Option<(&'a SpanSink, RecordedSpan)>,
+}
+
+impl<'a> PublishSpan<'a> {
+    pub fn start(
+        sink: Option<&'a SpanSink>,
+        parent: &W3cTraceContext,
+        transport: &str,
+        topic: &str,
+        event_id: uuid::Uuid,
+        subscriber_count: usize,
+    ) -> Self {
+        let (ctx, parent_span_id) = parent.child_span();
+        let traceparent = ctx.to_traceparent();
+        let recording = sink.map(|sink| {
+            (
+                sink,
+                RecordedSpan {
+                    trace_id: ctx.trace_id,
+                    span_id: ctx.span_id,
+                    parent_span_id: Some(parent_span_id),
+                    name: format!("publish {topic}"),
+                    kind: SpanKind::Producer,
+                    start_time_unix_nano: unix_time_nanos(),
+                    end_time_unix_nano: 0,
+                    status_error: None,
+                    attributes: vec![
+                        ("messaging.system".into(), transport.to_string()),
+                        ("messaging.destination.name".into(), topic.to_string()),
+                        ("messaging.message.id".into(), event_id.to_string()),
+                        (
+                            "messaging.destination.subscription.count".into(),
+                            subscriber_count.to_string(),
+                        ),
+                    ],
+                },
+            )
         });
+        Self {
+            traceparent,
+            recording,
+        }
     }
-    traceparent
+
+    pub fn finish(mut self, result: crate::domain::AppResult<()>) -> crate::domain::AppResult<()> {
+        if let Some((sink, mut span)) = self.recording.take() {
+            span.end_time_unix_nano = unix_time_nanos();
+            span.status_error = result.as_ref().err().map(|error| error.code.clone());
+            sink.record_span(span);
+        }
+        result
+    }
+}
+
+impl Drop for PublishSpan<'_> {
+    fn drop(&mut self) {
+        if let Some((sink, mut span)) = self.recording.take() {
+            span.end_time_unix_nano = unix_time_nanos();
+            span.status_error = Some("Publish cancelled".into());
+            sink.record_span(span);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -586,10 +617,15 @@ mod tests {
 
             let sink = SpanSink::in_memory();
             let parent = W3cTraceContext::generate_root();
-            let child =
-                record_publish_span(Some(&sink), &parent, "in-memory", "t", uuid::Uuid::nil(), 2);
-            assert!(child.contains(&parent.trace_id));
-            assert_eq!(sink.recorded()[0].kind, SpanKind::Producer);
+            let pending =
+                PublishSpan::start(Some(&sink), &parent, "in-memory", "t", uuid::Uuid::nil(), 2);
+            assert!(pending.traceparent.contains(&parent.trace_id));
+            assert!(sink.recorded().is_empty());
+            drop(pending);
+            assert_eq!(
+                sink.recorded()[0].status_error.as_deref(),
+                Some("Publish cancelled")
+            );
 
             assert!(SpanSink::otlp_http("svc".into(), "   ", Duration::from_secs(60)).is_none());
         }

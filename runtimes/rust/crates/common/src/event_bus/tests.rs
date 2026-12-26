@@ -250,7 +250,16 @@ async fn in_memory_routes_by_topic_retries_and_replays_dead_letters() {
     assert!(malformed.is_err());
 
     let spans = sink.recorded();
-    assert!(spans.iter().any(|s| s.kind == SpanKind::Producer));
+    let failed = spans
+        .iter()
+        .find(|s| {
+            s.kind == SpanKind::Producer
+                && s.status_error.as_deref() == Some("EventBus.DeadLettered")
+        })
+        .expect("producer records failed delivery");
+    assert!(spans.iter().any(|s| s.kind == SpanKind::Consumer
+        && s.parent_span_id.as_ref() == Some(&failed.span_id)
+        && s.end_time_unix_nano <= failed.end_time_unix_nano));
     assert!(spans
         .iter()
         .any(|s| s.kind == SpanKind::Consumer && s.status_error.is_none()));
@@ -643,6 +652,14 @@ async fn rabbitmq_delivers_retries_and_dead_letters_through_the_broker() {
     assert_eq!(poison.load(Ordering::SeqCst), 7);
     assert_eq!(healthy.load(Ordering::SeqCst), 1);
     let spans = sink.recorded();
+    let producer = spans
+        .iter()
+        .find(|s| s.kind == SpanKind::Producer)
+        .expect("producer span");
+    assert!(producer.attributes.contains(&(
+        "messaging.destination.subscription.count".to_string(),
+        "2".to_string()
+    )));
     assert!(
         spans.iter().all(|s| s.trace_id == spans[0].trace_id),
         "a redriven message keeps its trace"
