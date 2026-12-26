@@ -1,5 +1,3 @@
-using ModularMonolith.Common;
-using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Modules.Inventory.Database;
 using ModularMonolith.Modules.Inventory.Domain.Reservations;
@@ -14,7 +12,7 @@ internal sealed class ReleaseOrderStockCommandHandler(
     TimeProvider timeProvider,
     InventoryDb db)
 {
-    public Task<Result> Handle(
+    public Task Handle(
         ReleaseOrderStockCommand command,
         CancellationToken cancellationToken = default) =>
         db.Session.InTransactionAsync(
@@ -24,17 +22,15 @@ internal sealed class ReleaseOrderStockCommandHandler(
                 await db.RecordCancellationAsync(command.OrderId, cancellationToken);
 
                 StockReservation? reservation = await db.GetReservationByOrderAsync(command.OrderId, cancellationToken);
-                if (reservation is null || reservation.Status != ReservationStatus.Reserved)
+                DateTime utcNow = timeProvider.GetUtcNow().UtcDateTime;
+                if (reservation is null || !reservation.MarkReleased(utcNow))
                 {
-                    return Result.Success();
+                    return;
                 }
 
-                DateTime utcNow = timeProvider.GetUtcNow().UtcDateTime;
                 IReadOnlyDictionary<Guid, StockItem> lockedItems = await db.GetStockItemsForUpdateAsync(
                     [.. reservation.Lines.Select(l => l.ProductId)],
                     cancellationToken);
-
-                reservation.MarkReleased(utcNow);
 
                 List<StockMovement> movements = [];
                 foreach (StockReservationLine line in reservation.Lines)
@@ -47,7 +43,6 @@ internal sealed class ReleaseOrderStockCommandHandler(
 
                 await db.UpdateReservationStatusAsync(reservation, cancellationToken);
                 await db.SaveStockAsync([.. lockedItems.Values], movements, cancellationToken);
-                return Result.Success();
             },
             cancellationToken);
 }
@@ -60,17 +55,10 @@ internal sealed class OrderCancellationAcceptedIntegrationEventHandler(
     ReleaseOrderStockCommandHandler handler)
     : IntegrationEventHandler<OrderCancellationAcceptedIntegrationEvent>
 {
-    public override async Task Handle(
+    public override Task Handle(
         OrderCancellationAcceptedIntegrationEvent integrationEvent,
-        CancellationToken cancellationToken = default)
-    {
-        Result result = await handler.Handle(
+        CancellationToken cancellationToken = default) =>
+        handler.Handle(
             new ReleaseOrderStockCommand(integrationEvent.OrderId, integrationEvent.OrderNumber),
             cancellationToken);
-
-        if (result.IsFailure)
-        {
-            throw new AppException(nameof(ReleaseOrderStockCommand), result.Error);
-        }
-    }
 }

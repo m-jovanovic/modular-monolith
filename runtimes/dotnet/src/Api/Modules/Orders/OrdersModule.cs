@@ -19,16 +19,10 @@ public static class OrdersModule
     {
         services.AddScoped<OrdersDb>();
         services.AddScoped<CancelOrderCommandHandler>();
-        services.AddScoped<ConfirmOrderCancellationCommandHandler>();
-        services.AddScoped<ConfirmOrderStockCommandHandler>();
         services.AddScoped<GetOrderByIdQueryHandler>();
         services.AddScoped<GetOrdersOverviewQueryHandler>();
         services.AddScoped<GetOrdersQueryHandler>();
-        services.AddScoped<MarkOrderDeliveredCommandHandler>();
-        services.AddScoped<MarkOrderFulfilmentStartedCommandHandler>();
-        services.AddScoped<MarkOrderShippedCommandHandler>();
         services.AddScoped<PlaceOrderCommandHandler>();
-        services.AddScoped<RejectOrderStockCommandHandler>();
         services.AddScoped<UpsertCustomerCommandHandler>();
 
         services.AddSingleton<IValidator<CancelOrderCommand>, CancelOrderCommandValidator>();

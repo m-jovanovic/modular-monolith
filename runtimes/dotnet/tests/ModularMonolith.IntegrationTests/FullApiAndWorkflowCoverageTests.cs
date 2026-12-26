@@ -14,11 +14,13 @@ using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Outbox;
 using ModularMonolith.Modules.Catalog.Features.Categories;
 using ModularMonolith.Modules.Catalog.Features.Products;
+using ModularMonolith.Modules.Inventory.Contracts;
 using ModularMonolith.Modules.Inventory.Features.Movements;
 using ModularMonolith.Modules.Inventory.Features.Reservations;
 using ModularMonolith.Modules.Inventory.Features.Stock;
 using ModularMonolith.Modules.Orders.Features.Customers;
 using ModularMonolith.Modules.Orders.Features.Orders;
+using ModularMonolith.Modules.Shipments.Contracts;
 using ModularMonolith.Modules.Shipments.Domain.Shipments;
 using ModularMonolith.Modules.Shipments.Features.Shipments;
 using ModularMonolith.Modules.Users.Database;
@@ -27,6 +29,7 @@ using ModularMonolith.Modules.Users.Features.Authentication;
 using ModularMonolith.Modules.Users.Features.Users;
 using Npgsql;
 using Xunit;
+using OrderHandlers = ModularMonolith.Modules.Orders.Features.Orders;
 
 namespace ModularMonolith.IntegrationTests;
 
@@ -676,7 +679,7 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
 
         MarkStockDiscontinuedCommandHandler discontinueStock =
             scope.ServiceProvider.GetRequiredService<MarkStockDiscontinuedCommandHandler>();
-        Assert.True((await discontinueStock.Handle(new MarkStockDiscontinuedCommand(Guid.NewGuid()))).IsSuccess);
+        await discontinueStock.Handle(new MarkStockDiscontinuedCommand(Guid.NewGuid()));
 
         // ReserveOrderStockCommand with an unprovisioned SKU rejects cleanly, and duplicate orderId is idempotent
         Guid unprovisionedOrderId = Guid.NewGuid();
@@ -923,8 +926,8 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         // UpsertCustomerCommand updates existing customer
         UpsertCustomerCommandHandler upsertCustomer =
             scope.ServiceProvider.GetRequiredService<UpsertCustomerCommandHandler>();
-        Assert.True((await upsertCustomer.Handle(
-            new UpsertCustomerCommand(adhocCustomerId, "a@b.io", "Adhoc", "Renamed", registeredAtUtc.AddMinutes(1)))).IsSuccess);
+        await upsertCustomer.Handle(
+            new UpsertCustomerCommand(adhocCustomerId, "a@b.io", "Adhoc", "Renamed", registeredAtUtc.AddMinutes(1)));
         await using (DbConnection conn = await customerDb.OpenConnectionAsync())
         {
             Assert.Equal(
@@ -933,13 +936,17 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         }
 
         // Async order state transition handlers on missing orders are idempotent no-ops
-        Assert.True((await scope.ServiceProvider.GetRequiredService<ConfirmOrderStockCommandHandler>().Handle(new ConfirmOrderStockCommand(Guid.NewGuid()))).IsSuccess);
-        Assert.True((await scope.ServiceProvider.GetRequiredService<RejectOrderStockCommandHandler>().Handle(new RejectOrderStockCommand(Guid.NewGuid(), "none"))).IsSuccess);
-        Assert.True((await scope.ServiceProvider.GetRequiredService<MarkOrderShippedCommandHandler>().Handle(new MarkOrderShippedCommand(Guid.NewGuid(), "DHL", "T"))).IsSuccess);
-        Assert.True((await scope.ServiceProvider.GetRequiredService<MarkOrderDeliveredCommandHandler>().Handle(new MarkOrderDeliveredCommand(Guid.NewGuid()))).IsSuccess);
+        Guid missingOrderId = Guid.NewGuid();
+        await scope.ServiceProvider.GetRequiredService<OrderHandlers.OrderStockReservedIntegrationEventHandler>().Handle(
+            new OrderStockReservedIntegrationEvent(Guid.NewGuid(), registeredAtUtc, missingOrderId, "ORD-X", "R", "S", "C", "CO", "P", []));
+        await scope.ServiceProvider.GetRequiredService<OrderStockRejectedIntegrationEventHandler>().Handle(
+            new OrderStockRejectedIntegrationEvent(Guid.NewGuid(), registeredAtUtc, missingOrderId, "ORD-X", "none"));
+        await scope.ServiceProvider.GetRequiredService<OrderHandlers.ShipmentDispatchedIntegrationEventHandler>().Handle(
+            new ShipmentDispatchedIntegrationEvent(Guid.NewGuid(), registeredAtUtc, shipment.Id, "SHP-X", missingOrderId, "DHL", "T"));
+        await scope.ServiceProvider.GetRequiredService<ShipmentDeliveredIntegrationEventHandler>().Handle(
+            new ShipmentDeliveredIntegrationEvent(Guid.NewGuid(), registeredAtUtc, shipment.Id, "SHP-X", missingOrderId, registeredAtUtc));
 
-        // Shipments idempotency: CreateShipmentForOrderCommand on existing order returns same id;
-        // CancelShipmentByOrderCommand on missing order & already-dispatched order return Success cleanly
+        // Reusing an order returns its shipment. Missing and dispatched orders tolerate cancellation.
         CreateShipmentForOrderCommandHandler createShipment =
             scope.ServiceProvider.GetRequiredService<CreateShipmentForOrderCommandHandler>();
         Result<Guid> existingShipRes = await createShipment.Handle(new CreateShipmentForOrderCommand(
@@ -950,8 +957,8 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
 
         CancelShipmentByOrderCommandHandler cancelShipment =
             scope.ServiceProvider.GetRequiredService<CancelShipmentByOrderCommandHandler>();
-        Assert.True((await cancelShipment.Handle(new CancelShipmentByOrderCommand(Guid.NewGuid(), "ORD-MISSING"))).IsSuccess);
-        Assert.True((await cancelShipment.Handle(new CancelShipmentByOrderCommand(placed.OrderId, "ORD-DISPATCHED"))).IsSuccess);
+        await cancelShipment.Handle(new CancelShipmentByOrderCommand(Guid.NewGuid(), "ORD-MISSING"));
+        await cancelShipment.Handle(new CancelShipmentByOrderCommand(placed.OrderId, "ORD-DISPATCHED"));
 
         await factory.WaitForAsyncProcessingAsync();
     }

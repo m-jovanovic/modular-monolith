@@ -1,5 +1,3 @@
-using ModularMonolith.Common;
-using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Modules.Users.Contracts;
 
@@ -9,11 +7,10 @@ internal sealed class UserProfileUpdatedIntegrationEventHandler(
     UpsertCustomerCommandHandler handler)
     : IntegrationEventHandler<UserProfileUpdatedIntegrationEvent>
 {
-    public override async Task Handle(
+    public override Task Handle(
         UserProfileUpdatedIntegrationEvent integrationEvent,
-        CancellationToken cancellationToken = default)
-    {
-        Result result = await handler.Handle(
+        CancellationToken cancellationToken = default) =>
+        handler.Handle(
             new UpsertCustomerCommand(
                 integrationEvent.UserId,
                 integrationEvent.Email,
@@ -21,10 +18,4 @@ internal sealed class UserProfileUpdatedIntegrationEventHandler(
                 integrationEvent.LastName,
                 integrationEvent.OccurredOnUtc),
             cancellationToken);
-
-        if (result.IsFailure)
-        {
-            throw new AppException(nameof(UpsertCustomerCommand), result.Error);
-        }
-    }
 }
