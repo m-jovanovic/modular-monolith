@@ -59,11 +59,12 @@ public final class OutboxProcessor implements AutoCloseable {
     /** Bounds the messages that finish on their own, per module. At the limit the workers wait again. */
     private static final int MAX_LEFT = 1000;
     /**
-     * No other worker claims a left message during its lease, which is renewed until the message is finished. If
-     * the process dies, the message is dispatched again when the lease ends.
+     * No other process claims a left message during its lease, which is renewed until the message is finished. If
+     * the process dies, the message is dispatched again when the lease ends. A normal stop gives the leases back.
      */
-    private static final int LEASE_SECONDS = 30;
-    private static final Duration LEASE_INTERVAL = Duration.ofSeconds(10);
+    private static final int LEASE_SECONDS = 5;
+    private static final Duration LEASE_INTERVAL = Duration.ofSeconds(1);
+    private static final Duration STOP_TIMEOUT = Duration.ofSeconds(2);
 
     private record OutboxRow(UUID id, String type, String content, String traceParent, Instant occurredOnUtc,
             int attemptCount) {
@@ -89,7 +90,7 @@ public final class OutboxProcessor implements AutoCloseable {
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final List<Thread> workerThreads = new ArrayList<>();
     /** The messages that finish on their own. */
-    private final Set<Future<DispatchOutcome>> left = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, Future<DispatchOutcome>> left = new ConcurrentHashMap<>();
 
     public OutboxProcessor(
             String schema,
@@ -174,6 +175,31 @@ public final class OutboxProcessor implements AutoCloseable {
                     .name("outbox-" + contextName + "-" + worker)
                     .start(() -> runLoop(polls)));
         }
+        workerThreads.add(Thread.ofVirtual().name("outbox-" + contextName + "-leases").start(this::renewLeases));
+    }
+
+    /**
+     * Keeps other processes from claiming the messages that finish on their own, with one statement for all of them.
+     */
+    private void renewLeases() {
+        while (running.get()) {
+            try {
+                Thread.sleep(LEASE_INTERVAL);
+            } catch (InterruptedException ex) {
+                return;
+            }
+            List<UUID> ids = List.copyOf(left.keySet());
+            if (ids.isEmpty()) {
+                continue;
+            }
+            try {
+                lease(ids, LEASE_SECONDS);
+            } catch (RuntimeException ex) {
+                if (running.get()) {
+                    LOG.warn("Renewing the leases of slow outbox messages in {} failed", contextName, ex);
+                }
+            }
+        }
     }
 
     private void runLoop(boolean polls) {
@@ -237,7 +263,7 @@ public final class OutboxProcessor implements AutoCloseable {
         List<UUID> leftIds = Collections.synchronizedList(new ArrayList<>());
         completeBatch(dispatchAll(rows, handledBefore(rows), leftIds));
         if (!leftIds.isEmpty()) {
-            lease(leftIds);
+            lease(leftIds, LEASE_SECONDS);
         }
         return rows.size();
     }
@@ -307,6 +333,10 @@ public final class OutboxProcessor implements AutoCloseable {
      */
     private DispatchOutcome dispatchOrLeave(OutboxRow row, Set<String> handledBefore)
             throws InterruptedException, ExecutionException {
+        if (left.containsKey(row.id())) {
+            // Its lease ended because it could not be renewed, but this process still handles it.
+            return null;
+        }
         if (options.dispatchConcurrency() == 1) {
             return dispatch(row, handledBefore);
         }
@@ -327,54 +357,41 @@ public final class OutboxProcessor implements AutoCloseable {
             LOG.warn("Outbox message {} ({}) in {} is slow; the outbox continues without waiting for it",
                     row.id(), row.type(), contextName);
         }
-        left.add(dispatched);
+        left.put(row.id(), dispatched);
         activityTracker.enterBatch();
         Thread.ofVirtual().start(() -> finishLeft(row, dispatched));
         return null;
     }
 
     /**
-     * Waits for a message that no batch waits for and writes its outcome. If a write fails, the message is
+     * Waits for a message that no batch waits for and writes its outcome. If the write fails, the message is
      * dispatched again when its lease ends.
      */
     private void finishLeft(OutboxRow row, Future<DispatchOutcome> dispatched) {
         try {
-            while (!dispatched.isDone()) {
-                try {
-                    dispatched.get(LEASE_INTERVAL.toMillis(), TimeUnit.MILLISECONDS);
-                } catch (TimeoutException slow) {
-                    writeLeft(row, () -> lease(List.of(row.id())));
-                }
-            }
             DispatchOutcome outcome = dispatched.get();
             // The batch that claimed the message may still hold its row. The update waits for that commit.
-            writeLeft(row, () -> completeBatch(List.of(outcome)));
-        } catch (ExecutionException ex) {
-            LOG.error("Dispatching slow outbox message {} in {} failed", row.id(), contextName, ex.getCause());
+            transactionTemplate.executeWithoutResult(status -> completeBatch(List.of(outcome)));
         } catch (CancellationException ex) {
             LOG.debug("Outbox message {} in {} was still being handled at shutdown", row.id(), contextName);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
+        } catch (ExecutionException | RuntimeException ex) {
+            LOG.error("Writing the outcome of slow outbox message {} in {} failed", row.id(), contextName, ex);
         } finally {
-            left.remove(dispatched);
+            left.remove(row.id());
             activityTracker.exitBatch();
         }
     }
 
-    private void writeLeft(OutboxRow row, Runnable write) {
-        try {
-            transactionTemplate.executeWithoutResult(status -> write.run());
-        } catch (RuntimeException ex) {
-            LOG.error("Writing the state of slow outbox message {} in {} failed", row.id(), contextName, ex);
-        }
-    }
-
-    private void lease(List<UUID> ids) {
+    /** Skips a message that a batch or its own outcome is writing at this moment: both set what comes next. */
+    private void lease(List<UUID> ids, int seconds) {
         jdbcTemplate.update(
                 "UPDATE " + messagesTable + " SET next_attempt_on_utc = clock_timestamp() + make_interval(secs => ?)"
-                        + " WHERE id = ANY(?) AND processed_on_utc IS NULL",
+                        + " WHERE id IN (SELECT id FROM " + messagesTable
+                        + " WHERE id = ANY(?) AND processed_on_utc IS NULL FOR UPDATE SKIP LOCKED)",
                 ps -> {
-                    ps.setInt(1, LEASE_SECONDS);
+                    ps.setInt(1, seconds);
                     ps.setArray(2, ps.getConnection().createArrayOf("uuid", ids.toArray()));
                 });
     }
@@ -505,13 +522,32 @@ public final class OutboxProcessor implements AutoCloseable {
         }
     }
 
+    /**
+     * Stops the workers and gives back the leases, so another process can dispatch the messages that were still being
+     * handled at once.
+     */
     @Override
     public synchronized void close() {
         if (!running.compareAndSet(true, false)) {
             return;
         }
         workerThreads.forEach(Thread::interrupt);
+        try {
+            for (Thread worker : workerThreads) {
+                worker.join(STOP_TIMEOUT);
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
         workerThreads.clear();
-        left.forEach(dispatched -> dispatched.cancel(true));
+        List<UUID> ids = List.copyOf(left.keySet());
+        left.values().forEach(dispatched -> dispatched.cancel(true));
+        if (!ids.isEmpty()) {
+            try {
+                lease(ids, 0);
+            } catch (RuntimeException ex) {
+                LOG.warn("Giving back the leases of slow outbox messages in {} failed", contextName, ex);
+            }
+        }
     }
 }

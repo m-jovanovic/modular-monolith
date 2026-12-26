@@ -82,6 +82,12 @@ impl ModularMonolithApp {
     /// Stops the outbox loops and the event bus (closing RabbitMQ consumers cleanly).
     pub async fn shutdown(&self) {
         self.abort_background_tasks();
+        while !self.background_handles.iter().all(JoinHandle::is_finished) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        for outbox in &self.outboxes {
+            outbox.stop().await;
+        }
         self.event_bus.stop().await;
     }
 }

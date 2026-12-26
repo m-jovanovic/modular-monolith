@@ -270,7 +270,7 @@ func TestSlowMessagesDoNotHoldUpTheOutboxAndFinishOnTheirOwn(t *testing.T) {
 		}
 	}
 	// They are not done and have not failed, and no other worker claims them meanwhile.
-	if leased := count(`processed_on_utc IS NULL AND attempt_count = 0 AND next_attempt_on_utc > now() + interval '5 seconds'`); leased != slow {
+	if leased := count(`processed_on_utc IS NULL AND attempt_count = 0 AND next_attempt_on_utc > now() + interval '2 seconds'`); leased != slow {
 		t.Fatalf("expected %d leased messages, got %d", slow, leased)
 	}
 	if !proc.IsBusy() {
@@ -292,6 +292,99 @@ func TestSlowMessagesDoNotHoldUpTheOutboxAndFinishOnTheirOwn(t *testing.T) {
 		if calls[n] != want {
 			t.Fatalf("message %d was handled %d times, expected %d", n, calls[n], want)
 		}
+	}
+}
+
+func TestOnlyAStoppedProcessGivesUpASlowMessage(t *testing.T) {
+	const schema = "modular_monolith_outbox_lease_test"
+	pool := newOutboxSchema(t, schema, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	tracer := common.NewTelemetry(common.Config{OtelServiceName: "Test"})
+	// Every process starts to handle the message once and hangs, unless it ends at once.
+	process := func(ctx context.Context, hangs bool) (*outbox.Processor, *atomic.Int32) {
+		var calls atomic.Int32
+		proc := outbox.NewProcessor("LeaseTest", schema, pool, outbox.NewSignal(), map[string][]outbox.Handler{
+			"Numbered": {outbox.On("Slow", func(context.Context, numberedEvt) error {
+				calls.Add(1)
+				if hangs {
+					select {} // Ignores even the end of its context.
+				}
+				return nil
+			})},
+		}, tracer, outbox.Options{MaxAttempts: 3, RetryDelay: time.Second, Workers: 1, DispatchConcurrency: 2})
+		proc.Start(ctx)
+		return proc, &calls
+	}
+	exec := func(sql string) int64 {
+		t.Helper()
+		tag, err := pool.Exec(context.Background(), sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tag.RowsAffected()
+	}
+	waitForLease := func() {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); exec(`SELECT 1 FROM `+schema+`.outbox_messages
+			WHERE next_attempt_on_utc > now() + interval '2 seconds'`) == 0; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the slow message was not leased")
+			}
+		}
+	}
+
+	firstCtx, stopFirst := context.WithCancel(ctx)
+	defer stopFirst()
+	first, firstCalls := process(firstCtx, true)
+	waitForLease()
+	_, secondCalls := process(ctx, false)
+
+	// Longer than the first lease, so it must have been renewed.
+	time.Sleep(6 * time.Second)
+	if firstCalls.Load() != 1 || secondCalls.Load() != 0 {
+		t.Fatalf("a leased message was dispatched again: %d and %d calls", firstCalls.Load(), secondCalls.Load())
+	}
+
+	stopFirst()
+	first.Wait()
+	waitForEmptyOutbox(t, pool, schema)
+	if firstCalls.Load() != 1 || secondCalls.Load() != 1 {
+		t.Fatalf("expected one call in each process, got %d and %d", firstCalls.Load(), secondCalls.Load())
+	}
+}
+
+func TestAProcessDoesNotDispatchItsOwnSlowMessageAgainWhenTheLeaseEnds(t *testing.T) {
+	const schema = "modular_monolith_outbox_lapse_test"
+	pool := newOutboxSchema(t, schema, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var calls atomic.Int32
+	release := make(chan struct{})
+	tracer := common.NewTelemetry(common.Config{OtelServiceName: "Test"})
+	proc := outbox.NewProcessor("LapseTest", schema, pool, outbox.NewSignal(), map[string][]outbox.Handler{
+		"Numbered": {outbox.On("Slow", func(context.Context, numberedEvt) error {
+			calls.Add(1)
+			<-release
+			return nil
+		})},
+	}, tracer, outbox.Options{MaxAttempts: 3, RetryDelay: time.Second, Workers: 1, DispatchConcurrency: 2})
+	// Not started, so nothing renews the lease.
+	if err := proc.ProcessPending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE `+schema+`.outbox_messages SET next_attempt_on_utc = now() - interval '1 second'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := proc.ProcessPending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	waitForEmptyOutbox(t, pool, schema)
+	if calls.Load() != 1 {
+		t.Fatalf("the message was dispatched %d times", calls.Load())
 	}
 }
 

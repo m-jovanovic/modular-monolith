@@ -2406,6 +2406,35 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
     }
   });
 
+  it("stop finishes the running delivery and leaves the waiting ones to the outbox", async () => {
+    const subscriptions = new EventBusSubscriptions();
+    const release = gate();
+    const handled: number[] = [];
+    subscriptions.subscribe<SequencedEvent>({
+      eventTypeName: "SequencedIntegrationEvent",
+      name: "sequenced.slow",
+      handler: {
+        handlerTypeName: "Slow",
+        async handle(ev) {
+          await release.promise;
+          handled.push(ev.seq);
+        },
+      },
+    });
+    const bus = new InMemoryEventBus(
+      subscriptions,
+      new SubscriptionDispatcher({ maxDeliveryAttempts: 1, initialRetryDelayMs: 0, consumerConcurrency: 1 }),
+    );
+    bus.start();
+    const published = Promise.allSettled([0, 1, 2].map((n) => bus.publish(sequenced(n))));
+    await new Promise((resolve) => setImmediate(resolve));
+    const stopped = bus.stop();
+    release.open();
+    await stopped;
+    assert.deepEqual((await published).map((result) => result.status), ["fulfilled", "rejected", "rejected"]);
+    assert.deepEqual(handled, [0]);
+  });
+
   it("ConsumerConcurrency below 1 means 1: deliveries are handled one at a time in publish order", async () => {
     const { bus, subscriptions } = createEventBus({
       transport: "InMemory",
