@@ -81,6 +81,12 @@ impl ModularMonolithApp {
     /// telemetry that is still buffered.
     pub async fn shutdown(&self) {
         self.abort_background_tasks();
+        while !self.background_handles.iter().all(JoinHandle::is_finished) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        for outbox in &self.outboxes {
+            outbox.stop().await;
+        }
         self.event_bus.stop().await;
         if let Some(sink) = &self.span_sink {
             sink.shutdown().await;
