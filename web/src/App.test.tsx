@@ -172,6 +172,14 @@ describe('workspace account and navigation', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('falls back to guest access for an incomplete saved session', async () => {
+    vi.stubEnv('VITE_DEMO_AUTO_LOGIN', '');
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ accessToken: 'old', roles: [], permissions: [] }));
+    installFetchMock();
+    await boot();
+    expect(screen.getByRole('button', { name: /Guest/ })).toBeVisible();
+  });
+
   it('opens as a guest unless automatic demo sign-in was explicitly enabled', async () => {
     vi.stubEnv('VITE_DEMO_AUTO_LOGIN', '');
     const requests = installFetchMock();
@@ -417,12 +425,17 @@ describe('event delivery and recovery', () => {
     click('Refresh diagnostics');
     expect(await screen.findByText('orders-schema')).toBeVisible();
     expect(screen.getByText('Unhealthy')).toBeVisible();
+    expect(screen.getByText('No failed events.')).toBeVisible();
     expect(screen.getByText('inventory.order-placed')).toBeVisible();
     expect(screen.queryByRole('alert')).toBeNull();
     unavailable = false;
     unreachable = true;
     click('Refresh diagnostics');
     expect(await screen.findByRole('alert')).toHaveTextContent('HTTP 502');
+    expect(screen.getByText('Healthy')).toBeVisible();
+    expect(screen.queryByText('Unhealthy')).toBeNull();
+    expect(screen.queryByText('No failed events.')).toBeNull();
+    expect(screen.getByText('inventory.order-placed')).toBeVisible();
     unreachable = false;
     click('Refresh diagnostics');
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
@@ -498,6 +511,34 @@ describe('event delivery and recovery', () => {
     const posts = requests.mock.calls.filter(([, init]) => init?.method === 'POST').map(([url]) => url);
     expect(posts).toContain('/api/system/outbox/Orders/msg-1/retry');
     expect(posts).toContain('/api/system/event-bus/subscriptions/orders.user-registered/redrive');
+  });
+
+  it('rechecks pending checkout results without submitting another order', async () => {
+    let placed = 0;
+    let settled = false;
+    installFetchMock((url, init) => {
+      if (url === '/api/inventory/stock/prod-new-1') return jsonResponse({ id: 'stock' });
+      if (url === '/api/orders' && init?.method === 'POST') return jsonResponse({ orderId: String(++placed) }, 201);
+      if (/^\/api\/orders\/\d+$/.test(url)) {
+        const id = url.split('/').pop();
+        const status = settled ? (id === '1' ? 'Confirmed' : 'StockRejected') : 'PendingStock';
+        return jsonResponse({ id, orderNumber: 'Order ' + id, status });
+      }
+    });
+    await boot();
+    visit('system');
+    fireEvent.click(await screen.findByText('Concurrent checkout test'));
+    vi.useFakeTimers();
+    click('Run checkout test');
+    await act(() => vi.advanceTimersByTimeAsync(3100));
+    expect(screen.getByText(/Checkout test inconclusive/)).toBeVisible();
+    expect(screen.queryByText('Checkout test finished.')).toBeNull();
+    settled = true;
+    click('Check orders again');
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText('Checkout test finished.')).toBeVisible();
+    expect(screen.getAllByText('Stock Rejected')).toHaveLength(3);
+    expect(placed).toBe(4);
   });
 
   it('runs a single-unit allocation test only from the seeded diagnostics view', async () => {

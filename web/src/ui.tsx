@@ -43,7 +43,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, {
 });
 export const date = (value: string) => dateFormat.format(new Date(value));
 export const words = (value: string) => value.replace(/([a-z])([A-Z])/g, '$1 $2');
-export const poNumber = (id: string) => 'PO-' + id.slice(0, 8).toUpperCase();
+export const poNumber = (id: string) => ('PO-' + id.slice(0, 8) + '-' + id.slice(-8)).toUpperCase();
 export const field = (form: FormData, name: string) => String(form.get(name) ?? '').trim();
 export const matches = (query: string, ...values: string[]) =>
   values.join(' ').toLowerCase().includes(query.toLowerCase().trim());

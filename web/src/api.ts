@@ -350,7 +350,7 @@ export const api = {
   getReadiness: () =>
     request<ReadinessReport>('/ready').catch((error) => {
       const report = error instanceof ApiError && (error.body as ReadinessReport | undefined);
-      if (report && report.checks) return report;
+      if (report && error.status === 503 && typeof report.status === 'string' && Array.isArray(report.checks)) return report;
       throw error;
     }),
   getDeadLetters: (token: string) =>

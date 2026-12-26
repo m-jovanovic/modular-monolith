@@ -102,6 +102,22 @@ describe('long lists', () => {
     expect(screen.getAllByRole('button', { name: 'ORD-50' })).toHaveLength(1);
   });
 
+  it('deduplicates pages read together when an order arrives during refresh', async () => {
+    const all = orders(100);
+    let refreshing = false;
+    await open('orders', (url) => {
+      if (!url.startsWith('/api/orders?')) return undefined;
+      const inserted = refreshing && pageOf(url) === '2';
+      return pagedResponse(url, inserted ? [{ ...all[0], id: 'new', orderNumber: 'ORD-NEW' }, ...all] : all);
+    });
+    click('Load more');
+    await screen.findByText('100 of 100 sales orders');
+    refreshing = true;
+    click('Refresh workspace');
+    await screen.findByText('99 of 101 sales orders');
+    expect(screen.getAllByRole('button', { name: 'ORD-50' })).toHaveLength(1);
+  });
+
   it('misses no row when others leave the list between two pages', async () => {
     const all = orders(170);
     let left = 0;

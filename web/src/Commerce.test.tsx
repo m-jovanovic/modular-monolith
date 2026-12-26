@@ -69,11 +69,11 @@ describe('Product catalog', () => {
     fill('Search the catalog', 'compute');
     fireEvent.click(screen.getByRole('button', { name: 'Compute Nodes' }));
     expect(screen.getByLabelText('Search the catalog')).toHaveValue('');
-    expect(screen.getByLabelText('All categories')).toHaveValue('Compute Nodes');
+    expect(screen.getByLabelText('All categories')).toHaveValue('cat-1');
     expect(await screen.findByText('3 of 3 products')).toBeVisible();
     fill('All categories', '');
     fill('Search the catalog', '');
-    fill('All categories', 'Networking');
+    fill('All categories', 'cat-2');
     expect(await screen.findByText('1 of 1 products')).toBeVisible();
     expect(screen.queryByText('Tensor GPU Rack')).not.toBeInTheDocument();
     fill('All statuses', 'Draft');
@@ -85,6 +85,24 @@ describe('Product catalog', () => {
     );
     clickButton('Close dialog');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('uses the selected category ID for duplicate names in filters and suggestions', async () => {
+    const requests = await openWorkspace('catalog', ADMIN_SESSION.permissions, (url) =>
+      url === '/api/catalog/categories' ? jsonResponse([
+        { id: 'cat-1', name: 'Devices', slug: 'servers' },
+        { id: 'cat-2', name: 'Devices', slug: 'switches' }
+      ]) : undefined
+    );
+    expect(await screen.findByRole('option', { name: 'Devices (switches)' })).toHaveValue('cat-2');
+    fill('All categories', 'cat-2');
+    const searches = () => requests.mock.calls.filter(([u]) => String(u).includes('categoryId=cat-2'));
+    await waitFor(() => expect(searches()).toHaveLength(1));
+    fill('All categories', 'cat-1');
+    fill('Search the catalog', 'devices');
+    clickButton('Devices (switches)');
+    expect(screen.getByLabelText('All categories')).toHaveValue('cat-2');
+    await waitFor(() => expect(searches()).toHaveLength(2));
   });
 
   it('creates a category and submits a product with its price and publication setting', async () => {
@@ -277,7 +295,7 @@ describe('Sales orders', () => {
     fireEvent.click(screen.getByText('Cancel order'));
     fill('Cancellation reason', 'Duplicate order');
     clickButton('Confirm cancellation');
-    await screen.findByText('ORD-1001 cancelled.');
+    expect(await screen.findByText('Cancellation requested for ORD-1001.')).toBeVisible();
     expectWrite(requests, '/api/orders/ord-1/cancel', 'POST', { reason: 'Duplicate order' });
     fill('All statuses', 'StockRejected');
     fireEvent.click(await screen.findByRole('button', { name: 'ORD-1003' }));
