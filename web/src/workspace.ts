@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { PagedList, PurchaseOrder } from './api';
 
 export type ReadPage<T> = (page: number, signal: AbortSignal) => Promise<PagedList<T>>;
@@ -13,6 +13,12 @@ export interface Loaded<T> {
   total: number;
   hasMore: boolean;
 }
+
+/**
+ * The first page of the lists this session has read, so that a screen opens with rows while it reads them again.
+ * Each session has its own, or the next account would see the last one's rows.
+ */
+export const FirstPages = createContext(new Map<string, Loaded<never>>());
 
 export interface List<T> {
   name: string;
@@ -103,7 +109,9 @@ export function useList<T extends { id: string }>(
   read: ReadPage<T>,
   { key = '', delay = 0, enabled = true } = {}
 ): List<T> {
-  const [loaded, setLoaded] = useState<Loaded<T>>();
+  const firstPages = useContext(FirstPages) as unknown as Map<string, Loaded<T>>;
+  const place = name + key;
+  const [loaded, setLoaded] = useState(() => (enabled ? firstPages.get(place) : undefined));
   const [loading, setLoading] = useState(enabled);
   const [failed, setFailed] = useState<'list' | 'page'>();
   const request = useRef<AbortController>(undefined);
@@ -130,7 +138,10 @@ export function useList<T extends { id: string }>(
         if (next <= last && hasMore) continue;
         const pageCount = Math.ceil(total / pageSize) || 1;
         wanted.current.pages = Math.min(next - 1, pageCount);
-        setLoaded({ key, rows, pages: wanted.current.pages, pageCount, pageSize, total, hasMore });
+        const now = { key, rows, pages: wanted.current.pages, pageCount, pageSize, total, hasMore };
+        setLoaded(now);
+        // Searches are not kept: there is no end to them.
+        if (now.pages === 1 && !delay) firstPages.set(place, now);
         break;
       }
     } catch {
@@ -159,6 +170,13 @@ export function useList<T extends { id: string }>(
     return () => request.current?.abort();
     // `read` is new on every render. The key and the version say when its answer changes.
   }, [key, version, enabled]);
+
+  useEffect(() => {
+    if (!failed) return;
+    const retry = () => (failed === 'page' ? more() : reload());
+    window.addEventListener('online', retry);
+    return () => window.removeEventListener('online', retry);
+  }, [failed]);
 
   return {
     name,

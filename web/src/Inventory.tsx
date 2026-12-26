@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
 import {
   ArrowRight,
   Boxes,
@@ -80,6 +80,44 @@ function PurchaseForm({ token, done, initial }: ScreenProps & { initial?: StockI
   );
 }
 
+// Memoized like the other rows: a key press or a dialog must not render thousands of rows again.
+const StockRow = memo(function StockRow({
+  item: s,
+  select
+}: {
+  item: StockItem;
+  select: (s: StockItem) => void;
+}) {
+  return (
+    <tr>
+      <td>
+        <button className="product-cell" onClick={() => select(s)}>
+          <ProductMark sku={s.sku} />
+          <span>
+            <strong>{s.productName}</strong>
+            <small className="mono">{s.sku}</small>
+          </span>
+        </button>
+      </td>
+      <td className="numeric">{number(s.quantityOnHand)}</td>
+      <td className="numeric subdued">{number(s.quantityReserved)}</td>
+      <td className="numeric strong">{number(s.availableQuantity)}</td>
+      <td>
+        <Badge status={stockStatus(s)} />
+      </td>
+      <td>
+        <button
+          className="icon-button"
+          aria-label={'View ' + s.sku}
+          onClick={() => select(s)}
+        >
+          <ChevronRight size={16} />
+        </button>
+      </td>
+    </tr>
+  );
+});
+
 function StockTable({ stock, select }: { stock: StockItem[]; select: (s: StockItem) => void }) {
   return (
     <table className="stock-table">
@@ -95,32 +133,7 @@ function StockTable({ stock, select }: { stock: StockItem[]; select: (s: StockIt
       </thead>
       <tbody>
         {stock.map((s) => (
-          <tr key={s.productId}>
-            <td>
-              <button className="product-cell" onClick={() => select(s)}>
-                <ProductMark sku={s.sku} />
-                <span>
-                  <strong>{s.productName}</strong>
-                  <small className="mono">{s.sku}</small>
-                </span>
-              </button>
-            </td>
-            <td className="numeric">{number(s.quantityOnHand)}</td>
-            <td className="numeric subdued">{number(s.quantityReserved)}</td>
-            <td className="numeric strong">{number(s.availableQuantity)}</td>
-            <td>
-              <Badge status={stockStatus(s)} />
-            </td>
-            <td>
-              <button
-                className="icon-button"
-                aria-label={'View ' + s.sku}
-                onClick={() => select(s)}
-              >
-                <ChevronRight size={16} />
-              </button>
-            </td>
-          </tr>
+          <StockRow key={s.productId} item={s} select={select} />
         ))}
       </tbody>
     </table>
@@ -553,12 +566,45 @@ export function Inventory(props: ScreenProps) {
   );
 }
 
+const PurchaseRow = memo(function PurchaseRow({
+  order: p,
+  open
+}: {
+  order: PurchaseOrder;
+  open: (p: PurchaseOrder) => void;
+}) {
+  return (
+    <tr>
+      <td>
+        <RowLink
+          onClick={() => open(p)}
+        >
+          {poNumber(p.id)}
+        </RowLink>
+        <small>{date(p.createdAtUtc)}</small>
+      </td>
+      <td>{p.supplier}</td>
+      <td className="mono">{p.sku}</td>
+      <td className="numeric">
+        {p.receivedQuantity} / {p.orderedQuantity}
+      </td>
+      <td>
+        <Badge status={p.status} />
+      </td>
+    </tr>
+  );
+});
+
 export function Purchasing(props: ScreenProps) {
   const { version, token, can } = props;
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState(props.filter === 'outstanding' ? 'Outstanding' : '');
   const [active, setActive] = useState<PurchaseOrder | 'new' | null>(null);
   const [action, setAction] = useState('');
+  const openOrder = useCallback((p: PurchaseOrder) => {
+    setActive(p);
+    setAction('');
+  }, []);
   const search = query.trim();
   const list = useList(
     'purchase orders',
@@ -617,27 +663,7 @@ export function Purchasing(props: ScreenProps) {
             </thead>
             <tbody>
               {rows.map((p) => (
-                <tr key={p.id}>
-                  <td>
-                    <RowLink
-                      onClick={() => {
-                        setActive(p);
-                        setAction('');
-                      }}
-                    >
-                      {poNumber(p.id)}
-                    </RowLink>
-                    <small>{date(p.createdAtUtc)}</small>
-                  </td>
-                  <td>{p.supplier}</td>
-                  <td className="mono">{p.sku}</td>
-                  <td className="numeric">
-                    {p.receivedQuantity} / {p.orderedQuantity}
-                  </td>
-                  <td>
-                    <Badge status={p.status} />
-                  </td>
-                </tr>
+                <PurchaseRow key={p.id} order={p} open={openOrder} />
               ))}
             </tbody>
           </table>

@@ -25,6 +25,7 @@ import { Inventory, Overview, Purchasing } from './Inventory';
 import System from './System';
 import Users from './Users';
 import { ActionForm, field, Modal, Notice, words, type Page, type ScreenProps } from './ui';
+import { FirstPages } from './workspace';
 
 const sessionKey = 'modular_monolith_auth_session_v1';
 const signedOutKey = 'modular_monolith_signed_out';
@@ -83,6 +84,7 @@ function Workspace({
   const [requested, filter = ''] = route.split('/');
   const page = visible.find((p) => p.page === requested) ?? pages[0];
   const [version, setVersion] = useState(0);
+  const [firstPages] = useState(() => new Map());
   const refresh = () => setVersion((v) => v + 1);
   useEffect(() => () => window.clearTimeout(followup.current), [page.page]);
   useEffect(() => {
@@ -211,7 +213,7 @@ function Workspace({
           </button>
         </header>
         <main id="main" tabIndex={-1}>
-          {views[page.page]}
+          <FirstPages value={firstPages}>{views[page.page]}</FirstPages>
         </main>
       </div>
       {notice && <Notice message={notice} dismiss={() => setNotice('')} />}
