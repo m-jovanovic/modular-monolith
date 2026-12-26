@@ -87,6 +87,46 @@ pub async fn insert_outbox_events(
     Ok(true)
 }
 
+// A quoted Npgsql value may contain semicolons. Two matching quotes escape one.
+fn database_settings(mut raw: &str) -> Result<Vec<(String, String)>, String> {
+    let mut settings = Vec::new();
+    while let Some(i) = raw.find(['=', ';']) {
+        let key = raw[..i].trim().to_ascii_lowercase();
+        let delimiter = raw.as_bytes()[i];
+        raw = raw[i + 1..].trim_start();
+        if delimiter == b';' {
+            continue;
+        }
+        let value = if let Some(quote @ ('"' | '\'')) = raw.chars().next() {
+            raw = &raw[1..];
+            let mut value = String::new();
+            loop {
+                let (part, rest) = raw
+                    .split_once(quote)
+                    .ok_or("Unterminated quoted database setting")?;
+                value.push_str(part);
+                if let Some(tail) = rest.strip_prefix(quote) {
+                    raw = tail;
+                    value.push(quote);
+                } else {
+                    raw = rest.trim_start();
+                    if !raw.is_empty() && !raw.starts_with(';') {
+                        return Err("Unexpected characters after quoted database setting".into());
+                    }
+                    break;
+                }
+            }
+            value
+        } else {
+            let (value, rest) = raw.split_once(';').unwrap_or((raw, ""));
+            raw = rest;
+            value.trim_end().to_owned()
+        };
+        settings.push((key, value));
+    }
+    Ok(settings)
+}
+
 pub fn parse_pg_connect_options(raw: &str) -> Result<PgConnectOptions, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -103,17 +143,8 @@ pub fn parse_pg_connect_options(raw: &str) -> Result<PgConnectOptions, String> {
     let mut opts = PgConnectOptions::new();
     let mut found_any = false;
 
-    for segment in trimmed.split(';') {
-        let seg = segment.trim();
-        if seg.is_empty() {
-            continue;
-        }
-        let Some((raw_key, raw_val)) = seg.split_once('=') else {
-            continue;
-        };
-        let key = raw_key.trim().to_ascii_lowercase();
-        let val = raw_val.trim().trim_matches('"').trim_matches('\'');
-
+    for (key, value) in database_settings(trimmed)? {
+        let val = value.as_str();
         match key.as_str() {
             "host" | "server" | "data source" => {
                 opts = opts.host(val);
@@ -397,6 +428,24 @@ mod tests {
         assert_eq!(ado_opts.get_port(), 15431);
         assert_eq!(ado_opts.get_username(), "modular_monolith");
         assert_eq!(ado_opts.get_database(), Some("modular_monolith"));
+    }
+
+    #[test]
+    fn quoted_database_settings_preserve_delimiters_and_escaped_quotes() {
+        let raw = r#"Host=db;Uid='alice;owner';Pwd=" a;Host=other;""secret"" ";Database=app"#;
+        let opts = parse_pg_connect_options(raw).unwrap();
+        assert_eq!(opts.get_host(), "db");
+        assert_eq!(opts.get_username(), "alice;owner");
+        assert_eq!(opts.get_database(), Some("app"));
+        assert_eq!(
+            database_settings(raw).unwrap()[2].1,
+            r#" a;Host=other;"secret" "#
+        );
+        for malformed in ["Host=db;Pwd='secret", "Host=db;Pwd='secret'junk"] {
+            assert!(!parse_pg_connect_options(malformed)
+                .unwrap_err()
+                .contains("secret"));
+        }
     }
 
     #[test]
