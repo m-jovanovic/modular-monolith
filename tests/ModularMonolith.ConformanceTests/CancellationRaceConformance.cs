@@ -34,13 +34,13 @@ public sealed partial class PolyglotRuntimeConformanceTests
 
     private static async Task VerifyCancellationRacingFulfilmentAsync(
         string runtime,
-        Uri baseUri,
+        SeededUsers seeded,
         HttpClient anonClient,
         NpgsqlConnection db)
     {
-        using HttpClient admin = await CreateAuthenticatedClientAsync(baseUri, "admin@example.com", "Demo!Admin123");
-        using HttpClient buyer = await CreateAuthenticatedClientAsync(baseUri, "buyer@example.com", "Demo!Buyer123");
-        using HttpClient warehouse = await CreateAuthenticatedClientAsync(baseUri, "warehouse@example.com", "Demo!Warehouse123");
+        HttpClient admin = await seeded.AdminAsync();
+        HttpClient buyer = await seeded.BuyerAsync();
+        HttpClient warehouse = await seeded.WarehouseAsync();
 
         CategoryDto[] categories = (await anonClient.GetFromJsonAsync<CategoryDto[]>("/api/catalog/categories"))!;
         using HttpResponseMessage created = await admin.PostAsJsonAsync("/api/catalog/products", new

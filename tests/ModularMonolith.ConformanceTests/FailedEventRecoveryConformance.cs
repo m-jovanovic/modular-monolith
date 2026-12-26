@@ -16,7 +16,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
     /// finds the event and retries it, and the customer appears.
     /// </summary>
     private static async Task VerifyFailedEventRecoveryAsync(
-        string runtime, Uri baseUri, HttpClient anonClient, NpgsqlConnection db)
+        string runtime, SeededUsers seeded, HttpClient anonClient, NpgsqlConnection db)
     {
         string email = $"parked-{Guid.NewGuid():N}@example.com";
         using HttpResponseMessage registration = await anonClient.PostAsJsonAsync("/api/users/register",
@@ -31,8 +31,8 @@ public sealed partial class PolyglotRuntimeConformanceTests
             """, new { UserId = userId.ToString() });
         await ParkRegistrationEventAsync(db, eventId, userId);
 
-        using HttpClient warehouse = await CreateAuthenticatedClientAsync(baseUri, "warehouse@example.com", "Demo!Warehouse123");
-        using HttpClient admin = await CreateAuthenticatedClientAsync(baseUri, "admin@example.com", "Demo!Admin123");
+        HttpClient warehouse = await seeded.WarehouseAsync();
+        HttpClient admin = await seeded.AdminAsync();
         JsonElement[] failed = (await warehouse.GetFromJsonAsync<JsonElement[]>(FailedOutboxPath))!;
         JsonElement parked = Assert.Single(failed, m => m.GetProperty("id").GetGuid() == eventId);
         Assert.Equal("Users", parked.GetProperty("module").GetString());

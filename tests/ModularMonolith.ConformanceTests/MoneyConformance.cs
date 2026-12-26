@@ -13,10 +13,10 @@ public sealed partial class PolyglotRuntimeConformanceTests
     /// 12.345 -> 12.34 (half-up: 12.35), 0.125 -> 0.12 (float half-up: 0.13), 2.675 -> 2.68 (float: 2.67),
     /// and 3 x 2.68 = 8.04 (float: 8.040000000000001).
     /// </summary>
-    private static async Task VerifyMoneyAsync(string runtime, Uri baseUri, HttpClient anonClient, NpgsqlConnection db)
+    private static async Task VerifyMoneyAsync(string runtime, SeededUsers seeded, HttpClient anonClient, NpgsqlConnection db)
     {
         CategoryDto[] categories = (await anonClient.GetFromJsonAsync<CategoryDto[]>("/api/catalog/categories"))!;
-        using HttpClient admin = await CreateAuthenticatedClientAsync(baseUri, "admin@example.com", "Demo!Admin123");
+        HttpClient admin = await seeded.AdminAsync();
 
         using HttpResponseMessage created = await admin.PostAsJsonAsync("/api/catalog/products", new
         {
@@ -70,7 +70,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
 
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
 
-        using HttpClient buyer = await CreateAuthenticatedClientAsync(baseUri, "buyer@example.com", "Demo!Buyer123");
+        HttpClient buyer = await seeded.BuyerAsync();
         using HttpResponseMessage placed = await buyer.PostAsJsonAsync("/api/orders", new
         {
             recipientName = "Money Probe",
@@ -121,7 +121,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
         }
 
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
-        await VerifyRevenuePerCurrencyAsync(runtime, baseUri, anonClient, db, admin, categories[0].Id);
+        await VerifyRevenuePerCurrencyAsync(runtime, anonClient.BaseAddress!, anonClient, db, admin, categories[0].Id);
     }
 
     /// <summary>

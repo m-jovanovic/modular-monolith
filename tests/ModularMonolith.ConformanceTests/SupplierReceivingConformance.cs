@@ -13,10 +13,10 @@ public sealed partial class PolyglotRuntimeConformanceTests
     private const string PurchaseOrderNotFound = "404 Inventory.PurchaseOrderNotFound";
     private const string PurchaseOrderClosed = "409 Inventory.PurchaseOrderClosed";
 
-    private static async Task<PurchaseOrderDto> VerifySupplierReceivingAsync(Uri baseUri, HttpClient anonClient)
+    private static async Task<PurchaseOrderDto> VerifySupplierReceivingAsync(SeededUsers seeded, HttpClient anonClient)
     {
-        using HttpClient warehouse = await CreateAuthenticatedClientAsync(baseUri, "warehouse@example.com", "Demo!Warehouse123");
-        using HttpClient buyer = await CreateAuthenticatedClientAsync(baseUri, "buyer@example.com", "Demo!Buyer123");
+        HttpClient warehouse = await seeded.WarehouseAsync();
+        HttpClient buyer = await seeded.BuyerAsync();
         PagedDto<StockItemDto> inventory =
             (await anonClient.GetFromJsonAsync<PagedDto<StockItemDto>>("/api/inventory/stock?pageSize=100"))!;
         StockItemDto item = Assert.Single(inventory.Items, s => s.Sku == "EDG-NPU-MINI");

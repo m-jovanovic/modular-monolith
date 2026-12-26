@@ -130,7 +130,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
                 .UntilHttpRequestIsSucceeded(req => req
                     .ForPort(8080)
                     .ForPath("/ready")
-                    .ForStatusCode(HttpStatusCode.OK)));
+                    .ForStatusCode(HttpStatusCode.OK), options => options.WithInterval(TimeSpan.FromMilliseconds(100))));
 
         await using IContainer apiContainer = ApiContainer(runtime, imageTag).Build();
 
@@ -151,6 +151,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         output.WriteLine($"[{runtime}] Container ready at {baseUri}");
 
         using HttpClient anonClient = new() { BaseAddress = baseUri, Timeout = TimeSpan.FromSeconds(20) };
+        using SeededUsers seeded = new(baseUri);
         await using NpgsqlConnection db = new(postgres.GetConnectionString());
         await db.OpenAsync();
 
@@ -175,25 +176,25 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
 
         await Phase("1 Schema-per-module isolation, one cumulative migration", () => VerifySchemaIsolationAsync(runtime, repoRoot, db));
         await Phase("2 System, readiness and OpenAPI surface", () => VerifySystemSurfaceAsync(runtime, anonClient));
-        await Phase("3 Authorization matrix (every route x role)", () => VerifyAuthorizationMatrixAsync(runtime, baseUri));
-        await Phase("3b Error contract (validation codes, bad JSON, 404/405, domain codes)", () => VerifyErrorContractAsync(runtime, baseUri, anonClient));
+        await Phase("3 Authorization matrix (every route x role)", () => VerifyAuthorizationMatrixAsync(runtime, seeded, anonClient));
+        await Phase("3b Error contract (validation codes, bad JSON, 404/405, domain codes)", () => VerifyErrorContractAsync(runtime, seeded, anonClient));
         await Phase("4 Seed data and draft publish", () => VerifySeedDataAndDraftPublishAsync(runtime, baseUri, anonClient, db));
-        await Phase("4b Money: exact decimals with banker's rounding", () => VerifyMoneyAsync(runtime, baseUri, anonClient, db));
-        await Phase("5 Users: Argon2id, RBAC, profile sync, validation", () => VerifyAuthRbacAndValidationAsync(runtime, baseUri, anonClient, db));
-        await Phase("5b Failed events: list, retry and move back", () => VerifyFailedEventRecoveryAsync(runtime, baseUri, anonClient, db));
-        await Phase("6 Order saga, compensation, fulfilment, trace_parent", () => VerifyEndToEndSagaAndTracePropagationAsync(runtime, baseUri, anonClient, db));
-        await Phase("7 Concurrent last-unit FOR UPDATE race", () => VerifyConcurrentLastUnitRaceAsync(runtime, baseUri, anonClient, db));
-        await Phase("8 Order cancellation fan-out", () => VerifyOrderCancellationFanOutAsync(runtime, baseUri, anonClient, db));
-        await Phase("8b Idempotent order placement and the fulfilment cancel lock", () => VerifyIdempotentOrdersAndFulfilmentLockAsync(runtime, baseUri, anonClient, db));
-        await Phase("8c Cancellation racing the warehouse is decided by Shipments", () => VerifyCancellationRacingFulfilmentAsync(runtime, baseUri, anonClient, db));
+        await Phase("4b Money: exact decimals with banker's rounding", () => VerifyMoneyAsync(runtime, seeded, anonClient, db));
+        await Phase("5 Users: Argon2id, RBAC, profile sync, validation", () => VerifyAuthRbacAndValidationAsync(runtime, seeded, anonClient, db));
+        await Phase("5b Failed events: list, retry and move back", () => VerifyFailedEventRecoveryAsync(runtime, seeded, anonClient, db));
+        await Phase("6 Order saga, compensation, fulfilment, trace_parent", () => VerifyEndToEndSagaAndTracePropagationAsync(runtime, seeded, anonClient, db));
+        await Phase("7 Concurrent last-unit FOR UPDATE race", () => VerifyConcurrentLastUnitRaceAsync(runtime, seeded, anonClient, db));
+        await Phase("8 Order cancellation fan-out", () => VerifyOrderCancellationFanOutAsync(runtime, seeded, anonClient, db));
+        await Phase("8b Idempotent order placement and the fulfilment cancel lock", () => VerifyIdempotentOrdersAndFulfilmentLockAsync(runtime, seeded, anonClient, db));
+        await Phase("8c Cancellation racing the warehouse is decided by Shipments", () => VerifyCancellationRacingFulfilmentAsync(runtime, seeded, anonClient, db));
         await Phase("8d Checkout with the longest customer name", () => VerifyLongCustomerNameCheckoutAsync(runtime, baseUri, anonClient, db));
-        await Phase("8e Read contract (fields, filters, paging, ordering, timestamps)", () => VerifyReadContractAsync(runtime, baseUri, anonClient, db));
+        await Phase("8e Read contract (fields, filters, paging, ordering, timestamps)", () => VerifyReadContractAsync(runtime, seeded, anonClient, db));
 
         PurchaseOrderDto? cancelledPurchase = null;
         await Phase("9 Supplier purchase orders and idempotent receiving", async () =>
-            cancelledPurchase = await VerifySupplierReceivingAsync(baseUri, anonClient));
+            cancelledPurchase = await VerifySupplierReceivingAsync(seeded, anonClient));
 
-        await Phase("9a Search on the lists and the inventory totals", () => VerifySearchAndInventoryOverviewAsync(runtime, baseUri, anonClient, db));
+        await Phase("9a Search on the lists and the inventory totals", () => VerifySearchAndInventoryOverviewAsync(runtime, seeded, anonClient, db));
 
         await Phase("9b First administrator of a new installation", async () =>
         {
@@ -409,7 +410,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
 
     private static async Task VerifyAuthRbacAndValidationAsync(
         string runtime,
-        Uri baseUri,
+        SeededUsers seeded,
         HttpClient anonClient,
         NpgsqlConnection db)
     {
@@ -426,7 +427,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         Assert.Equal(HttpStatusCode.Unauthorized, unauthResp.StatusCode);
 
         // Customer lacking users:modify / catalog:modify -> 403
-        using HttpClient buyerClient = await CreateAuthenticatedClientAsync(baseUri, "buyer@example.com", "Demo!Buyer123");
+        HttpClient buyerClient = await seeded.BuyerAsync();
         HttpResponseMessage forbiddenUsers = await buyerClient.GetAsync("/api/users");
         Assert.Equal(HttpStatusCode.Forbidden, forbiddenUsers.StatusCode);
 
@@ -463,7 +464,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             new { Id = createdUser.UserId, Email = newEmail });
         Assert.Equal(1, syncedCount);
 
-        using HttpClient newUserClient = await CreateAuthenticatedClientAsync(baseUri, newEmail, "Demo!NewUser123");
+        using HttpClient newUserClient = await CreateAuthenticatedClientAsync(anonClient.BaseAddress!, newEmail, "Demo!NewUser123");
         HttpResponseMessage profileResp = await newUserClient.PutAsJsonAsync("/api/users/me/profile", new
         {
             firstName = "Augusta",
@@ -481,7 +482,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         // Before promotion: 403 on GET /api/users; after Admin promotion: immediate 200 OK
         Assert.Equal(HttpStatusCode.Forbidden, (await newUserClient.GetAsync("/api/users")).StatusCode);
 
-        using HttpClient adminClient = await CreateAuthenticatedClientAsync(baseUri, "admin@example.com", "Demo!Admin123");
+        HttpClient adminClient = await seeded.AdminAsync();
         HttpResponseMessage roleResp = await adminClient.PutAsJsonAsync(
             $"/api/users/{createdUser.UserId}/role",
             new { roleName = "Admin" });
@@ -492,13 +493,13 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
 
     private static async Task VerifyEndToEndSagaAndTracePropagationAsync(
         string runtime,
-        Uri baseUri,
+        SeededUsers seeded,
         HttpClient anonClient,
         NpgsqlConnection db)
     {
-        using HttpClient adminClient = await CreateAuthenticatedClientAsync(baseUri, "admin@example.com", "Demo!Admin123");
-        using HttpClient buyerClient = await CreateAuthenticatedClientAsync(baseUri, "buyer@example.com", "Demo!Buyer123");
-        using HttpClient warehouseClient = await CreateAuthenticatedClientAsync(baseUri, "warehouse@example.com", "Demo!Warehouse123");
+        HttpClient adminClient = await seeded.AdminAsync();
+        HttpClient buyerClient = await seeded.BuyerAsync();
+        HttpClient warehouseClient = await seeded.WarehouseAsync();
 
         CategoryDto[] categories = (await adminClient.GetFromJsonAsync<CategoryDto[]>("/api/catalog/categories"))!;
         string sku = $"SAGA-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
@@ -583,7 +584,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         using HttpResponseMessage registration = await anonClient.PostAsJsonAsync("/api/users/register",
             new { email = otherEmail, password = otherPassword, firstName = "Second", lastName = "Buyer" });
         registration.EnsureSuccessStatusCode();
-        using HttpClient otherBuyer = await CreateAuthenticatedClientAsync(baseUri, otherEmail, otherPassword);
+        using HttpClient otherBuyer = await CreateAuthenticatedClientAsync(anonClient.BaseAddress!, otherEmail, otherPassword);
         Assert.Empty((await otherBuyer.GetFromJsonAsync<PagedDto<OrderDto>>("/api/orders?mineOnly=false"))!.Items);
         Assert.Equal(HttpStatusCode.NotFound, (await otherBuyer.GetAsync($"/api/orders/{placedOrder.OrderId}")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await otherBuyer.PostAsJsonAsync(
@@ -647,12 +648,12 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
 
     private static async Task VerifyConcurrentLastUnitRaceAsync(
         string runtime,
-        Uri baseUri,
+        SeededUsers seeded,
         HttpClient anonClient,
         NpgsqlConnection db)
     {
-        using HttpClient adminClient = await CreateAuthenticatedClientAsync(baseUri, "admin@example.com", "Demo!Admin123");
-        using HttpClient buyerClient = await CreateAuthenticatedClientAsync(baseUri, "buyer@example.com", "Demo!Buyer123");
+        HttpClient adminClient = await seeded.AdminAsync();
+        HttpClient buyerClient = await seeded.BuyerAsync();
 
         CategoryDto[] categories = (await adminClient.GetFromJsonAsync<CategoryDto[]>("/api/catalog/categories"))!;
         string raceSku = $"RACE-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
@@ -716,13 +717,13 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
 
     private static async Task VerifyOrderCancellationFanOutAsync(
         string runtime,
-        Uri baseUri,
+        SeededUsers seeded,
         HttpClient anonClient,
         NpgsqlConnection db)
     {
-        using HttpClient adminClient = await CreateAuthenticatedClientAsync(baseUri, "admin@example.com", "Demo!Admin123");
-        using HttpClient buyerClient = await CreateAuthenticatedClientAsync(baseUri, "buyer@example.com", "Demo!Buyer123");
-        using HttpClient warehouseClient = await CreateAuthenticatedClientAsync(baseUri, "warehouse@example.com", "Demo!Warehouse123");
+        HttpClient adminClient = await seeded.AdminAsync();
+        HttpClient buyerClient = await seeded.BuyerAsync();
+        HttpClient warehouseClient = await seeded.WarehouseAsync();
 
         CategoryDto[] categories = (await adminClient.GetFromJsonAsync<CategoryDto[]>("/api/catalog/categories"))!;
         string cancelSku = $"CNCL-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
@@ -890,10 +891,43 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         return (inFlight == 0 && pendingMessages == 0, deadLettered, summary);
     }
 
+    // The phases run serially against one container. Log the three fixed accounts in on first use
+    // so a phase with a failed login does not prevent the remaining checks from running.
+    private sealed class SeededUsers(Uri baseUri) : IDisposable
+    {
+        private HttpClient? _admin;
+        private HttpClient? _buyer;
+        private HttpClient? _warehouse;
+
+        public async Task<HttpClient> AdminAsync() =>
+            _admin ??= await CreateAuthenticatedClientAsync(baseUri, "admin@example.com", "Demo!Admin123");
+
+        public async Task<HttpClient> BuyerAsync() =>
+            _buyer ??= await CreateAuthenticatedClientAsync(baseUri, "buyer@example.com", "Demo!Buyer123");
+
+        public async Task<HttpClient> WarehouseAsync() =>
+            _warehouse ??= await CreateAuthenticatedClientAsync(baseUri, "warehouse@example.com", "Demo!Warehouse123");
+
+        public async Task<Dictionary<string, HttpClient>> CallersAsync(HttpClient anonymous) => new(StringComparer.Ordinal)
+        {
+            [Anonymous] = anonymous,
+            ["Customer"] = await BuyerAsync(),
+            ["WarehouseOperator"] = await WarehouseAsync(),
+            ["Admin"] = await AdminAsync()
+        };
+
+        public void Dispose()
+        {
+            _admin?.Dispose();
+            _buyer?.Dispose();
+            _warehouse?.Dispose();
+        }
+    }
+
     private static async Task<HttpClient> CreateAuthenticatedClientAsync(Uri baseUri, string email, string password)
     {
         HttpClient client = new() { BaseAddress = baseUri, Timeout = TimeSpan.FromSeconds(20) };
-        HttpResponseMessage resp = await client.PostAsJsonAsync("/api/users/login", new { email, password });
+        using HttpResponseMessage resp = await client.PostAsJsonAsync("/api/users/login", new { email, password });
         resp.EnsureSuccessStatusCode();
 
         AuthSessionDto? session = await resp.Content.ReadFromJsonAsync<AuthSessionDto>();

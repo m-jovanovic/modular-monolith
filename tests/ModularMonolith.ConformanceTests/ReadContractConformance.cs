@@ -57,10 +57,10 @@ public sealed partial class PolyglotRuntimeConformanceTests
 
     private static readonly string[] PageFields = ["items", "page", "pageSize", "totalCount", "hasNextPage", "hasPreviousPage"];
 
-    private static async Task VerifyReadContractAsync(string runtime, Uri baseUri, HttpClient anonClient, NpgsqlConnection db)
+    private static async Task VerifyReadContractAsync(string runtime, SeededUsers seeded, HttpClient anonClient, NpgsqlConnection db)
     {
-        using HttpClient buyer = await CreateAuthenticatedClientAsync(baseUri, "buyer@example.com", "Demo!Buyer123");
-        using HttpClient warehouse = await CreateAuthenticatedClientAsync(baseUri, "warehouse@example.com", "Demo!Warehouse123");
+        HttpClient buyer = await seeded.BuyerAsync();
+        HttpClient warehouse = await seeded.WarehouseAsync();
 
         // Products: the page envelope, the fields, newest first across pages, and the page size limits.
         JsonElement all = await GetJsonAsync(runtime, anonClient, "/api/catalog/products?page=1&pageSize=100");

@@ -254,7 +254,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
         ];
     }
 
-    private static async Task VerifyErrorContractAsync(string runtime, Uri baseUri, HttpClient anonClient)
+    private static async Task VerifyErrorContractAsync(string runtime, SeededUsers seeded, HttpClient anonClient)
     {
         using JsonDocument products = JsonDocument.Parse(await anonClient.GetStringAsync("/api/catalog/products?pageSize=100&status=Active"));
         JsonElement active = products.RootElement.GetProperty("items")[0];
@@ -264,72 +264,55 @@ public sealed partial class PolyglotRuntimeConformanceTests
         using JsonDocument categories = JsonDocument.Parse(await anonClient.GetStringAsync("/api/catalog/categories"));
         string seededSlug = categories.RootElement[0].GetProperty("slug").GetString()!;
 
-        Dictionary<string, HttpClient> callers = new(StringComparer.Ordinal)
-        {
-            [Anonymous] = new HttpClient { BaseAddress = baseUri, Timeout = TimeSpan.FromSeconds(20) },
-            ["Customer"] = await CreateAuthenticatedClientAsync(baseUri, "buyer@example.com", "Demo!Buyer123"),
-            ["WarehouseOperator"] = await CreateAuthenticatedClientAsync(baseUri, "warehouse@example.com", "Demo!Warehouse123"),
-            ["Admin"] = await CreateAuthenticatedClientAsync(baseUri, "admin@example.com", "Demo!Admin123")
-        };
-
+        Dictionary<string, HttpClient> callers = await seeded.CallersAsync(anonClient);
         List<string> mismatches = [];
-        try
+        foreach (ErrorCase c in ErrorCases(productId, categoryId, seededSku, seededSlug))
         {
-            foreach (ErrorCase c in ErrorCases(productId, categoryId, seededSku, seededSlug))
+            using HttpRequestMessage request = new(c.Method, c.Path);
+            if (c.Body is not null)
             {
-                using HttpRequestMessage request = new(c.Method, c.Path);
-                if (c.Body is not null)
-                {
-                    request.Content = new StringContent(c.Body, Encoding.UTF8, "application/json");
-                }
-                else if (c.Method != HttpMethod.Get && c.Method != HttpMethod.Delete)
-                {
-                    request.Content = new StringContent(string.Empty, Encoding.UTF8, "application/json");
-                }
+                request.Content = new StringContent(c.Body, Encoding.UTF8, "application/json");
+            }
+            else if (c.Method != HttpMethod.Get && c.Method != HttpMethod.Delete)
+            {
+                request.Content = new StringContent(string.Empty, Encoding.UTF8, "application/json");
+            }
 
-                using HttpResponseMessage response = await callers[c.Caller].SendAsync(request);
-                string raw = await response.Content.ReadAsStringAsync();
-                string? title = null;
-                string[] codes = [];
-                try
+            using HttpResponseMessage response = await callers[c.Caller].SendAsync(request);
+            string raw = await response.Content.ReadAsStringAsync();
+            string? title = null;
+            string[] codes = [];
+            try
+            {
+                using JsonDocument doc = JsonDocument.Parse(raw);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
                 {
-                    using JsonDocument doc = JsonDocument.Parse(raw);
-                    if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                    if (doc.RootElement.TryGetProperty("title", out JsonElement t) && t.ValueKind == JsonValueKind.String)
                     {
-                        if (doc.RootElement.TryGetProperty("title", out JsonElement t) && t.ValueKind == JsonValueKind.String)
-                        {
-                            title = t.GetString();
-                        }
+                        title = t.GetString();
+                    }
 
-                        if (doc.RootElement.TryGetProperty("errors", out JsonElement errs) && errs.ValueKind == JsonValueKind.Array)
-                        {
-                            codes = errs.EnumerateArray()
-                                .Select(e => $"{e.GetProperty("code").GetString()}{(e.TryGetProperty("type", out JsonElement ty) && ty.GetInt32() == 1 ? "" : " (type != 1)")}")
-                                .Order(StringComparer.Ordinal)
-                                .ToArray();
-                        }
+                    if (doc.RootElement.TryGetProperty("errors", out JsonElement errs) && errs.ValueKind == JsonValueKind.Array)
+                    {
+                        codes = errs.EnumerateArray()
+                            .Select(e => $"{e.GetProperty("code").GetString()}{(e.TryGetProperty("type", out JsonElement ty) && ty.GetInt32() == 1 ? "" : " (type != 1)")}")
+                            .Order(StringComparer.Ordinal)
+                            .ToArray();
                     }
                 }
-                catch (JsonException)
-                {
-                    title = "<not json>";
-                }
-
-                string expectedCodes = c.Codes is null ? "" : string.Join(",", c.Codes.Order(StringComparer.Ordinal));
-                string actualCodes = c.Codes is null ? "" : string.Join(",", codes);
-                if (response.StatusCode != c.Status || title != c.Title || expectedCodes != actualCodes)
-                {
-                    mismatches.Add(
-                        $"{c.Name} ({c.Method} {c.Path}): got {(int)response.StatusCode} {title} [{actualCodes}], " +
-                        $"expected {(int)c.Status} {c.Title} [{expectedCodes}]");
-                }
             }
-        }
-        finally
-        {
-            foreach (HttpClient client in callers.Values)
+            catch (JsonException)
             {
-                client.Dispose();
+                title = "<not json>";
+            }
+
+            string expectedCodes = c.Codes is null ? "" : string.Join(",", c.Codes.Order(StringComparer.Ordinal));
+            string actualCodes = c.Codes is null ? "" : string.Join(",", codes);
+            if (response.StatusCode != c.Status || title != c.Title || expectedCodes != actualCodes)
+            {
+                mismatches.Add(
+                    $"{c.Name} ({c.Method} {c.Path}): got {(int)response.StatusCode} {title} [{actualCodes}], " +
+                    $"expected {(int)c.Status} {c.Title} [{expectedCodes}]");
             }
         }
 
