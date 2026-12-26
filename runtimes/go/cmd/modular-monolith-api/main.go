@@ -199,6 +199,10 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 }
 
 func main() {
+	// The password hasher keeps one processor (P) free for other requests. With one more than the cores, that costs
+	// sign-ins no core: the operating system shares the cores between the hashes and everything else.
+	runtime.GOMAXPROCS(runtime.GOMAXPROCS(0) + 1)
+
 	cfg, err := common.LoadConfigFromEnv()
 	if err != nil {
 		fatal("configuration error", err)

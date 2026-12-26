@@ -92,11 +92,11 @@ describe('workspace account and navigation', () => {
     });
     visit('purchasing');
     render(<App />);
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load stock');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load stock items');
     unavailable = false;
     click('Retry');
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-    expect(screen.getByText('Tensor GPU Rack')).toBeInTheDocument();
+    expect(await screen.findByText('Tensor GPU Rack')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Guest/ }));
     click('Close dialog');
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -183,12 +183,13 @@ describe('workspace account and navigation', () => {
       unavailable && url.startsWith('/api/inventory/stock') ? jsonResponse({}, 503) : undefined
     );
     await boot();
+    await screen.findByText('Tensor GPU Rack');
     unavailable = true;
     click('Refresh workspace');
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Could not load stock. Showing the last loaded data.'
+      'Could not load stock items, low stock. Showing the last loaded data.'
     );
-    expect(screen.getByRole('heading', { name: 'Warehouse overview' })).toBeVisible();
+    expect(screen.getByText('Tensor GPU Rack')).toBeVisible();
   });
 
   it('drops an expired session, shows public data and asks to sign in again', async () => {
@@ -213,7 +214,7 @@ describe('workspace account and navigation', () => {
     );
     await boot();
     visit('orders');
-    await screen.findByText('Loading workspace…');
+    await screen.findByText('Loading sales orders…');
     visit('catalog');
     await screen.findByRole('heading', { level: 1, name: /catalog/i });
     await act(async () => {
@@ -250,12 +251,14 @@ describe('event delivery and recovery', () => {
     expect(screen.queryByText('Category created.')).toBeNull();
   });
 
-  it('loads the catalog on demand and follows its continuation pages', async () => {
+  it('loads the catalog on demand, one page at a time', async () => {
     const requests = installFetchMock((url) => {
       if (!url.startsWith('/api/catalog/products?')) return undefined;
       const page = new URL(url, 'http://localhost').searchParams.get('page');
       return jsonResponse({
         page: Number(page),
+        pageSize: 1,
+        totalCount: 2,
         hasNextPage: page === '1',
         items: [
           {
@@ -276,7 +279,11 @@ describe('event delivery and recovery', () => {
     ).toBe(false);
     visit('catalog');
     expect(await screen.findByText('Switch 1')).toBeVisible();
-    expect(screen.getByText('Switch 2')).toBeVisible();
+    expect(screen.queryByText('Switch 2')).toBeNull();
+    click('Load more');
+    expect(await screen.findByText('Switch 2')).toBeVisible();
+    expect(screen.getByText('Switch 1')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
   });
   it('shows readiness, replays a dead letter and recovers from a failed diagnostics read', async () => {
     let unavailable = false;

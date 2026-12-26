@@ -382,8 +382,8 @@ export const api = {
       body: JSON.stringify({ email, password, firstName, lastName })
     }),
 
-  getUsers: (token: string, page = 1) =>
-    request<PagedList<UserProfile>>(`/api/users?page=${page}&pageSize=100`, {}, token),
+  getUsers: (token: string, page = 1, signal?: AbortSignal) =>
+    request<PagedList<UserProfile>>(`/api/users?page=${page}&pageSize=100`, { signal }, token),
 
   changeUserRole: (id: string, roleName: string, token: string) =>
     request<void>(`/api/users/${id}/role`, { method: 'PUT', body: JSON.stringify({ roleName }) }, token),
@@ -399,14 +399,17 @@ export const api = {
       token
     ),
 
-  getProducts: (params?: { search?: string; status?: string; categoryId?: string; page?: number }) => {
+  getProducts: (
+    params?: { search?: string; status?: string; categoryId?: string; page?: number },
+    signal?: AbortSignal
+  ) => {
     const qs = new URLSearchParams();
     if (params?.search) qs.set('search', params.search);
     if (params?.status) qs.set('status', params.status);
     if (params?.categoryId) qs.set('categoryId', params.categoryId);
     if (params?.page) qs.set('page', String(params.page));
     qs.set('pageSize', '50');
-    return request<PagedList<Product>>(`/api/catalog/products?${qs.toString()}`);
+    return request<PagedList<Product>>(`/api/catalog/products?${qs.toString()}`, { signal });
   },
 
   createProduct: (
@@ -441,8 +444,11 @@ export const api = {
   discontinueProduct: (id: string, token: string) =>
     request<void>(`/api/catalog/products/${id}/discontinue`, { method: 'POST' }, token),
 
-  getStock: (page = 1, lowStockOnly = false) =>
-    request<PagedList<StockItem>>(`/api/inventory/stock?lowStockOnly=${lowStockOnly}&page=${page}&pageSize=100`),
+  getStock: (page = 1, lowStockOnly = false, signal?: AbortSignal, pageSize = 100) =>
+    request<PagedList<StockItem>>(
+      `/api/inventory/stock?lowStockOnly=${lowStockOnly}&page=${page}&pageSize=${pageSize}`,
+      { signal }
+    ),
 
   getStockItem: (productId: string) => request<StockItem>(`/api/inventory/stock/${productId}`),
 
@@ -467,8 +473,8 @@ export const api = {
   getMovements: (token: string, productId?: string) =>
     request<StockMovement[]>('/api/inventory/movements?limit=40' + (productId ? '&productId=' + encodeURIComponent(productId) : ''), {}, token),
 
-  getPurchaseOrders: (token: string, page = 1) =>
-    request<PagedList<PurchaseOrder>>(`/api/inventory/purchase-orders?page=${page}&pageSize=100`, {}, token),
+  getPurchaseOrders: (token: string, page = 1, signal?: AbortSignal) =>
+    request<PagedList<PurchaseOrder>>(`/api/inventory/purchase-orders?page=${page}&pageSize=100`, { signal }, token),
 
   createPurchaseOrder: (productId: string, supplier: string, quantity: number, token: string) =>
     request<{ purchaseOrderId: string }>('/api/inventory/purchase-orders', {
@@ -483,11 +489,11 @@ export const api = {
   cancelPurchaseOrder: (id: string, token: string) =>
     request<void>(`/api/inventory/purchase-orders/${id}/cancel`, { method: 'POST' }, token),
 
-  getOrders: (token: string, status?: string, page?: number) => {
+  getOrders: (token: string, status?: string, page?: number, signal?: AbortSignal) => {
     const qs = new URLSearchParams({ pageSize: '50' });
     if (status) qs.set('status', status);
     if (page) qs.set('page', String(page));
-    return request<PagedList<Order>>(`/api/orders?${qs.toString()}`, {}, token);
+    return request<PagedList<Order>>(`/api/orders?${qs.toString()}`, { signal }, token);
   },
 
   getOrderById: (id: string, token: string) => request<Order>(`/api/orders/${id}`, {}, token),
@@ -521,10 +527,10 @@ export const api = {
       token
     ),
 
-  getShipments: (token: string, status?: string, page = 1) => {
-    const qs = new URLSearchParams({ page: String(page), pageSize: '100' });
+  getShipments: (token: string, status?: string, page = 1, signal?: AbortSignal, pageSize = 100) => {
+    const qs = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (status) qs.set('status', status);
-    return request<PagedList<Shipment>>(`/api/shipments?${qs.toString()}`, {}, token);
+    return request<PagedList<Shipment>>(`/api/shipments?${qs.toString()}`, { signal }, token);
   },
 
   startPicking: (id: string, token: string) =>

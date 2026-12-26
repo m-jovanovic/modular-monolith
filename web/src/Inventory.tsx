@@ -9,7 +9,7 @@ import {
   TriangleAlert,
   Truck
 } from 'lucide-react';
-import { api, type StockItem, type StockMovement } from './api';
+import { api, type PurchaseOrder, type StockItem, type StockMovement } from './api';
 import {
   ActionForm,
   Badge,
@@ -18,18 +18,23 @@ import {
   Fact,
   field,
   Filter,
+  Listing,
+  LoadError,
   matches,
   Modal,
   number,
   poNumber,
   ProductMark,
+  ProductPicker,
   RowLink,
+  ScanControl,
   SearchBox,
   Title,
   words,
   type ScreenProps
 } from './ui';
-import { isOutstanding, onOrder } from './workspace';
+import { together, useScan, useSearch } from './scan';
+import { append, isOutstanding, latest, onePage, useList } from './workspace';
 
 function stockStatus(item: StockItem) {
   if (item.isDiscontinued) return 'Discontinued';
@@ -37,8 +42,42 @@ function stockStatus(item: StockItem) {
   return item.isLowStock ? 'Low stock' : 'In stock';
 }
 
-function PurchaseForm({ data, token, done, initial }: ScreenProps & { initial?: string }) {
-  const items = data.stock.filter((s) => !s.isDiscontinued);
+const lowStockFirst = (a: StockItem, b: StockItem) =>
+  Number(b.isLowStock) - Number(a.isLowStock) || a.productName.localeCompare(b.productName);
+
+function usePurchaseOrders({ version, token, can }: ScreenProps) {
+  return useList(
+    'purchase orders',
+    version,
+    (page, signal) => api.getPurchaseOrders(token, page, signal),
+    { enabled: can('inventory:modify') }
+  );
+}
+
+const outstanding = (sum = { orders: 0, units: 0 }, rows: PurchaseOrder[]) =>
+  rows.filter(isOutstanding).reduce(
+    ({ orders, units }, p) => ({
+      orders: orders + 1,
+      units: units + p.orderedQuantity - p.receivedQuantity
+    }),
+    sum
+  );
+
+const stockUnits = (sum = { onHand: 0, reserved: 0, available: 0 }, rows: StockItem[]) =>
+  rows.reduce(
+    ({ onHand, reserved, available }, s) => ({
+      onHand: onHand + s.quantityOnHand,
+      reserved: reserved + s.quantityReserved,
+      available: available + s.availableQuantity
+    }),
+    sum
+  );
+
+/** A total is only shown once every row is in it. */
+const whole = (value: number | undefined, complete = true) =>
+  complete && value !== undefined ? number(value) : '–';
+
+function PurchaseForm({ token, done, initial }: ScreenProps & { initial?: StockItem }) {
   return (
     <ActionForm
       submit="Create purchase order"
@@ -53,19 +92,12 @@ function PurchaseForm({ data, token, done, initial }: ScreenProps & { initial?: 
         return poNumber(result.purchaseOrderId) + ' created.';
       }}
     >
-      <label>
-        Product
-        <select name="productId" defaultValue={initial ?? ''} required>
-          <option value="" disabled>
-            Select a SKU
-          </option>
-          {items.map((s) => (
-            <option key={s.productId} value={s.productId}>
-              {s.sku} · {s.productName}
-            </option>
-          ))}
-        </select>
-      </label>
+      <ProductPicker
+        name="productId"
+        initial={
+          initial && { id: initial.productId, label: initial.productName + ' · ' + initial.sku }
+        }
+      />
       <label>
         Supplier
         <input name="supplier" required pattern=".{1,120}" title="Up to 120 characters" />
@@ -79,52 +111,49 @@ function PurchaseForm({ data, token, done, initial }: ScreenProps & { initial?: 
 }
 
 function StockTable({ stock, select }: { stock: StockItem[]; select: (s: StockItem) => void }) {
-  if (!stock.length) return <Empty>No stock items match this view.</Empty>;
   return (
-    <div className="scroll-table stock-table">
-      <table>
-        <thead>
-          <tr>
-            <th>Product / SKU</th>
-            <th className="numeric">On hand</th>
-            <th className="numeric">Reserved</th>
-            <th className="numeric">Available</th>
-            <th>Stock status</th>
-            <th aria-label="Details" />
+    <table className="stock-table">
+      <thead>
+        <tr>
+          <th>Product / SKU</th>
+          <th className="numeric">On hand</th>
+          <th className="numeric">Reserved</th>
+          <th className="numeric">Available</th>
+          <th>Stock status</th>
+          <th aria-label="Details" />
+        </tr>
+      </thead>
+      <tbody>
+        {stock.map((s) => (
+          <tr key={s.productId}>
+            <td>
+              <button className="product-cell" onClick={() => select(s)}>
+                <ProductMark sku={s.sku} />
+                <span>
+                  <strong>{s.productName}</strong>
+                  <small className="mono">{s.sku}</small>
+                </span>
+              </button>
+            </td>
+            <td className="numeric">{number(s.quantityOnHand)}</td>
+            <td className="numeric subdued">{number(s.quantityReserved)}</td>
+            <td className="numeric strong">{number(s.availableQuantity)}</td>
+            <td>
+              <Badge status={stockStatus(s)} />
+            </td>
+            <td>
+              <button
+                className="icon-button"
+                aria-label={'View ' + s.sku}
+                onClick={() => select(s)}
+              >
+                <ChevronRight size={16} />
+              </button>
+            </td>
           </tr>
-        </thead>
-        <tbody>
-          {stock.map((s) => (
-            <tr key={s.productId}>
-              <td>
-                <button className="product-cell" onClick={() => select(s)}>
-                  <ProductMark sku={s.sku} />
-                  <span>
-                    <strong>{s.productName}</strong>
-                    <small className="mono">{s.sku}</small>
-                  </span>
-                </button>
-              </td>
-              <td className="numeric">{number(s.quantityOnHand)}</td>
-              <td className="numeric subdued">{number(s.quantityReserved)}</td>
-              <td className="numeric strong">{number(s.availableQuantity)}</td>
-              <td>
-                <Badge status={stockStatus(s)} />
-              </td>
-              <td>
-                <button
-                  className="icon-button"
-                  aria-label={'View ' + s.sku}
-                  onClick={() => select(s)}
-                >
-                  <ChevronRight size={16} />
-                </button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
@@ -133,6 +162,16 @@ function StockDetail({ stock, ...props }: ScreenProps & { stock: StockItem }) {
   const [movements, setMovements] = useState<StockMovement[]>();
   const [movementError, setMovementError] = useState(false);
   const canRead = props.can('inventory:read');
+  const purchases = usePurchaseOrders(props);
+  const ordered = useScan(
+    purchases,
+    stock.productId,
+    (sum: ReturnType<typeof outstanding> | undefined, rows) =>
+      outstanding(
+        sum,
+        rows.filter((p) => p.productId === stock.productId)
+      )
+  );
   useEffect(() => {
     let current = true;
     if (canRead)
@@ -148,7 +187,7 @@ function StockDetail({ stock, ...props }: ScreenProps & { stock: StockItem }) {
       current = false;
     };
   }, [props.token, stock.productId, canRead]);
-  if (action === 'purchase') return <PurchaseForm {...props} initial={stock.productId} />;
+  if (action === 'purchase') return <PurchaseForm {...props} initial={stock} />;
   if (action === 'count')
     return (
       <ActionForm
@@ -174,7 +213,13 @@ function StockDetail({ stock, ...props }: ScreenProps & { stock: StockItem }) {
           </label>
           <label>
             Reorder point
-            <input name="reorder" type="number" min="0" defaultValue={stock.reorderThreshold} required />
+            <input
+              name="reorder"
+              type="number"
+              min="0"
+              defaultValue={stock.reorderThreshold}
+              required
+            />
           </label>
         </div>
         <label>
@@ -220,9 +265,19 @@ function StockDetail({ stock, ...props }: ScreenProps & { stock: StockItem }) {
         <Fact label="Available">{stock.availableQuantity}</Fact>
         <Fact label="Reorder point">{stock.reorderThreshold}</Fact>
         {props.can('inventory:modify') && (
-          <Fact label="On order">{onOrder(props.data.purchases, stock.productId)}</Fact>
+          <Fact label="On order">{whole(ordered.result?.units, ordered.complete)}</Fact>
         )}
       </dl>
+      <LoadError lists={[purchases]} />
+      {purchases.loaded && !ordered.complete && (
+        <div className="buttons">
+          <ScanControl
+            scan={ordered}
+            total={purchases.loaded.total}
+            label="Add up units on order"
+          />
+        </div>
+      )}
       {props.can('inventory:modify') && !stock.isDiscontinued && (
         <div className="buttons">
           <button className="primary" onClick={() => setAction('purchase')}>
@@ -271,39 +326,55 @@ function StockDetail({ stock, ...props }: ScreenProps & { stock: StockItem }) {
   );
 }
 
-export function Inventory({ overview = false, ...props }: ScreenProps & { overview?: boolean }) {
-  const { data, can } = props;
-  const [selected, setSelected] = useState<StockItem | 'create' | null>(null);
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState(props.filter === 'low' ? 'Needs replenishment' : '');
-  const low = data.stock.filter((s) => s.isLowStock && !s.isDiscontinued);
-  const ordered = data.purchases.filter(isOutstanding);
-  const stock = [...data.stock].sort(
-    (a, b) =>
-      Number(b.isLowStock && !b.isDiscontinued) - Number(a.isLowStock && !a.isDiscontinued) ||
-      a.productName.localeCompare(b.productName)
-  );
-  const visible = overview
-    ? stock.slice(0, 6)
-    : stock.filter(
-        (s) =>
-          matches(search, s.sku, s.productName) &&
-          (!status ||
-            (status === 'Needs replenishment' ? low.includes(s) : status === stockStatus(s)))
-      );
+function StockDialog({
+  selected,
+  close,
+  ...props
+}: ScreenProps & { selected: StockItem | 'create' | null; close: () => void }) {
+  if (!selected) return null;
   const finish = (message: string) => {
-    setSelected(null);
+    close();
     props.done(message);
   };
   return (
+    <Modal
+      title={selected === 'create' ? 'New purchase order' : selected.productName}
+      close={close}
+    >
+      {selected === 'create' ? (
+        <PurchaseForm {...props} done={finish} />
+      ) : (
+        <StockDetail {...props} stock={selected} done={finish} />
+      )}
+    </Modal>
+  );
+}
+
+export function Overview(props: ScreenProps) {
+  const { version, token, can } = props;
+  const [selected, setSelected] = useState<StockItem | 'create' | null>(null);
+  const stock = useList('stock items', version, (page, signal) =>
+    api.getStock(page, false, signal)
+  );
+  const low = useList('low stock', version, (page, signal) => api.getStock(page, true, signal, 6));
+  const pending = useList(
+    'shipments',
+    version,
+    (page, signal) => api.getShipments(token, 'Pending', page, signal, 1),
+    { enabled: can('shipments:read') }
+  );
+  const purchases = usePurchaseOrders(props);
+  const units = useScan(stock, 'units', stockUnits);
+  const ordered = useScan(purchases, 'outstanding', outstanding);
+  const sums = together([units, ordered].filter((scan) => scan.result));
+  const ledger = append(low.loaded?.rows ?? [], stock.loaded?.rows ?? [])
+    .sort(lowStockFirst)
+    .slice(0, 6);
+  return (
     <>
       <Title
-        title={overview ? 'Warehouse overview' : 'Inventory'}
-        description={
-          overview
-            ? 'Stock position and open work across your warehouse.'
-            : 'Review stock balances, replenishment needs and recent movements.'
-        }
+        title="Warehouse overview"
+        description="Stock position and open work across your warehouse."
       >
         {can('inventory:modify') && (
           <button className="primary" onClick={() => setSelected('create')}>
@@ -312,104 +383,175 @@ export function Inventory({ overview = false, ...props }: ScreenProps & { overvi
           </button>
         )}
       </Title>
-      {overview && (
-        <div className="overview-grid">
-          <section className="stock-summary">
-            <div className="stock-summary-content">
-              <div className="summary-label">
-                <Boxes size={16} /> Stock on hand
-              </div>
-              <div className="hero-number">
-                {number(stock.reduce((n, s) => n + s.quantityOnHand, 0))}
-                <span>units</span>
-              </div>
-              <dl className="summary-stats">
-                <Fact label="Available">
-                  {number(stock.reduce((n, s) => n + s.availableQuantity, 0))}
-                </Fact>
-                <Fact label="Reserved">
-                  {number(stock.reduce((n, s) => n + s.quantityReserved, 0))}
-                </Fact>
-                {can('inventory:modify') && (
-                  <Fact label="On order">{number(onOrder(data.purchases))}</Fact>
-                )}
-              </dl>
+      <LoadError lists={[stock, low, pending, purchases]} />
+      <div className="overview-grid">
+        <section className="stock-summary">
+          <div className="stock-summary-content">
+            <div className="summary-label">
+              <Boxes size={16} /> Stock on hand
             </div>
-          </section>
-          <section className="panel queue">
-            <div className="panel-heading">
-              <h2>Work queue</h2>
-              <ClipboardList size={17} />
+            <div className="hero-number">
+              {whole(units.result?.onHand, units.complete)}
+              <span>units</span>
             </div>
-            <a href="#inventory/low">
-              <span className="queue-icon amber">
-                <TriangleAlert />
+            <dl className="summary-stats">
+              <Fact label="Available">{whole(units.result?.available, units.complete)}</Fact>
+              <Fact label="Reserved">{whole(units.result?.reserved, units.complete)}</Fact>
+              {can('inventory:modify') && (
+                <Fact label="On order">{whole(ordered.result?.units, ordered.complete)}</Fact>
+              )}
+            </dl>
+            {stock.loaded && !sums.complete && (
+              <div className="buttons">
+                <ScanControl
+                  scan={sums}
+                  total={stock.loaded.total + (purchases.loaded?.total ?? 0)}
+                  label={`Add up all ${number(stock.loaded.total)} stock items`}
+                />
+              </div>
+            )}
+          </div>
+        </section>
+        <section className="panel queue">
+          <div className="panel-heading">
+            <h2>Work queue</h2>
+            <ClipboardList size={17} />
+          </div>
+          <a href="#inventory/low">
+            <span className="queue-icon amber">
+              <TriangleAlert />
+            </span>
+            <span>Needs replenishment</span>
+            <b>{whole(low.loaded?.total)}</b>
+            <ChevronRight />
+          </a>
+          {can('inventory:modify') && (
+            <a href="#purchasing/outstanding">
+              <span className="queue-icon blue">
+                <PackagePlus />
               </span>
-              <span>Needs replenishment</span>
-              <b>{low.length}</b>
+              <span>Awaiting receipt</span>
+              <b>{whole(ordered.result?.orders, ordered.complete)}</b>
               <ChevronRight />
             </a>
-            {can('inventory:modify') && (
-              <a href="#purchasing/outstanding">
-                <span className="queue-icon blue">
-                  <PackagePlus />
-                </span>
-                <span>Awaiting receipt</span>
-                <b>{ordered.length}</b>
-                <ChevronRight />
-              </a>
-            )}
-            {can('shipments:read') && (
-              <a href="#shipments/Pending">
-                <span className="queue-icon green">
-                  <Truck />
-                </span>
-                <span>Ready to pick</span>
-                <b>{data.shipments.filter((s) => s.status === 'Pending').length}</b>
-                <ChevronRight />
-              </a>
-            )}
-          </section>
-        </div>
-      )}
+          )}
+          {can('shipments:read') && (
+            <a href="#shipments/Pending">
+              <span className="queue-icon green">
+                <Truck />
+              </span>
+              <span>Ready to pick</span>
+              <b>{whole(pending.loaded?.total)}</b>
+              <ChevronRight />
+            </a>
+          )}
+        </section>
+      </div>
       <section className="panel">
         <div className="panel-heading">
           <div className="heading-count">
-            <h2>{overview ? 'Stock ledger' : 'Stock items'}</h2>
-            <span>{stock.length}</span>
+            <h2>Stock ledger</h2>
+            <span>{whole(stock.loaded?.total)}</span>
           </div>
-          {overview && (
-            <a className="text-link" href="#inventory">
-              View inventory <ArrowRight size={15} />
-            </a>
-          )}
+          <a className="text-link" href="#inventory">
+            View inventory <ArrowRight size={15} />
+          </a>
         </div>
-        {!overview && (
-          <div className="toolbar">
-            <SearchBox label="Search products or SKUs" value={search} change={setSearch} />
-            <Filter
-              label="All stock statuses"
-              options={[
-                'Needs replenishment',
-                'In stock',
-                'Low stock',
-                'Out of stock',
-                'Discontinued'
-              ]}
-              value={status}
-              change={setStatus}
-            />
+        {ledger.length ? (
+          <div className="scroll-table">
+            <StockTable stock={ledger} select={setSelected} />
+          </div>
+        ) : stock.loaded ? (
+          <Empty>No stock items yet.</Empty>
+        ) : (
+          stock.loading && (
+            <div className="loading" role="status">
+              Loading stock items…
+            </div>
+          )
+        )}
+        {stock.loaded && (
+          <div className="table-foot">
+            {number(ledger.length)} of {number(stock.loaded.total)} stock items
           </div>
         )}
-        <StockTable stock={visible} select={setSelected} />
-        <div className="table-foot">
-          {number(visible.length)} of {number(stock.length)} stock items
-        </div>
       </section>
-      {!overview && can('inventory:read') && (
+      <StockDialog {...props} selected={selected} close={() => setSelected(null)} />
+    </>
+  );
+}
+
+export function Inventory(props: ScreenProps) {
+  const { version, token, can } = props;
+  const [selected, setSelected] = useState<StockItem | 'create' | null>(null);
+  const [query, setQuery] = useState('');
+  const [status, setStatus] = useState(props.filter === 'low' ? 'Needs replenishment' : '');
+  // The server knows only this one filter. Both other low states are part of it.
+  const lowOnly = ['Needs replenishment', 'Low stock', 'Out of stock'].includes(status);
+  const localStatus = status === 'Needs replenishment' ? '' : status;
+  const list = useList(
+    'stock items',
+    version,
+    (page, signal) => api.getStock(page, lowOnly, signal),
+    { key: String(lowOnly) }
+  );
+  const stock = useSearch(
+    list,
+    query.trim() || localStatus ? query.trim() + '|' + localStatus : '',
+    (s) =>
+      matches(query, s.sku, s.productName) &&
+      (!status || (localStatus ? localStatus === stockStatus(s) : s.isLowStock))
+  );
+  // The server sorts by SKU, so low stock can only come first when the whole list is here.
+  const rows = list.loaded?.pageCount === 1 ? [...stock.rows].sort(lowStockFirst) : stock.rows;
+  const movements = useList('stock movements', version, () => onePage(api.getMovements(token)), {
+    enabled: can('inventory:read')
+  });
+  const movementRows = movements.loaded?.rows ?? [];
+  return (
+    <>
+      <Title
+        title="Inventory"
+        description="Review stock balances, replenishment needs and recent movements."
+      >
+        {can('inventory:modify') && (
+          <button className="primary" onClick={() => setSelected('create')}>
+            <Plus size={17} />
+            Purchase order
+          </button>
+        )}
+      </Title>
+      <section className="panel">
+        <div className="panel-heading">
+          <div className="heading-count">
+            <h2>Stock items</h2>
+            <span>{whole(list.loaded?.total, !list.stale)}</span>
+          </div>
+        </div>
+        <div className="toolbar">
+          <SearchBox label="Search products or SKUs" value={query} change={setQuery} />
+          <Filter
+            label="All stock statuses"
+            options={[
+              'Needs replenishment',
+              'In stock',
+              'Low stock',
+              'Out of stock',
+              'Discontinued'
+            ]}
+            value={status}
+            change={setStatus}
+          />
+        </div>
+        <Listing list={list} search={stock} empty="No stock items match this view.">
+          <StockTable stock={rows} select={setSelected} />
+        </Listing>
+      </section>
+      <LoadError lists={[movements]} />
+      {can('inventory:read') && (
         <details className="panel diagnostic-lab">
           <summary>Warehouse movement history</summary>
-          {data.movements.length ? (
+          {movementRows.length ? (
             <div className="scroll-table">
               <table>
                 <thead>
@@ -422,7 +564,7 @@ export function Inventory({ overview = false, ...props }: ScreenProps & { overvi
                   </tr>
                 </thead>
                 <tbody>
-                  {data.movements.map((m) => (
+                  {movementRows.map((m) => (
                     <tr key={m.id}>
                       <td>{date(m.occurredAtUtc)}</td>
                       <td className="mono">{m.sku}</td>
@@ -435,40 +577,32 @@ export function Inventory({ overview = false, ...props }: ScreenProps & { overvi
               </table>
             </div>
           ) : (
-            <Empty>No stock movements recorded.</Empty>
+            movements.loaded && <Empty>No stock movements recorded.</Empty>
           )}
         </details>
       )}
-      {selected && (
-        <Modal
-          title={selected === 'create' ? 'New purchase order' : selected.productName}
-          close={() => setSelected(null)}
-        >
-          {selected === 'create' ? (
-            <PurchaseForm {...props} done={finish} />
-          ) : (
-            <StockDetail {...props} stock={selected} done={finish} />
-          )}
-        </Modal>
-      )}
+      <StockDialog {...props} selected={selected} close={() => setSelected(null)} />
     </>
   );
 }
 
 export function Purchasing(props: ScreenProps) {
-  const { data, token, can } = props;
+  const { token, can } = props;
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState(props.filter === 'outstanding' ? 'Outstanding' : '');
-  const [active, setActive] = useState('');
+  const [active, setActive] = useState<PurchaseOrder | 'new' | null>(null);
   const [action, setAction] = useState('');
-  const po = data.purchases.find((p) => p.id === active);
-  const rows = data.purchases.filter(
+  const list = usePurchaseOrders(props);
+  const po = active && active !== 'new' ? latest(list, active) : null;
+  const purchases = useSearch(
+    list,
+    search.trim() || filter ? search.trim() + '|' + filter : '',
     (p) =>
       matches(search, p.sku, p.supplier, p.productName, poNumber(p.id)) &&
       (!filter || (filter === 'Outstanding' ? isOutstanding(p) : p.status === filter))
   );
   const finish = (message: string) => {
-    setActive('');
+    setActive(null);
     props.done(message);
   };
   return (
@@ -494,56 +628,52 @@ export function Purchasing(props: ScreenProps) {
             change={setFilter}
           />
         </div>
-        {rows.length ? (
-          <div className="scroll-table">
-            <table>
-              <thead>
-                <tr>
-                  <th>Purchase order</th>
-                  <th>Supplier</th>
-                  <th>SKU</th>
-                  <th className="numeric">Received / ordered</th>
-                  <th>Status</th>
+        <Listing list={list} search={purchases} empty="No purchase orders match this view.">
+          <table>
+            <thead>
+              <tr>
+                <th>Purchase order</th>
+                <th>Supplier</th>
+                <th>SKU</th>
+                <th className="numeric">Received / ordered</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {purchases.rows.map((p) => (
+                <tr key={p.id}>
+                  <td>
+                    <RowLink
+                      onClick={() => {
+                        setActive(p);
+                        setAction('');
+                      }}
+                    >
+                      {poNumber(p.id)}
+                    </RowLink>
+                    <small>{date(p.createdAtUtc)}</small>
+                  </td>
+                  <td>{p.supplier}</td>
+                  <td className="mono">{p.sku}</td>
+                  <td className="numeric">
+                    {p.receivedQuantity} / {p.orderedQuantity}
+                  </td>
+                  <td>
+                    <Badge status={p.status} />
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {rows.map((p) => (
-                  <tr key={p.id}>
-                    <td>
-                      <RowLink
-                        onClick={() => {
-                          setActive(p.id);
-                          setAction('');
-                        }}
-                      >
-                        {poNumber(p.id)}
-                      </RowLink>
-                      <small>{date(p.createdAtUtc)}</small>
-                    </td>
-                    <td>{p.supplier}</td>
-                    <td className="mono">{p.sku}</td>
-                    <td className="numeric">
-                      {p.receivedQuantity} / {p.orderedQuantity}
-                    </td>
-                    <td>
-                      <Badge status={p.status} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <Empty>No purchase orders match this view.</Empty>
-        )}
+              ))}
+            </tbody>
+          </table>
+        </Listing>
       </section>
       {active === 'new' && (
-        <Modal title="New purchase order" close={() => setActive('')}>
+        <Modal title="New purchase order" close={() => setActive(null)}>
           <PurchaseForm {...props} done={finish} />
         </Modal>
       )}
       {po && (
-        <Modal title={poNumber(po.id)} close={() => setActive('')}>
+        <Modal title={poNumber(po.id)} close={() => setActive(null)}>
           <div className="detail">
             <div className="record-id">
               {po.supplier}

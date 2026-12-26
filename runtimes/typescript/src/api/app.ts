@@ -209,6 +209,11 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
   const app = new Hono<AppHttpEnv>();
 
   app.onError((err, c) => {
+    // A client that went away is not a fault: nobody reads this response, and .NET answers it with a 499 too.
+    const { aborted, reason } = c.req.raw.signal;
+    if (aborted && (err === reason || err.cause === reason)) {
+      return new Response(null, { status: 499 });
+    }
     logger.error(`Unhandled exception on ${c.req.method} ${c.req.path}`, {
       "exception.message": err instanceof Error ? err.message : String(err),
       "exception.stacktrace": err instanceof Error ? (err.stack ?? "") : "",

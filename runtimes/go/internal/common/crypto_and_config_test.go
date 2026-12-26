@@ -39,16 +39,24 @@ func TestArgon2idCrossRuntimeVectorAndConstantTimeVerification(t *testing.T) {
 		t.Fatalf("Argon2id PHC vector mismatch:\n got: %s\nwant: %s", got, wantArgon2)
 	}
 
-	if !hasher.Verify("Demo!Admin123", wantArgon2) {
+	verify := func(password, encodedHash string) bool {
+		t.Helper()
+		ok, err := hasher.Verify(t.Context(), password, encodedHash)
+		if err != nil {
+			t.Fatalf("Verify failed: %v", err)
+		}
+		return ok
+	}
+	if !verify("Demo!Admin123", wantArgon2) {
 		t.Fatalf("expected Verify to succeed for matching Argon2id PHC password")
 	}
-	if hasher.Verify("Demo!Wrong123", wantArgon2) {
+	if verify("Demo!Wrong123", wantArgon2) {
 		t.Fatalf("expected Verify to fail for wrong password")
 	}
 
 	// Argon2id is the only accepted format: a PBKDF2-shaped hash never verifies.
 	const pbkdf2Shaped = "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F"
-	if hasher.Verify("Demo!Admin123", pbkdf2Shaped) {
+	if verify("Demo!Admin123", pbkdf2Shaped) {
 		t.Fatalf("expected Verify to reject a non-Argon2id hash")
 	}
 
@@ -65,19 +73,19 @@ func TestArgon2idCrossRuntimeVectorAndConstantTimeVerification(t *testing.T) {
 		"$argon2id$v=19$m=19456,t=2,p=1$!!!$!!!",
 	}
 	for _, bad := range malformed {
-		if hasher.Verify("Demo!Admin123", bad) {
+		if verify("Demo!Admin123", bad) {
 			t.Fatalf("expected Verify to reject malformed hash %q", bad)
 		}
 	}
 
-	randomHash, err := hasher.Hash("Secret!Password1")
+	randomHash, err := hasher.Hash(t.Context(), "Secret!Password1")
 	if err != nil {
 		t.Fatalf("Hash failed: %v", err)
 	}
 	if !strings.HasPrefix(randomHash, "$argon2id$v=19$m=19456,t=2,p=1$") {
 		t.Fatalf("expected Argon2id PHC prefix, got %s", randomHash)
 	}
-	if !hasher.Verify("Secret!Password1", randomHash) {
+	if !verify("Secret!Password1", randomHash) {
 		t.Fatal("expected random-salt Hash to verify")
 	}
 }
