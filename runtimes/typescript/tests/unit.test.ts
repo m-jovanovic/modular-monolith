@@ -1,3 +1,4 @@
+import { gate, within } from "./async.js";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { EventEmitter } from "node:events";
@@ -126,7 +127,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     for (const result of await Promise.allSettled(abandoned)) {
       assert.equal(result.status, "rejected");
     }
-    assert.equal((await Promise.all(running)).length, 4);
+    await Promise.all(running);
     assert.ok(await hasher.verify("SuperSecret#99", await behind));
   });
 
@@ -2158,25 +2159,6 @@ describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
 });
 
 describe("Parallel saga: outbox workers and consumer concurrency", () => {
-  interface Gate {
-    readonly promise: Promise<void>;
-    readonly open: () => void;
-  }
-  function gate(): Gate {
-    let open!: () => void;
-    const promise = new Promise<void>((resolve) => {
-      open = resolve;
-    });
-    return { promise, open };
-  }
-  /** Fails the test instead of hanging when a latch is never released. */
-  function within<T>(promise: Promise<T>, what: string, ms = 5000): Promise<T> {
-    let timer!: NodeJS.Timeout;
-    const expired = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`Timed out waiting for ${what}`)), ms);
-    });
-    return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
-  }
   /** Lets every promise that is already resolved run its continuations. */
   const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
@@ -2360,7 +2342,7 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
         ),
       );
 
-      await within(allSlotsBusy.promise, `${concurrency} deliveries in flight together`);
+      await within(allSlotsBusy.promise, `${concurrency} deliveries in flight together`, 5000);
       await settle();
       assert.deepEqual(started, [0, 1, 2, 3]);
       assert.equal(inFlight, concurrency);
@@ -2371,20 +2353,20 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
       assert.equal(outcome.size, 0, "no publish completes before its own delivery is handled");
 
       release[2]!.open();
-      await within(publishes[2]!, "the publish of the released delivery");
+      await within(publishes[2]!, "the publish of the released delivery", 5000);
       assert.deepEqual([...outcome], [[2, "handled"]]);
-      await within(extraStarted.promise, "the queued delivery to take the free slot");
+      await within(extraStarted.promise, "the queued delivery to take the free slot", 5000);
       assert.equal((await diagnostics.getSnapshot()).subscriptions[0]!.pendingMessages, 0);
 
       // A dead-lettered delivery fails its own publish only.
       release[1]!.open();
-      await within(publishes[1]!, "the publish of the poison delivery");
+      await within(publishes[1]!, "the publish of the poison delivery", 5000);
       assert.deepEqual([...outcome], [[2, "handled"], [1, "dead-lettered"]]);
 
       for (const g of release) {
         g.open();
       }
-      await within(Promise.all(publishes), "the remaining publishes");
+      await within(Promise.all(publishes), "the remaining publishes", 5000);
       assert.deepEqual([...outcome.entries()].sort(([x], [y]) => x - y), [
         [0, "handled"],
         [1, "dead-lettered"],
@@ -2493,7 +2475,7 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
 
     await bus.start();
     try {
-      await within(Promise.all(Array.from({ length: 20 }, (_, seq) => bus.publish(sequenced(seq)))), "20 serial deliveries");
+      await within(Promise.all(Array.from({ length: 20 }, (_, seq) => bus.publish(sequenced(seq)))), "20 serial deliveries", 5000);
       assert.deepEqual(handled, Array.from({ length: 20 }, (_, seq) => seq));
       assert.equal(maxInFlight, 1);
     } finally {
