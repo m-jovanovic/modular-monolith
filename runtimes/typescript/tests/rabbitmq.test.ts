@@ -256,17 +256,81 @@ describe("RabbitMQ transport (integration)", { skip: !BROKER_AVAILABLE }, () => 
       assert.deepEqual(delivered, [event.id], "other subscriptions get no second copy");
       assert.equal(diagnostics.getDeadLetters().length, 0);
       assert.equal(await diagnostics.redrive(failingQueue), 0);
-
-      // Without the subscription's queue nothing moves: a copy sent there would be lost.
-      broker.sendToQueue(`${failingQueue}.dead-letter`, Buffer.from("{}"));
-      await deadLetterDepth(1);
-      await broker.deleteQueue(failingQueue);
-      await assert.rejects(diagnostics.redrive(failingQueue), /stopped after 0 messages/);
-      await deadLetterDepth(1);
     } finally {
       await bus.stop();
       await connection.close();
       await dropTopology(prefix, `${prefix}.ok`, failingQueue);
+    }
+  });
+
+  it("keeps the dead letter if its destination disappears before or after the queue check", async (t) => {
+    const name = `ts-redrive-${newUuid().slice(-12)}`;
+    const source = `${name}.dead-letter`;
+    const { bus } = rabbitBus(name);
+    const connection = await amqp.connect(BROKER_URL);
+    t.mock.method(amqp, "connect", async () => connection, { times: 1 });
+    const broker = await connection.createChannel();
+    bus.start();
+    try {
+      await bus.publish(probe(0));
+      await broker.assertQueue(source);
+      broker.sendToQueue(source, Buffer.from("original"));
+      await assert.rejects(bus.redrive(name), /stopped after 0 messages/);
+      assert.equal((await broker.checkQueue(source)).messageCount, 1);
+
+      await broker.assertQueue(name);
+      const redrive = await connection.createConfirmChannel();
+      t.mock.method(connection, "createConfirmChannel", async () => redrive, { times: 1 });
+      const check = redrive.checkQueue.bind(redrive);
+      t.mock.method(redrive, "checkQueue", async (queue: string) => {
+        const result = await check(queue);
+        if (queue === name) await broker.deleteQueue(name);
+        return result;
+      });
+      await assert.rejects(bus.redrive(name), /stopped after 0 messages.*unroutable/);
+      const original = await broker.get(source, { noAck: true });
+      assert.ok(original && original.fields.redelivered);
+      assert.equal(original.content.toString(), "original");
+    } finally {
+      await bus.stop();
+      await dropTopology(name, name);
+    }
+  });
+
+  it("restores a cancelled consumer when the broker deletes its queue", async () => {
+    const name = `ts-cancel-${newUuid().slice(-12)}`;
+    const { bus, subscriptions } = rabbitBus(name);
+    const handled: number[] = [];
+    subscriptions.subscribe<ProbeIntegrationEvent>({
+      eventTypeName: "BrokerProbeIntegrationEvent",
+      name,
+      handler: { handlerTypeName: "ProbeConsumer", async handle(ev) { handled.push(ev.seq); } },
+    });
+    const connection = await amqp.connect(BROKER_URL);
+    const broker = await connection.createChannel();
+    bus.start();
+    try {
+      await bus.publish(probe(1));
+      await until(() => handled.length === 1, "initial delivery");
+      await broker.deleteQueue(name);
+      await until(async () => {
+        const inspect = await connection.createChannel();
+        inspect.on("error", () => undefined);
+        try {
+          return (await inspect.checkQueue(name)).consumerCount === 1;
+        } catch {
+          return false;
+        } finally {
+          await inspect.close().catch(() => undefined);
+        }
+      }, "recreated queue and consumer");
+      await bus.publish(probe(2));
+      await until(() => handled.length === 2, "delivery after cancellation");
+      assert.deepEqual(handled, [1, 2]);
+    } finally {
+      await bus.stop();
+      await connection.close();
+      await dropTopology(name, name);
     }
   });
 

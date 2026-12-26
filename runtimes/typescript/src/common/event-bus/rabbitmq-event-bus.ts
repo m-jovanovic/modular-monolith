@@ -126,8 +126,10 @@ export class RabbitMqEventBus implements IEventBus {
     try {
       const source = deadLetterQueueOf(subscriptionName);
       const { messageCount } = await channel.checkQueue(source);
-      // A copy published to a missing queue would be confirmed and lost.
       await channel.checkQueue(subscriptionName);
+      // RabbitMQ returns an unroutable mandatory copy before confirming it. This channel sends one at a time.
+      let returned = false;
+      channel.on("return", () => { returned = true; });
       // Only what is there now: a message that fails again comes back to this queue.
       while (moved < messageCount) {
         const msg = await channel.get(source, { noAck: false });
@@ -135,6 +137,9 @@ export class RabbitMqEventBus implements IEventBus {
           break;
         }
         await this.publishCopy(channel, subscriptionName, msg);
+        if (returned) {
+          throw new Error(`Copy to ${subscriptionName} was unroutable.`);
+        }
         channel.ack(msg);
         moved += 1;
       }
@@ -163,6 +168,7 @@ export class RabbitMqEventBus implements IEventBus {
           contentType,
           timestamp,
           persistent: true,
+          mandatory: true,
           headers: traceParent === null ? {} : { traceparent: traceParent },
         },
         (err) => (err ? reject(err instanceof Error ? err : new Error(String(err))) : resolve()),
@@ -251,6 +257,11 @@ export class RabbitMqEventBus implements IEventBus {
     await channel.prefetch(this.dispatcher.options.consumerConcurrency);
     const { consumerTag } = await channel.consume(sub.name, (msg: ConsumeMessage | null) => {
       if (msg === null) {
+        // Server-side cancellation leaves the connection open. Let the supervisor rebuild the topology.
+        if (!this.stopping) {
+          if (this.connection === connection) this.publishChannel = null;
+          void connection.close().catch(() => undefined);
+        }
         return;
       }
       void this.handle(sub, msg).then((delivered) => {
