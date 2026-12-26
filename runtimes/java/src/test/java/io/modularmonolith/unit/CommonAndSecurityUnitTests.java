@@ -343,6 +343,26 @@ class CommonAndSecurityUnitTests {
     }
 
     @Test
+    void onlyExplicitOptOutsDisableOidcMetadataHttps() {
+        for (String key : List.of("Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS")) {
+            Map<String, String> env = new LinkedHashMap<>(Map.of(
+                    "AUTH_MODE", "Oidc", "AUTH_OIDC_AUDIENCE", "api", "AUTH_OIDC_AUTHORITY", "http://localhost"));
+            for (String value : List.of("", "True", "1", "yes", "ON")) {
+                env.put(key, value);
+                assertThrows(IllegalStateException.class, () -> new AppEnvironmentConfig(env));
+            }
+            for (String value : List.of(" False ", "0", "no", "OFF")) {
+                env.put(key, value);
+                assertFalse(new AppEnvironmentConfig(env).oidcRequireHttpsMetadata());
+            }
+            env.put("AUTH_OIDC_AUTHORITY", "https://idp.example.com");
+            env.put(key, "ture");
+            IllegalStateException error = assertThrows(IllegalStateException.class, () -> new AppEnvironmentConfig(env));
+            assertTrue(error.getMessage().contains("RequireHttpsMetadata"));
+        }
+    }
+
+    @Test
     void theFirstAdministratorNeedsBothAnEmailAndAPassword() {
         AppEnvironmentConfig unset = new AppEnvironmentConfig(Map.of(
                 "Jwt__SecretKey", TEST_SECRET, "FirstAdmin__Email", "", "FirstAdmin__Password", ""));
