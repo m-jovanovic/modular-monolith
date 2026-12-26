@@ -10,7 +10,7 @@ import (
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
 )
 
-// AuthPrincipal holds the authenticated caller's user ID, email, identity ID, and RBAC permissions.
+// AuthPrincipal holds the authenticated caller's user ID, email, and RBAC permissions.
 type AuthPrincipal struct {
 	UserID      uuid.UUID
 	Email       string

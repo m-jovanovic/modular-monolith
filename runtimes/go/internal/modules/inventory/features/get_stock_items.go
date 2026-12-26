@@ -4,9 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
@@ -56,13 +54,7 @@ func (h *GetStockItemsHandler) Handle(ctx context.Context, query GetStockItemsQu
 	countSQL := `
 		SELECT COUNT(*)::int FROM inventory.stock_items s
 		` + filter.Where()
-	pageSQL := `
-		SELECT s.id, s.product_id, s.sku, s.product_name, s.quantity_on_hand, s.quantity_reserved,
-		       (s.quantity_on_hand - s.quantity_reserved), s.reorder_threshold,
-		       ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued),
-		       s.is_discontinued, s.updated_at_utc
-		FROM inventory.stock_items s
-		` + filter.Where() + `
+	pageSQL := selectStockItem + " " + filter.Where() + `
 		ORDER BY ` + orderBy + `
 		LIMIT ` + filter.Placeholder(1) + ` OFFSET ` + filter.Placeholder(2)
 
@@ -76,18 +68,10 @@ func (h *GetStockItemsHandler) Handle(ctx context.Context, query GetStockItemsQu
 	})
 	batch.Queue(pageSQL, filter.Args(pageSize, offset)...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
-			var id, pid uuid.UUID
-			var r StockItemResponse
-			var updatedAt time.Time
-			if err := rows.Scan(
-				&id, &pid, &r.SKU, &r.ProductName, &r.QuantityOnHand, &r.QuantityReserved,
-				&r.AvailableQuantity, &r.ReorderThreshold, &r.IsLowStock, &r.IsDiscontinued, &updatedAt,
-			); err != nil {
+			r, err := scanStockItem(rows)
+			if err != nil {
 				return err
 			}
-			r.ID = id.String()
-			r.ProductID = pid.String()
-			r.UpdatedAtUTC = domain.FormatUTC(updatedAt)
 			items = append(items, r)
 		}
 		return nil

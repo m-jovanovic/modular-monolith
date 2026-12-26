@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -108,23 +107,11 @@ func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (do
 	}
 	batch.Queue(headsSQL, filter.Args(pageSize, offset)...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
-			var oid, cid uuid.UUID
 			var r OrderResponse
-			var createdAt, updatedAt time.Time
-			if err := rows.Scan(
-				&oid, &r.OrderNumber, &cid, &r.CustomerName, &r.CustomerEmail,
-				&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
-				&r.Currency, &r.TotalAmount, &r.Status, &r.Carrier, &r.TrackingCode,
-				&r.RejectionReason, &r.CancellationReason, &createdAt, &updatedAt,
-			); err != nil {
+			oid, err := scanOrderHeader(rows, &r)
+			if err != nil {
 				return err
 			}
-			r.ID = oid.String()
-			r.CustomerID = cid.String()
-			r.TotalAmount = domain.RoundMoney(r.TotalAmount)
-			r.CreatedAtUTC = domain.FormatUTC(createdAt)
-			r.UpdatedAtUTC = domain.FormatUTC(updatedAt)
-			r.Items = make([]OrderItemResponse, 0)
 
 			idxByID[oid] = len(heads)
 			orderIDs = append(orderIDs, oid)
@@ -159,8 +146,6 @@ func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (do
 		}
 		it.ID = iid.String()
 		it.ProductID = pid.String()
-		it.UnitPrice = domain.RoundMoney(it.UnitPrice)
-		it.LineTotal = domain.RoundMoney(it.LineTotal)
 		if idx, ok := idxByID[oid]; ok {
 			heads[idx].Items = append(heads[idx].Items, it)
 		}

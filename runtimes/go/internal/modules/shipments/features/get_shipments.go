@@ -132,23 +132,11 @@ func (h *GetShipmentsHandler) Handle(ctx context.Context, query GetShipmentsQuer
 	}
 	batch.Queue(headsSQL, filter.Args(pageSize, offset)...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
-			var sid, oid uuid.UUID
 			var r ShipmentResponse
-			var createdAt time.Time
-			var dispatchedAt, deliveredAt *time.Time
-			if err := rows.Scan(
-				&sid, &r.ShipmentNumber, &oid, &r.OrderNumber, &r.RecipientName,
-				&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
-				&r.Status, &r.Carrier, &r.TrackingCode, &createdAt, &dispatchedAt, &deliveredAt,
-			); err != nil {
+			sid, err := scanShipmentHeader(rows, &r)
+			if err != nil {
 				return err
 			}
-			r.ID = sid.String()
-			r.OrderID = oid.String()
-			r.CreatedAtUTC = domain.FormatUTC(createdAt)
-			r.DispatchedAtUTC = formatOptionalUTC(dispatchedAt)
-			r.DeliveredAtUTC = formatOptionalUTC(deliveredAt)
-			r.Items = make([]ShipmentItemResponse, 0)
 			idxByID[sid] = len(heads)
 			shipmentIDs = append(shipmentIDs, sid)
 			heads = append(heads, r)

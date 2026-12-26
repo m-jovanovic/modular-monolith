@@ -83,20 +83,13 @@ func (h *GetOrderByIDHandler) Handle(ctx context.Context, query GetOrderByIDQuer
 	}
 	itemsSQL += " ORDER BY oi.sku ASC"
 
-	var oid, cid uuid.UUID
 	var r OrderResponse
-	var createdAt, updatedAt time.Time
-	items := make([]OrderItemResponse, 0)
 
 	// The order and its lines go in one batch: one pooled connection and one round trip.
 	batch := &pgx.Batch{}
 	batch.Queue(headSQL, args...).QueryRow(func(row pgx.Row) error {
-		return row.Scan(
-			&oid, &r.OrderNumber, &cid, &r.CustomerName, &r.CustomerEmail,
-			&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
-			&r.Currency, &r.TotalAmount, &r.Status, &r.Carrier, &r.TrackingCode,
-			&r.RejectionReason, &r.CancellationReason, &createdAt, &updatedAt,
-		)
+		_, err := scanOrderHeader(row, &r)
+		return err
 	})
 	batch.Queue(itemsSQL, args...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
@@ -107,7 +100,7 @@ func (h *GetOrderByIDHandler) Handle(ctx context.Context, query GetOrderByIDQuer
 			}
 			it.ID = iid.String()
 			it.ProductID = pid.String()
-			items = append(items, it)
+			r.Items = append(r.Items, it)
 		}
 		return nil
 	})
@@ -118,12 +111,26 @@ func (h *GetOrderByIDHandler) Handle(ctx context.Context, query GetOrderByIDQuer
 	if err != nil {
 		return domain.Result[OrderResponse]{}, err
 	}
+	return domain.Success(r), nil
+}
+
+func scanOrderHeader(row pgx.Row, r *OrderResponse) (uuid.UUID, error) {
+	var oid, cid uuid.UUID
+	var createdAt, updatedAt time.Time
+	if err := row.Scan(
+		&oid, &r.OrderNumber, &cid, &r.CustomerName, &r.CustomerEmail,
+		&r.ShippingStreet, &r.ShippingCity, &r.ShippingCountry, &r.ShippingPostalCode,
+		&r.Currency, &r.TotalAmount, &r.Status, &r.Carrier, &r.TrackingCode,
+		&r.RejectionReason, &r.CancellationReason, &createdAt, &updatedAt,
+	); err != nil {
+		return uuid.Nil, err
+	}
 	r.ID = oid.String()
 	r.CustomerID = cid.String()
 	r.CreatedAtUTC = domain.FormatUTC(createdAt)
 	r.UpdatedAtUTC = domain.FormatUTC(updatedAt)
-	r.Items = items
-	return domain.Success(r), nil
+	r.Items = make([]OrderItemResponse, 0)
+	return oid, nil
 }
 
 func GetOrderByIDEndpoint(h *GetOrderByIDHandler) http.HandlerFunc {
