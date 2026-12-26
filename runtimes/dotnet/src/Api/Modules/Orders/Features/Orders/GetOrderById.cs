@@ -13,6 +13,16 @@ public sealed record GetOrderByIdQuery(Guid OrderId, Guid? CustomerId = null);
 
 internal sealed class OrderHeadRow
 {
+    public const string SelectSql =
+        """
+        SELECT
+            o.id, o.order_number, o.customer_id, o.customer_name, o.customer_email, o.shipping_street,
+            o.shipping_city, o.shipping_country, o.shipping_postal_code, o.currency, o.total_amount, o.status,
+            o.carrier, o.tracking_code, o.rejection_reason, o.cancellation_reason, o.created_at_utc,
+            o.updated_at_utc
+        FROM orders.orders o
+        """;
+
     public Guid Id { get; init; }
     public string OrderNumber { get; init; } = string.Empty;
     public Guid CustomerId { get; init; }
@@ -111,12 +121,7 @@ internal sealed class GetOrderByIdQueryHandler(NpgsqlDataSource dataSource)
 
     private static string Sql(string where) =>
         $"""
-        SELECT
-            o.id, o.order_number, o.customer_id, o.customer_name, o.customer_email, o.shipping_street,
-            o.shipping_city, o.shipping_country, o.shipping_postal_code, o.currency, o.total_amount, o.status,
-            o.carrier, o.tracking_code, o.rejection_reason, o.cancellation_reason, o.created_at_utc,
-            o.updated_at_utc
-        FROM orders.orders o
+        {OrderHeadRow.SelectSql}
         {where};
 
         SELECT

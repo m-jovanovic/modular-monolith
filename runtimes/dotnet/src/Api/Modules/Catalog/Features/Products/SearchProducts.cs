@@ -76,9 +76,7 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
         FROM catalog.products p
         {where};
 
-        SELECT
-            p.id, p.category_id, c.name AS category_name, p.sku, p.name, p.description, p.unit_price, p.currency,
-            p.weight_grams, p.status, p.created_at_utc, p.updated_at_utc
+        SELECT {GetProductByIdQueryHandler.Columns}
         FROM (
             SELECT *
             FROM catalog.products p

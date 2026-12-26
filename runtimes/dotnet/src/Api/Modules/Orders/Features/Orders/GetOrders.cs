@@ -135,26 +135,7 @@ internal sealed class GetOrdersQueryHandler(NpgsqlDataSource dataSource)
 
     private static string HeadsSql(string where) =>
         $"""
-        SELECT
-            o.id AS Id,
-            o.order_number AS OrderNumber,
-            o.customer_id AS CustomerId,
-            o.customer_name AS CustomerName,
-            o.customer_email AS CustomerEmail,
-            o.shipping_street AS ShippingStreet,
-            o.shipping_city AS ShippingCity,
-            o.shipping_country AS ShippingCountry,
-            o.shipping_postal_code AS ShippingPostalCode,
-            o.currency AS Currency,
-            o.total_amount AS TotalAmount,
-            o.status AS Status,
-            o.carrier AS Carrier,
-            o.tracking_code AS TrackingCode,
-            o.rejection_reason AS RejectionReason,
-            o.cancellation_reason AS CancellationReason,
-            o.created_at_utc AS CreatedAtUtc,
-            o.updated_at_utc AS UpdatedAtUtc
-        FROM orders.orders o
+        {OrderHeadRow.SelectSql}
         {where}
         ORDER BY o.created_at_utc DESC, o.id DESC
         LIMIT @PageSize OFFSET @Offset;

@@ -38,11 +38,7 @@ internal sealed class GetShipmentByIdQueryHandler(NpgsqlDataSource dataSource)
 
     private static string Sql(string where) =>
         $"""
-        SELECT
-            s.id, s.shipment_number, s.order_id, s.order_number, s.recipient_name, s.shipping_street,
-            s.shipping_city, s.shipping_country, s.shipping_postal_code, s.status, s.carrier, s.tracking_code,
-            s.created_at_utc, s.dispatched_at_utc, s.delivered_at_utc
-        FROM shipments.shipments s
+        {ShipmentHeadRow.SelectSql}
         {where};
 
         SELECT
