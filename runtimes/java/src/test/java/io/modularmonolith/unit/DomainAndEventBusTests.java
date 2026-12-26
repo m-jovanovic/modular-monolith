@@ -4,10 +4,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import io.modularmonolith.api.SystemEndpoints;
 import io.modularmonolith.common.AppEnvironmentConfig;
-import io.modularmonolith.common.auth.AppJwtCodec;
 import io.modularmonolith.common.auth.Argon2idPasswordHasher;
-import io.modularmonolith.common.domain.ErrorType;
-import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.eventbus.DeadLetterItem;
 import io.modularmonolith.common.eventbus.EventBusDiagnostics;
 import io.modularmonolith.common.eventbus.EventBusOptions;
@@ -20,22 +17,7 @@ import io.modularmonolith.common.eventbus.SubscriptionDispatcher;
 import io.modularmonolith.common.outbox.OutboxDiagnostics;
 import io.modularmonolith.common.outbox.OutboxSerializer;
 import io.modularmonolith.common.telemetry.TraceContext;
-import io.modularmonolith.modules.catalog.domain.products.Product;
-import io.modularmonolith.modules.catalog.domain.products.ProductDiscontinuedDomainEvent;
-import io.modularmonolith.modules.catalog.domain.products.ProductPriceUpdatedDomainEvent;
-import io.modularmonolith.modules.catalog.domain.products.ProductPublishedDomainEvent;
-import io.modularmonolith.modules.catalog.domain.products.ProductStatus;
-import io.modularmonolith.modules.inventory.contracts.OrderStockReservedIntegrationEvent;
-import io.modularmonolith.modules.inventory.domain.stock.LowStockDetectedDomainEvent;
-import io.modularmonolith.modules.inventory.domain.stock.StockItem;
-import io.modularmonolith.modules.inventory.domain.stock.StockMovement;
 import io.modularmonolith.modules.inventory.features.GetStockItems.StockItemResponse;
-import io.modularmonolith.modules.orders.domain.orders.Order;
-import io.modularmonolith.modules.orders.domain.orders.OrderLineSnapshot;
-import io.modularmonolith.modules.orders.domain.orders.OrderStatus;
-import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
-import io.modularmonolith.modules.shipments.domain.shipments.ShipmentItemInput;
-import io.modularmonolith.modules.shipments.domain.shipments.ShipmentStatus;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
@@ -86,9 +68,7 @@ class DomainAndEventBusTests {
         assertTrue(hasher.verify("Demo!Admin123", expectedArgon2id));
         assertFalse(hasher.verify("WrongPassword!", expectedArgon2id));
 
-        // Only Argon2id hashes verify; anything else is rejected.
-        assertFalse(hasher.verify("Demo!Admin123",
-                "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F"));
+        assertFalse(hasher.verify("Demo!Admin123", encoded.replace("argon2id", "unsupported")));
     }
 
     @Test
@@ -110,19 +90,7 @@ class DomainAndEventBusTests {
     }
 
     @Test
-    void jwtCodecTraceContextAndJacksonSerializationFollowWireContracts() throws Exception {
-        AppEnvironmentConfig cfg = new AppEnvironmentConfig(Map.of(
-                "Jwt__SecretKey", "unit-test-jwt-secret-key-at-least-64-bytes-long-for-hs512-tests!",
-                "Jwt__Issuer", "modular-monolith-api",
-                "Jwt__Audience", "modular-monolith-web"));
-        AppJwtCodec codec = new AppJwtCodec(cfg);
-        UUID uid = UUID.randomUUID();
-        String token = codec.createToken(uid, uid.toString(), "admin@example.com", List.of("Admin"));
-        AppJwtCodec.VerifiedClaims verified = codec.verifyToken(token).orElseThrow();
-        assertEquals(uid.toString(), verified.subject());
-        assertEquals("admin@example.com", verified.email());
-        assertTrue(verified.roles().contains("Admin"));
-
+    void traceContextAndJacksonSerializationFollowWireContracts() throws Exception {
         String incoming = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
         try (TraceContext.SpanScope span = TraceContext.startSpan(
                 "test-op", TraceContext.SpanKind.SERVER, incoming, Map.of())) {
@@ -140,77 +108,6 @@ class DomainAndEventBusTests {
 
         JsonNode numNode = om.readTree(om.writeValueAsString(Map.of("unitPrice", new BigDecimal("1250.50"))));
         assertTrue(numNode.get("unitPrice").isNumber());
-    }
-
-    @Test
-    void domainAggregatesEnforceLifecyclePricingStockAndCancellationInvariants() {
-        assertEquals("order-stock-reserved",
-                EventBusSubscriptions.buildTopicName(OrderStockReservedIntegrationEvent.class));
-
-        Result<Product> zeroPrice = Product.createDraft(
-                UUID.randomUUID(), "sku-1", "Blade", "Desc", BigDecimal.ZERO, "USD", 1000, NOW);
-        assertTrue(zeroPrice.isFailure());
-
-        Product product = Product.createDraft(
-                UUID.randomUUID(), "srv-01", "Blade", "Desc", new BigDecimal("1500.00"), "usd", 5000, NOW)
-                .value();
-        assertEquals("SRV-01", product.sku());
-        assertEquals(ProductStatus.Draft, product.status());
-
-        assertTrue(product.publish(NOW).isSuccess());
-        assertEquals(ProductStatus.Active, product.status());
-        assertTrue(product.domainEvents().stream().anyMatch(ProductPublishedDomainEvent.class::isInstance));
-
-        product.clearDomainEvents();
-        assertTrue(product.updatePrice(new BigDecimal("1650.00"), NOW).isSuccess());
-        assertTrue(product.domainEvents().stream().anyMatch(ProductPriceUpdatedDomainEvent.class::isInstance));
-
-        assertTrue(product.discontinue(NOW).isSuccess());
-        assertEquals(ProductStatus.Discontinued, product.status());
-        assertTrue(product.domainEvents().stream().anyMatch(ProductDiscontinuedDomainEvent.class::isInstance));
-        assertTrue(product.publish(NOW).isFailure());
-        assertTrue(product.updatePrice(new BigDecimal("1800.00"), NOW).isFailure());
-
-        StockItem stock = StockItem.provision(UUID.randomUUID(), "GPU-01", "Tensor Card", 5, 2, NOW).item();
-        Result<StockMovement> reserved = stock.reserve(3, "ORD-1001", NOW);
-        assertTrue(reserved.isSuccess());
-        assertEquals(2, stock.availableQuantity());
-        assertTrue(stock.domainEvents().stream().anyMatch(LowStockDetectedDomainEvent.class::isInstance));
-
-        Result<StockMovement> overReserve = stock.reserve(3, "ORD-1002", NOW);
-        assertTrue(overReserve.isFailure());
-        assertEquals(ErrorType.CONFLICT, overReserve.error().type());
-
-        stock.commitDispatch(2, "SHP-1001", NOW);
-        assertEquals(3, stock.quantityOnHand());
-        assertEquals(1, stock.quantityReserved());
-
-        stock.releaseReservation(1, "ORD-1001", NOW);
-        assertEquals(0, stock.quantityReserved());
-        assertEquals(3, stock.availableQuantity());
-
-        Order order = Order.create(
-                UUID.randomUUID(), "Liam Buyer", "Liam Buyer", "buyer@example.com",
-                "100 Market St", "Austin", "USA", "78701", "USD",
-                List.of(new OrderLineSnapshot(UUID.randomUUID(), "SRV-1", "Blade", 2, new BigDecimal("1000.00"))),
-                NOW).value();
-        assertEquals(new BigDecimal("2000.00"), order.totalAmount());
-        order.confirmStock(NOW);
-        order.markShipped("DHL", "TRK-999", NOW);
-        assertEquals(OrderStatus.Shipped, order.status());
-        assertEquals(ErrorType.CONFLICT, order.cancel("Too late", NOW).error().type());
-
-        Shipment shipment = Shipment.create(
-                order.id(), order.orderNumber(), "Liam Buyer",
-                "100 Market St", "Austin", "USA", "78701",
-                List.of(new ShipmentItemInput(UUID.randomUUID(), "SRV-1", "Blade", 2)), NOW);
-        assertTrue(shipment.startPicking(NOW).isSuccess());
-        assertTrue(shipment.markPacked(NOW).isSuccess());
-        assertTrue(shipment.dispatch("DHL", null, NOW).isSuccess());
-        assertTrue(shipment.trackingCode().startsWith("TRK-"));
-        assertTrue(shipment.cancelBeforeFulfilment(NOW).isFailure());
-        assertTrue(shipment.confirmDelivery(NOW).isSuccess());
-        assertEquals(ShipmentStatus.Delivered, shipment.status());
     }
 
     @Test

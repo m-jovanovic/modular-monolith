@@ -457,7 +457,5 @@ mod tests {
         );
         assert_eq!(rejected.status, ReservationStatus::Rejected);
         assert_eq!(rejected.take_domain_events().len(), 1);
-
-        let _ = InventoryErrors::stock_item_not_found(product_id);
     }
 }

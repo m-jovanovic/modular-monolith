@@ -18,6 +18,9 @@ import io.modularmonolith.modules.catalog.contracts.ProductDiscontinuedIntegrati
 import io.modularmonolith.modules.catalog.contracts.ProductPublishedIntegrationEvent;
 import io.modularmonolith.modules.catalog.domain.categories.Category;
 import io.modularmonolith.modules.catalog.domain.products.Product;
+import io.modularmonolith.modules.catalog.domain.products.ProductDiscontinuedDomainEvent;
+import io.modularmonolith.modules.catalog.domain.products.ProductPriceUpdatedDomainEvent;
+import io.modularmonolith.modules.catalog.domain.products.ProductPublishedDomainEvent;
 import io.modularmonolith.modules.inventory.InventoryModule;
 import io.modularmonolith.modules.inventory.contracts.OrderStockRejectedIntegrationEvent;
 import io.modularmonolith.modules.inventory.contracts.OrderStockReservedIntegrationEvent;
@@ -27,6 +30,7 @@ import io.modularmonolith.modules.inventory.database.InventoryReadQueries;
 import io.modularmonolith.modules.inventory.domain.reservations.ReservationStatus;
 import io.modularmonolith.modules.inventory.domain.reservations.ReservedLineSnapshot;
 import io.modularmonolith.modules.inventory.domain.reservations.StockReservation;
+import io.modularmonolith.modules.inventory.domain.stock.LowStockDetectedDomainEvent;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
 import io.modularmonolith.modules.inventory.domain.stock.StockMovement;
 import io.modularmonolith.modules.inventory.features.CommitDispatchedStock.ShipmentDispatchedIntegrationEventHandler;
@@ -54,6 +58,7 @@ import io.modularmonolith.modules.shipments.contracts.ShipmentDeliveredIntegrati
 import io.modularmonolith.modules.shipments.contracts.ShipmentDispatchedIntegrationEvent;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentItemInput;
+import io.modularmonolith.modules.shipments.domain.shipments.ShipmentStatus;
 import io.modularmonolith.modules.shipments.features.CancelShipmentByOrder;
 import io.modularmonolith.modules.shipments.features.CreateShipmentForOrder;
 import io.modularmonolith.modules.users.UsersModule;
@@ -154,12 +159,21 @@ class DomainAndFacadeUnitTests {
         assertTrue(prod.domainEvents().isEmpty());
         assertTrue(prod.updatePrice(BigDecimal.ZERO, NOW).isFailure());
         assertTrue(prod.publish(NOW).isSuccess());
+        assertTrue(prod.domainEvents().stream().anyMatch(ProductPublishedDomainEvent.class::isInstance));
+        prod.clearDomainEvents();
+        assertTrue(prod.updatePrice(new BigDecimal("150.00"), NOW).isSuccess());
+        assertTrue(prod.domainEvents().stream().anyMatch(ProductPriceUpdatedDomainEvent.class::isInstance));
+        prod.clearDomainEvents();
         assertTrue(prod.publish(NOW).isFailure()); // already published
         assertTrue(prod.discontinue(NOW).isSuccess());
+        assertTrue(prod.domainEvents().stream().anyMatch(ProductDiscontinuedDomainEvent.class::isInstance));
         assertTrue(prod.discontinue(NOW).isFailure()); // already discontinued
         assertTrue(prod.updateDetails("X", "Y", 10, NOW).isFailure());
 
         // Inventory domain
+        StockItem low = StockItem.provision(prod.id(), "LOW", "Low", 5, 2, NOW).item();
+        assertTrue(low.reserve(3, "ORD-LOW", NOW).isSuccess());
+        assertTrue(low.domainEvents().stream().anyMatch(LowStockDetectedDomainEvent.class::isInstance));
         StockItem.ProvisionedStock zeroStock = StockItem.provision(prod.id(), "SKU-2", "Node", 0, 2, NOW);
         assertNull(zeroStock.initialMovement());
         StockItem si = zeroStock.item();
@@ -232,6 +246,14 @@ class DomainAndFacadeUnitTests {
         assertTrue(ord2.cancel(null, NOW).isSuccess());
         assertEquals("Customer requested cancellation", ord2.cancellationReason());
 
+        Order shipped = Order.create(
+                cust.id(), "Liam", "Receiver", cust.email(), "St", "City", "US", "10001", "USD",
+                List.of(new OrderLineSnapshot(prod.id(), "SKU-2", "Node", 2, new BigDecimal("100"))), NOW).value();
+        shipped.confirmStock(NOW);
+        shipped.markShipped("DHL", "TRK-999", NOW);
+        assertEquals(OrderStatus.Shipped, shipped.status());
+        assertTrue(shipped.cancel("Too late", NOW).isFailure());
+
         // Shipments domain
         Shipment shp = Shipment.create(
                 ord2.id(), ord2.orderNumber(), "Receiver", "St", "City", "US", "10001",
@@ -246,6 +268,16 @@ class DomainAndFacadeUnitTests {
         assertNull(shp.dispatchedAtUtc());
         assertNull(shp.deliveredAtUtc());
         assertEquals(1, shp.items().size());
+        Shipment delivered = Shipment.create(
+                shipped.id(), shipped.orderNumber(), "Receiver", "St", "City", "US", "10001",
+                List.of(new ShipmentItemInput(prod.id(), "SKU-2", "Node", 2)), NOW);
+        assertTrue(delivered.startPicking(NOW).isSuccess());
+        assertTrue(delivered.markPacked(NOW).isSuccess());
+        assertTrue(delivered.dispatch("DHL", null, NOW).isSuccess());
+        assertTrue(delivered.trackingCode().startsWith("TRK-"));
+        assertTrue(delivered.cancelBeforeFulfilment(NOW).isFailure());
+        assertTrue(delivered.confirmDelivery(NOW).isSuccess());
+        assertEquals(ShipmentStatus.Delivered, delivered.status());
     }
 
     @Test

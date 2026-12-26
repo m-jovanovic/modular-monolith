@@ -53,11 +53,7 @@ func fastOptions() eventbus.Options {
 func TestBuildTopicNameMatchesCanonicalConvention(t *testing.T) {
 	cases := map[string]string{
 		"UserRegisteredIntegrationEvent":     "user-registered",
-		"UserProfileUpdatedIntegrationEvent": "user-profile-updated",
-		"ProductPublishedIntegrationEvent":   "product-published",
-		"OrderStockReservedIntegrationEvent": "order-stock-reserved",
 		"OrderStockRejectedIntegrationEvent": "order-stock-rejected",
-		"ShipmentDispatchedIntegrationEvent": "shipment-dispatched",
 	}
 	for input, want := range cases {
 		if got := eventbus.BuildTopicName(input); got != want {

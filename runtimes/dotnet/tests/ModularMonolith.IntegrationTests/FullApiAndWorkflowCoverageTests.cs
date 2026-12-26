@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Security.Claims;
 using System.Text.Json;
@@ -310,6 +311,7 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         // 5. Authenticate as new user -> GET /me, PUT /me/profile, forbidden GET /api/users
         using HttpClient userClient = await factory.CreateAuthenticatedClientAsync(uniqueEmail, "Demo!UserPass123");
 
+        Assert.Equal("HS512", new JwtSecurityToken(userClient.DefaultRequestHeaders.Authorization!.Parameter!).Header.Alg);
         UserResponse me = (await userClient.GetFromJsonAsync<UserResponse>("/api/users/me"))!;
         Assert.Equal(createdUser.UserId, me.Id);
         Assert.Equal("Initial", me.FirstName);
@@ -1109,54 +1111,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             builder.UseSetting("Authentication:Oidc:Audience", string.Empty);
         });
         Assert.Contains("Audience", Assert.Throws<InvalidOperationException>(() => missingAudience.CreateClient()).Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task Argon2idPasswordHasher_And_Hs512Jwt_VerifyVectorsAndRejectMalformedOrNonArgon2Hashes()
-    {
-        await factory.WaitForAsyncProcessingAsync();
-
-        const string canonicalArgon2idVector =
-            "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY";
-        const string pbkdf2Hash =
-            "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F";
-
-        Assert.True(PasswordHasher.Verify("Demo!Admin123", canonicalArgon2idVector));
-        Assert.False(PasswordHasher.Verify("Wrong!Password", canonicalArgon2idVector));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", pbkdf2Hash));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", ""));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=bad,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$A$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "not-valid-hex"));
-
-        string freshHash = PasswordHasher.Hash("Demo!Fresh123");
-        Assert.StartsWith("$argon2id$v=19$m=19456,t=2,p=1$", freshHash, StringComparison.Ordinal);
-        Assert.True(PasswordHasher.Verify("Demo!Fresh123", freshHash));
-
-        using HttpClient anon = factory.CreateClient();
-        string email = $"jwt-{Guid.NewGuid():N}@example.com";
-        HttpResponseMessage regResp = await anon.PostAsJsonAsync("/api/users/register", new
-        {
-            email,
-            password = "Demo!Admin123",
-            firstName = "Token",
-            lastName = "Holder"
-        });
-        Assert.Equal(HttpStatusCode.Created, regResp.StatusCode);
-
-        HttpResponseMessage loginResp = await anon.PostAsJsonAsync("/api/users/login", new { email, password = "Demo!Admin123" });
-        Assert.Equal(HttpStatusCode.OK, loginResp.StatusCode);
-        AuthTokenResponse? auth = await loginResp.Content.ReadFromJsonAsync<AuthTokenResponse>();
-        Assert.NotNull(auth);
-
-        string headerB64 = auth.AccessToken.Split('.')[0];
-        int rem = headerB64.Length % 4;
-        string paddedHeader = headerB64.Replace('-', '+').Replace('_', '/') + (rem == 0 ? "" : new string('=', 4 - rem));
-        using JsonDocument jwtHeader = JsonDocument.Parse(Convert.FromBase64String(paddedHeader));
-        Assert.Equal("HS512", jwtHeader.RootElement.GetProperty("alg").GetString());
     }
 
     private sealed record CreatedUserDto(Guid UserId);

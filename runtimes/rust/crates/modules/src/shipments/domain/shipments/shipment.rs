@@ -357,7 +357,5 @@ mod tests {
             .expect("dispatched");
         assert_eq!(rehydrated.carrier.as_deref(), Some("DHL Express"));
         assert_eq!(rehydrated.tracking_code.as_deref(), Some("TRK-CUSTOM-9"));
-
-        let _ = ShipmentErrors::not_found(rehydrated.id);
     }
 }

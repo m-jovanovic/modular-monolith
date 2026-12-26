@@ -91,6 +91,7 @@ public sealed class CatalogDomainTests
         // Publish from Draft succeeds
         Assert.True(draft.Publish(Now.AddMinutes(4)).IsSuccess);
         Assert.Equal(ProductStatus.Active, draft.Status);
+        Assert.Single(draft.DomainEvents.OfType<ProductPublishedDomainEvent>());
 
         // Publishing again fails with AlreadyPublished
         Result republish = draft.Publish(Now.AddMinutes(5));

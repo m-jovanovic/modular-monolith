@@ -494,12 +494,6 @@ mod tests {
         rejected.reject_no_stock("Out of stock", now);
         assert_eq!(rejected.status, OrderStatus::StockRejected);
         assert_eq!(rejected.rejection_reason.as_deref(), Some("Out of stock"));
-
-        let _ = OrderErrors::not_found(o.id);
-        let _ = OrderErrors::customer_not_found(customer.id);
-        let _ = OrderErrors::product_unavailable(Uuid::now_v7());
-        let _ = OrderErrors::mixed_currencies();
-        let _ = OrderErrors::idempotency_key_conflict();
     }
 
     #[test]

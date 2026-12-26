@@ -330,14 +330,3 @@ fn build_cors_layer(configured_origins: &[String]) -> CorsLayer {
             Method::OPTIONS,
         ])
 }
-
-#[cfg(test)]
-mod tests {
-    use super::build_cors_layer;
-
-    #[test]
-    fn cors_layer_builds_for_custom_and_default_origins() {
-        let _ = build_cors_layer(&["https://console.example.com".to_string()]);
-        let _ = build_cors_layer(&[]);
-    }
-}

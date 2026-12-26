@@ -173,7 +173,6 @@ impl User {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::users::domain::UserErrors;
 
     #[test]
     fn user_creation_normalizes_email_and_emits_registered_event() {
@@ -275,13 +274,5 @@ mod tests {
             vec![Role::Customer],
         );
         assert!(!rehydrated.is_active);
-
-        let _ = UserErrors::not_found(Uuid::now_v7());
-        let _ = UserErrors::email_already_in_use();
-        let _ = UserErrors::invalid_credentials();
-        let _ = UserErrors::deactivated();
-        let _ = UserErrors::invalid_role("Bogus");
-        let _ = UserErrors::local_auth_disabled_register();
-        let _ = UserErrors::local_auth_disabled_login();
     }
 }

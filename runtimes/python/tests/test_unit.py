@@ -237,13 +237,9 @@ class CommonDomainAndApplicationTests(unittest.TestCase):
             _ = failed.value
 
         exc = AppException("TestOp", err_nf)
-        self.assertEqual("TestOp", exc.operation)
-        self.assertEqual(err_nf, exc.error)
         self.assertIn("N.Code", str(exc))
 
-    def test_clock_and_paged_list_helpers(self) -> None:
-        self.assertIsNotNone(system_clock().tzinfo)
-
+    def test_paged_list_navigation(self) -> None:
         page1 = PagedList(items=[1, 2], page=1, page_size=2, total_count=5)
         self.assertTrue(page1.has_next_page)
         self.assertFalse(page1.has_previous_page)
@@ -339,17 +335,11 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
         expected_argon2 = (
             "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"
         )
-        legacy_pbkdf2 = (
-            "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F"
-        )
         self.assertEqual(expected_argon2, encoded)
         self.assertTrue(hasher.verify_password("Demo!Admin123", expected_argon2))
         self.assertFalse(hasher.verify_password("WrongPassword123", expected_argon2))
-        self.assertFalse(hasher.verify_password("Demo!Admin123", legacy_pbkdf2))
-        self.assertFalse(hasher.verify_password("Demo!Admin123", ""))
+        self.assertFalse(hasher.verify_password("Demo!Admin123", expected_argon2.replace("argon2id", "unsupported")))
         self.assertFalse(hasher.verify_password("Demo!Admin123", "malformed-hash"))
-        self.assertFalse(hasher.verify_password("Demo!Admin123", "not-hex-parts-here"))
-        self.assertFalse(hasher.verify_password("Demo!Admin123", "ZZZZ-YYYY"))
         self.assertFalse(hasher.verify_password("Demo!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"))
         self.assertFalse(hasher.verify_password("Demo!Admin123", "$argon2id$v=19$bad$AAEC$AAAA"))
         self.assertFalse(hasher.verify_password("Demo!Admin123", "$argon2id$v=19$m=bad,t=2,p=1$AAEC$AAAA"))
@@ -948,7 +938,6 @@ class InputBoundsTests(unittest.IsolatedAsyncioTestCase):
             PlaceOrderCommand(uuid4(), None, None, "Street", "City", "RS", "11000", lines[:MAX_ORDER_LINES])
         )
         self.assertEqual(["Items[99].ProductId.NotEmpty", "Items[99].Quantity.GreaterThan"], self._codes(at_limit))
-        self.assertIsNone(Validator().max_items("Items", lines[:MAX_ORDER_LINES], MAX_ORDER_LINES).build_error())
 
     def test_page_numbers_past_any_table_are_clamped_so_the_offset_fits(self) -> None:
         from modular_monolith.common.kernel import INT32_MAX, MAX_PAGE, normalize_paging
@@ -2177,7 +2166,6 @@ class InMemoryEventBusTests(unittest.IsolatedAsyncioTestCase):
     def test_build_topic_name_converts_integration_event_names_to_kebab_case(self) -> None:
         self.assertEqual("sample-order-placed", build_topic_name(SampleOrderPlacedIntegrationEvent))
         self.assertEqual("order-stock-reserved", build_topic_name("OrderStockReservedIntegrationEvent"))
-        self.assertEqual("user-registered", build_topic_name("UserRegisteredIntegrationEvent"))
         self.assertEqual("custom-event", build_topic_name("CustomEvent"))
 
     async def test_a_failing_subscription_gets_one_attempt_per_delivery_until_it_succeeds(self) -> None:

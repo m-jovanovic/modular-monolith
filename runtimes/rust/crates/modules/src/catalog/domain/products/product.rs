@@ -331,10 +331,5 @@ mod tests {
             now,
         );
         assert!(rehydrated_zero.publish(now).is_err());
-
-        let _ = CatalogErrors::category_not_found(cat.id);
-        let _ = CatalogErrors::category_slug_exists();
-        let _ = CatalogErrors::product_not_found(draft.id);
-        let _ = CatalogErrors::duplicate_sku("SKU-1");
     }
 }

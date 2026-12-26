@@ -32,6 +32,18 @@ public sealed class PasswordHasherTests
     }
 
     [Fact]
+    public void Verify_RejectsMalformedOrUnsupportedHashes()
+    {
+        Assert.False(PasswordHasher.Verify("Demo!Admin123", CanonicalArgon2idVector.Replace("argon2id", "unsupported", StringComparison.Ordinal)));
+        Assert.False(PasswordHasher.Verify("Demo!Admin123", ""));
+        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"));
+        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=bad,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
+        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
+        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$A$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
+        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"));
+    }
+
+    [Fact]
     public void Verify_FallsBackToTheManagedPathForOtherSaltSizes()
     {
         byte[] salt = [9, 8, 7, 6, 5, 4, 3, 2];
