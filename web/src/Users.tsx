@@ -1,6 +1,7 @@
 import { memo, useState } from 'react';
 import { api, roleNames, type UserProfile } from './api';
 import {
+  closeOnSuccess,
   ActionForm,
   Badge,
   date,
@@ -65,10 +66,7 @@ export default function Users({ version, token, userId, done }: ScreenProps & { 
       (!status || statusOf(u) === status)
   );
   const selected = active && latest(list, active);
-  const finish = (message: string) => {
-    setActive(null);
-    done(message);
-  };
+  const finish = closeOnSuccess(() => setActive(null), done);
   return (
     <>
       <Title title="Users" description="See who has access, change what they can do, or take it away." />

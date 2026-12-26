@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api, type PurchaseOrder, type StockItem, type StockMovement } from './api';
 import {
+  closeOnSuccess,
   ActionForm,
   Badge,
   date,
@@ -44,8 +45,16 @@ function stockStatus(item: StockItem) {
 const stockStatusCode = (status: string) =>
   status.replace(/ (.)/g, (_, letter: string) => letter.toUpperCase());
 
-/** A total, or a dash as long as it is unknown. */
 const whole = (value: number | null | undefined) => (value == null ? '–' : number(value));
+
+function PurchaseButton({ open }: { open: () => void }) {
+  return (
+    <button className="primary" onClick={open}>
+      <Plus size={17} />
+      Purchase order
+    </button>
+  );
+}
 
 function PurchaseForm({ token, done, initial }: ScreenProps & { initial?: StockItem }) {
   return (
@@ -315,10 +324,7 @@ function StockDialog({
   ...props
 }: ScreenProps & { selected: StockItem | 'create' | null; close: () => void }) {
   if (!selected) return null;
-  const finish = (message: string) => {
-    close();
-    props.done(message);
-  };
+  const finish = closeOnSuccess(close, props.done);
   return (
     <Modal
       title={selected === 'create' ? 'New purchase order' : selected.productName}
@@ -359,12 +365,7 @@ export function Overview(props: ScreenProps) {
         title="Warehouse overview"
         description="Stock position and open work across your warehouse."
       >
-        {can('inventory:modify') && (
-          <button className="primary" onClick={() => setSelected('create')}>
-            <Plus size={17} />
-            Purchase order
-          </button>
-        )}
+        {can('inventory:modify') && <PurchaseButton open={() => setSelected('create')} />}
       </Title>
       <LoadError lists={[stock, low, pending, overview]} />
       <div className="overview-grid">
@@ -494,12 +495,7 @@ export function Inventory(props: ScreenProps) {
         title="Inventory"
         description="Review stock balances, replenishment needs and recent movements."
       >
-        {can('inventory:modify') && (
-          <button className="primary" onClick={() => setSelected('create')}>
-            <Plus size={17} />
-            Purchase order
-          </button>
-        )}
+        {can('inventory:modify') && <PurchaseButton open={() => setSelected('create')} />}
       </Title>
       <section className="panel">
         <div className="panel-heading">
@@ -623,10 +619,7 @@ export function Purchasing(props: ScreenProps) {
       matches(query, p.sku, p.supplier, p.productName, poNumber(p.id)) &&
       (!filter || (filter === 'Outstanding' ? isOutstanding(p) : p.status === filter))
   );
-  const finish = (message: string) => {
-    setActive(null);
-    props.done(message);
-  };
+  const finish = closeOnSuccess(() => setActive(null), props.done);
   return (
     <>
       <Title

@@ -2,6 +2,7 @@ import { memo, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { api, type Product } from './api';
 import {
+  closeOnSuccess,
   ActionForm,
   Badge,
   field,
@@ -72,10 +73,7 @@ export default function Catalog({ version, token, can, done }: ScreenProps) {
     ? categoryRows.filter((c) => c.name !== category && matches(search, c.name)).slice(0, 5)
     : [];
   const selected = active && typeof active === 'object' ? latest(list, active) : null;
-  const finish = (message: string) => {
-    setActive(null);
-    done(message);
-  };
+  const finish = closeOnSuccess(() => setActive(null), done);
   return (
     <>
       <Title

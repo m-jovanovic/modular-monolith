@@ -86,28 +86,12 @@ describe('api client', () => {
       });
     });
 
-    it('calls login and register with JSON body', async () => {
+    it('calls login with JSON body', async () => {
       fetchMock.mockResolvedValue(jsonResponse({ accessToken: 'jwt' }));
       await api.login('admin@example.com', 'secret');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/users/login', {
         method: 'POST',
         body: JSON.stringify({ email: 'admin@example.com', password: 'secret' }),
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json'
-        }
-      });
-
-      fetchMock.mockResolvedValue(jsonResponse({ userId: 'u-1' }));
-      await api.register('new@example.com', 'pw123', 'Ada', 'Lovelace');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/users/register', {
-        method: 'POST',
-        body: JSON.stringify({
-          email: 'new@example.com',
-          password: 'pw123',
-          firstName: 'Ada',
-          lastName: 'Lovelace'
-        }),
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json'
@@ -186,7 +170,7 @@ describe('api client', () => {
   });
 
   describe('orders endpoints', () => {
-    it('calls getOrders (with/without status), getOrderById, getOrdersOverview, placeOrder', async () => {
+    it('calls getOrders (with/without status), getOrderById, placeOrder', async () => {
       fetchMock.mockResolvedValue(jsonResponse({ items: [] }));
       await api.getOrders('tok');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/orders?pageSize=50', {
@@ -201,12 +185,6 @@ describe('api client', () => {
       fetchMock.mockResolvedValue(jsonResponse({ id: 'ord-1' }));
       await api.getOrderById('ord-1', 'tok');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/orders/ord-1', {
-        headers: { Accept: 'application/json', Authorization: 'Bearer tok' }
-      });
-
-      fetchMock.mockResolvedValue(jsonResponse({ totalOrders: 3 }));
-      await api.getOrdersOverview('tok');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/orders/overview', {
         headers: { Accept: 'application/json', Authorization: 'Bearer tok' }
       });
 

@@ -8,8 +8,6 @@ export interface Loaded<T> {
   key: string;
   rows: T[];
   pages: number;
-  pageCount: number;
-  pageSize: number;
   total: number;
   hasMore: boolean;
 }
@@ -22,7 +20,6 @@ export const FirstPages = createContext(new Map<string, Loaded<never>>());
 
 export interface List<T> {
   name: string;
-  read: ReadPage<T>;
   loaded?: Loaded<T>;
   /** The rows still belong to the previous filter or search. */
   stale: boolean;
@@ -138,7 +135,7 @@ export function useList<T extends { id: string }>(
         if (next <= last && hasMore) continue;
         const pageCount = Math.ceil(total / pageSize) || 1;
         wanted.current.pages = Math.min(next - 1, pageCount);
-        const now = { key, rows, pages: wanted.current.pages, pageCount, pageSize, total, hasMore };
+        const now = { key, rows, pages: wanted.current.pages, total, hasMore };
         setLoaded(now);
         // Searches are not kept: there is no end to them.
         if (now.pages === 1 && !delay) firstPages.set(place, now);
@@ -180,7 +177,6 @@ export function useList<T extends { id: string }>(
 
   return {
     name,
-    read,
     loaded,
     stale: loaded?.key !== key,
     loading,

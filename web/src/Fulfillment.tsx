@@ -2,6 +2,7 @@ import { memo, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { api, type Order, type Product, type Shipment } from './api';
 import {
+  closeOnSuccess,
   ActionForm,
   Badge,
   date,
@@ -372,10 +373,7 @@ export default function Fulfillment({ shipping, ...props }: ScreenProps & { ship
   const open = active === 'new' ? null : active;
   const shipment = open && 'shipmentNumber' in open ? latest(shipmentList, open) : null;
   const order = open && !('shipmentNumber' in open) ? latest(orderList, open) : null;
-  const finish = (message: string) => {
-    setActive(null);
-    props.done(message);
-  };
+  const finish = closeOnSuccess(() => setActive(null), props.done);
   return (
     <>
       <Title

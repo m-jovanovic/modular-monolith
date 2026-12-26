@@ -16,7 +16,6 @@ import { typingPause, useList, type List } from './workspace';
 
 export type Page =
   'overview' | 'inventory' | 'purchasing' | 'orders' | 'shipments' | 'catalog' | 'users' | 'system';
-export type Route = { page: Page; filter: string };
 export interface ScreenProps {
   /** Goes up when the lists on screen should be read again. */
   version: number;
@@ -177,6 +176,13 @@ export function RowLink({ children, onClick }: { children: ReactNode; onClick: (
       <ChevronRight size={14} />
     </button>
   );
+}
+
+export function closeOnSuccess(close: () => void, done: ScreenProps['done']) {
+  return (message: string) => {
+    close();
+    done(message);
+  };
 }
 
 export function Modal({
