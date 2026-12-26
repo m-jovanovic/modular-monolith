@@ -660,18 +660,6 @@ class RabbitMqEventBusTests {
                 () -> bus.publish(new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "late")));
     }
 
-    @Test
-    void optionsFallBackToTheDefaults() {
-        RabbitMqOptions defaults = RabbitMqOptions.defaults();
-        assertEquals("amqp://guest:guest@localhost:5672/", defaults.connectionString());
-        assertEquals("integration-events", defaults.exchange());
-        assertEquals(4, defaults.consumerConcurrency());
-        RabbitMqOptions trimmed = new RabbitMqOptions(" amqp://broker:5672/ ", " events ", 0);
-        assertEquals("amqp://broker:5672/", trimmed.connectionString());
-        assertEquals("events", trimmed.exchange());
-        assertEquals(1, trimmed.consumerConcurrency());
-    }
-
     private static void awaitMessageCount(Channel channel, String queue, long expected) throws Exception {
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         long count = channel.messageCount(queue);

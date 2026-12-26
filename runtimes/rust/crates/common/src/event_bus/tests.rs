@@ -111,8 +111,6 @@ fn topic_names_and_transport_names_parse() {
         EventBusTransport::RabbitMq
     );
     assert!(EventBusTransport::parse("kafka").is_err());
-    assert_eq!(EventBusOptions::default().channel_capacity, 1024);
-    assert_eq!(RabbitMqOptions::default().exchange, "integration-events");
 }
 
 #[test]

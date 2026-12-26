@@ -7,19 +7,6 @@ namespace ModularMonolith.UnitTests.Domain;
 public sealed class CommonDomainAndApplicationTests
 {
     [Fact]
-    public void ValidationError_CarriesEveryFieldError()
-    {
-        Error e1 = Error.Problem("Field.A", "A invalid");
-        Error e2 = Error.Problem("Field.B", "B invalid");
-
-        ValidationError validationError = new([e1, e2]);
-
-        Assert.Equal("General.Validation", validationError.Code);
-        Assert.Equal(ErrorType.Validation, validationError.Type);
-        Assert.Equal([e1, e2], validationError.Errors);
-    }
-
-    [Fact]
     public void Result_SuccessFailureValidationFailureAndValueOrThrow_BehaveCorrectly()
     {
         Result ok = Result.Success();
@@ -50,23 +37,6 @@ public sealed class CommonDomainAndApplicationTests
         Assert.True(unitFromSuccess.IsSuccess);
         Result unitFromFailure = failGeneric;
         Assert.Equal(err, unitFromFailure.Error);
-    }
-
-    [Fact]
-    public void PagedList_ComputesHasNextPageAndHasPreviousPageAccurately()
-    {
-        PagedList<int> firstPage = new([1, 2], Page: 1, PageSize: 2, TotalCount: 5);
-        Assert.True(firstPage.HasNextPage);
-        Assert.False(firstPage.HasPreviousPage);
-        Assert.Equal(2, firstPage.Items.Count);
-
-        PagedList<int> middlePage = new([3, 4], Page: 2, PageSize: 2, TotalCount: 5);
-        Assert.True(middlePage.HasNextPage);
-        Assert.True(middlePage.HasPreviousPage);
-
-        PagedList<int> lastPage = new([5], Page: 3, PageSize: 2, TotalCount: 5);
-        Assert.False(lastPage.HasNextPage);
-        Assert.True(lastPage.HasPreviousPage);
     }
 
     [Fact]

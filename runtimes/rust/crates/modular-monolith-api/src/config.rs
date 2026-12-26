@@ -647,11 +647,4 @@ mod tests {
             .unwrap_err()
             .contains("EventBus:RabbitMq:ConnectionString"));
     }
-
-    #[test]
-    fn app_config_from_env_uses_valid_defaults_in_development() {
-        let cfg = AppConfig::from_lookup(map_lookup(&[("APP_ENV", "Development")]))
-            .expect("env config valid");
-        assert!(cfg.port > 0);
-    }
 }

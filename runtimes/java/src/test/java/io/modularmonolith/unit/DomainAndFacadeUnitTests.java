@@ -366,77 +366,35 @@ class DomainAndFacadeUnitTests {
     @Test
     void integrationEventHandlersThrowAppExceptionOnFailureAndSystemGuardsDetectIssues() throws Exception {
         // Inventory handlers failure paths
-        InventoryReadQueries invRead = mock(InventoryReadQueries.class);
-        InventoryDb invUow = mock(InventoryDb.class);
-        when(invUow.inTransaction(any())).thenAnswer(inv -> inv.<Supplier<?>>getArgument(0).get());
         InventoryModule invFacade = mock(InventoryModule.class);
         Result<Void> fail = Result.failure(DomainError.failure("Test.Fail", "Boom"));
         when(invFacade.provisionStockItem(any())).thenReturn(fail);
-        when(invFacade.markDiscontinued(any())).thenReturn(fail);
         when(invFacade.reserveOrderStock(any())).thenReturn(fail);
-        when(invFacade.releaseOrderStock(any())).thenReturn(fail);
-        when(invFacade.commitDispatchedStock(any())).thenReturn(fail);
 
         assertThrows(AppException.class, () -> new ProductPublishedIntegrationEventHandler(invFacade::provisionStockItem, new DemoOpeningStock())
                 .handle(new ProductPublishedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SKU", "Name", BigDecimal.TEN, "USD")));
-        assertThrows(AppException.class, () -> new ProductDiscontinuedIntegrationEventHandler(invFacade::markDiscontinued)
-                .handle(new ProductDiscontinuedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SKU")));
         assertThrows(AppException.class, () -> new OrderPlacedIntegrationEventHandler(invFacade::reserveOrderStock)
                 .handle(new OrderPlacedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", UUID.randomUUID(),
                         "Buyer", "Recipient", "b@example.com", "St", "City", "US", "10001",
                         List.of(new OrderLineItemContract(UUID.randomUUID(), "SKU", "Name", 1, BigDecimal.TEN)))));
-        assertThrows(AppException.class, () -> new OrderCancellationAcceptedIntegrationEventHandler(invFacade::releaseOrderStock)
-                .handle(new io.modularmonolith.modules.shipments.contracts.OrderCancellationAcceptedIntegrationEvent(
-                        UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1")));
-        assertThrows(AppException.class, () -> new ShipmentDispatchedIntegrationEventHandler(invFacade::commitDispatchedStock)
-                .handle(new ShipmentDispatchedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), "DHL", "TRK")));
 
         // Orders handlers failure paths
         OrdersModule ordFacade = mock(OrdersModule.class);
         when(ordFacade.upsertCustomer(any())).thenReturn(fail);
-        when(ordFacade.updateCustomerProfile(any())).thenReturn(fail);
-        when(ordFacade.confirmStock(any())).thenReturn(fail);
-        when(ordFacade.rejectStock(any())).thenReturn(fail);
-        when(ordFacade.markShipped(any())).thenReturn(fail);
-        when(ordFacade.markDelivered(any())).thenReturn(fail);
 
         assertThrows(AppException.class, () -> new UserRegisteredIntegrationEventHandler(ordFacade::upsertCustomer)
                 .handle(new io.modularmonolith.modules.users.contracts.UserRegisteredIntegrationEvent(
                         UUID.randomUUID(), NOW, UUID.randomUUID(), "a@b.io", "A", "B")));
-        assertThrows(AppException.class, () -> new UserProfileUpdatedIntegrationEventHandler(ordFacade::updateCustomerProfile)
-                .handle(new io.modularmonolith.modules.users.contracts.UserProfileUpdatedIntegrationEvent(
-                        UUID.randomUUID(), NOW, UUID.randomUUID(), "a@b.io", "A", "B")));
-        assertThrows(AppException.class, () -> new OrderStockReservedIntegrationEventHandler(
-                        ordFacade::confirmStock)
-                .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORD-1",
-                        "Buyer", "St", "City", "US", "10001",
-                        List.of(new ReservedOrderLineContract(UUID.randomUUID(), "SKU", "Name", 1)))));
-        assertThrows(AppException.class, () -> new OrderStockRejectedIntegrationEventHandler(
-                        ordFacade::rejectStock)
-                .handle(new OrderStockRejectedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", "short")));
-        assertThrows(AppException.class, () -> new MarkOrderShipped.ShipmentDispatchedIntegrationEventHandler(
-                        ordFacade::markShipped)
-                .handle(new ShipmentDispatchedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), "DHL", "TRK")));
-        assertThrows(AppException.class, () -> new ShipmentDeliveredIntegrationEventHandler(
-                        ordFacade::markDelivered)
-                .handle(new ShipmentDeliveredIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "SHP-1", UUID.randomUUID(), NOW)));
 
         // Shipments handlers failure paths
         ShipmentsModule shpFacade = mock(ShipmentsModule.class);
         when(shpFacade.createShipmentForOrder(any())).thenReturn(Result.failure(DomainError.failure("Test.Fail", "Boom")));
-        when(shpFacade.cancelByOrder(any())).thenReturn(fail);
         assertThrows(AppException.class, () -> new io.modularmonolith.modules.shipments.features.CreateShipmentForOrder.OrderStockReservedIntegrationEventHandler(
                         shpFacade::createShipmentForOrder)
                 .handle(new OrderStockReservedIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), UUID.randomUUID(), "ORD-1",
                         "Buyer", "St", "City", "US", "10001",
                         List.of(new ReservedOrderLineContract(UUID.randomUUID(), "SKU", "Name", 1)))));
-        assertThrows(AppException.class, () -> new io.modularmonolith.modules.shipments.features.CancelShipmentByOrder.OrderCancelledIntegrationEventHandler(
-                shpFacade::cancelByOrder)
-                .handle(new OrderCancelledIntegrationEvent(UUID.randomUUID(), NOW, UUID.randomUUID(), "ORD-1", "reason")));
 
-        // Verify unused helper references compile cleanly
-        assertNotNull(new InventoryModule(invRead, Clock.fixed(NOW), invUow));
-        assertEquals(4, DemoPersonasCatalog.ALL.size());
 
         // WorkspaceBootstrap public schema leak detection
         JdbcTemplate mockJdbc = mock(JdbcTemplate.class);

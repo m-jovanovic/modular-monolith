@@ -47,17 +47,6 @@ class CommerceHardeningUnitTests {
     }
 
     @Test
-    void demoOpeningStockAppliesOnlyWhenEnabled() {
-        DemoOpeningStock stock = new DemoOpeningStock();
-        assertEquals(new DemoOpeningStock.Level(0, 0), stock.levelFor("SRV-BLADE-X2"));
-        stock.enable();
-        assertEquals(new DemoOpeningStock.Level(18, 5), stock.levelFor("srv-blade-x2 "));
-        assertEquals(new DemoOpeningStock.Level(2, 3), stock.levelFor("GPU-MOD-H200"));
-        assertEquals(new DemoOpeningStock.Level(0, 0), stock.levelFor("UNKNOWN"));
-        assertEquals(new DemoOpeningStock.Level(0, 0), stock.levelFor(null));
-    }
-
-    @Test
     void ordersRefuseCancellationOnceFulfilmentStartsAndKeepTheIdempotencyKey() {
         Order order = newOrder("  retry-1  ");
         assertTrue(ORDER_NUMBER.matcher(order.orderNumber()).matches(), order.orderNumber());

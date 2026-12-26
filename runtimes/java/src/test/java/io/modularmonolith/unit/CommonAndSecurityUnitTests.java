@@ -128,6 +128,7 @@ class CommonAndSecurityUnitTests {
 
     @Test
     void domainErrorResultValidationAndPagedListCoverAllBranches() {
+        assertEquals(214_748_364_600L, PagedList.normalize(Integer.MAX_VALUE, 1000).offset());
         DomainError failure = DomainError.failure("Err.Fail", "Boom");
         DomainError notFound = DomainError.notFound("Err.Missing", "Missing");
         DomainError problem = DomainError.problem("Err.Bad", "Bad input");

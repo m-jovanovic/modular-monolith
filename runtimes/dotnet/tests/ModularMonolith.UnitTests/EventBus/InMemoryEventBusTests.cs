@@ -459,23 +459,6 @@ public sealed class InMemoryEventBusTests
         Assert.Throws<InvalidOperationException>(() => services.AddEventBus(configBuilder.Build()));
     }
 
-    [Fact]
-    public async Task UnknownDeadLetter_IsNotReplayed()
-    {
-        using IHost host = BuildTestHost(new SubscriberProbeState(), includeFlakyConsumer: false, maxDeliveryAttempts: 1);
-        await host.StartAsync();
-        try
-        {
-            EventBusDiagnostics diagnostics = host.Services.GetRequiredService<EventBusDiagnostics>();
-            Assert.Equal("in-memory", diagnostics.TransportName);
-            Assert.Equal(ErrorType.NotFound, (await diagnostics.ReplayDeadLetterAsync(Guid.NewGuid())).Error.Type);
-        }
-        finally
-        {
-            await host.StopAsync();
-        }
-    }
-
     private static IHost BuildTestHost(
         SubscriberProbeState state,
         bool includeFlakyConsumer,

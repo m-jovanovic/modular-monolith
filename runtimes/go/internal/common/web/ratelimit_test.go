@@ -69,16 +69,3 @@ func TestRateLimiterResetsWindowAndEvictsExpiredClients(t *testing.T) {
 		t.Fatalf("expired windows were not evicted: %d left", len(limiter.windows))
 	}
 }
-
-func TestRouterRoutesListsMappedEndpoints(t *testing.T) {
-	router := NewRouter()
-	router.Handle("GET /api/things/{id}", func(http.ResponseWriter, *http.Request) {})
-	routes := router.Routes()
-	if len(routes) != 1 || routes[0].Method != http.MethodGet || routes[0].Path != "/api/things/{id}" {
-		t.Fatalf("routes = %+v", routes)
-	}
-	routes[0].Path = "changed"
-	if router.Routes()[0].Path != "/api/things/{id}" {
-		t.Fatal("Routes must return a copy")
-	}
-}

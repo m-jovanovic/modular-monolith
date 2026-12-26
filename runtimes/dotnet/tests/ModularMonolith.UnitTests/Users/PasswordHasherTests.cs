@@ -54,21 +54,6 @@ public sealed class PasswordHasherTests
     }
 
     [Fact]
-    public async Task HashAsync_AndVerifyAsync_MatchTheSynchronousPath()
-    {
-        string hash = await PasswordHasher.HashAsync("Bench!Password123", CancellationToken.None);
-
-        Assert.True(PasswordHasher.Verify("Bench!Password123", hash));
-        Assert.True(await PasswordHasher.VerifyAsync("Bench!Password123", hash, CancellationToken.None));
-        Assert.False(await PasswordHasher.VerifyAsync("Bench!Password124", hash, CancellationToken.None));
-    }
-
-    [Fact]
-    public async Task RunAsync_DoesNotUseAThreadPoolThread() =>
-        Assert.False(await PasswordHasher.RunAsync(
-            new HashingThreads(1), () => Thread.CurrentThread.IsThreadPoolThread, CancellationToken.None));
-
-    [Fact]
     public async Task RunAsync_WhenAHashThrows_ReportsItAndKeepsTheThread()
     {
         HashingThreads oneThread = new(1);

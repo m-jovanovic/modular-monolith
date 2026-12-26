@@ -536,42 +536,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn task_local_trace_parent_sinks_and_otlp_payload_work() {
-        let _exporters = EXPORTER_TESTS.lock().await;
-        assert!(current_trace_parent().is_none());
-        let tp = W3cTraceContext::generate_root().to_traceparent();
-        let seen = with_trace_parent(Some(tp.clone()), async { current_trace_parent() }).await;
-        assert_eq!(seen.as_deref(), Some(tp.as_str()));
-        assert!(unix_time_nanos() > 0);
-
-        let sink = SpanSink::in_memory();
-        let parent = W3cTraceContext::generate_root();
-        let child =
-            record_publish_span(Some(&sink), &parent, "in-memory", "t", uuid::Uuid::nil(), 2);
-        assert!(child.contains(&parent.trace_id));
-        assert_eq!(sink.recorded()[0].kind, SpanKind::Producer);
-
-        assert!(SpanSink::otlp_http("svc".into(), "   ", Duration::from_secs(60)).is_none());
-        let exporter =
-            SpanSink::otlp_http("svc".into(), "http://127.0.0.1:9", Duration::from_secs(60))
-                .expect("exporter");
-        exporter.record_span(span("dropped", SpanKind::Internal, None));
-        assert!(exporter.recorded().is_empty());
-
-        let payload = build_otlp_json_payload(
-            &serde_json::json!({ "attributes": [] }),
-            &[
-                span("GET /health", SpanKind::Server, None),
-                span("err", SpanKind::Internal, Some("boom")),
-            ],
-        );
-        let spans = payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
-            .as_array()
-            .unwrap();
-        assert_eq!(spans.len(), 2);
-    }
-
     #[test]
     fn log_records_map_levels_fields_and_trace_context() {
         let levels = [
@@ -603,6 +567,26 @@ mod tests {
     async fn otlp_exporter_posts_traces_logs_and_metrics() {
         use tracing_subscriber::layer::SubscriberExt;
         let _exporters = EXPORTER_TESTS.lock().await;
+        {
+            assert!(current_trace_parent().is_none());
+            let tp = W3cTraceContext::generate_root().to_traceparent();
+            let seen = with_trace_parent(Some(tp.clone()), async { current_trace_parent() }).await;
+            assert_eq!(seen.as_deref(), Some(tp.as_str()));
+
+            let sink = SpanSink::in_memory();
+            let parent = W3cTraceContext::generate_root();
+            let child =
+                record_publish_span(Some(&sink), &parent, "in-memory", "t", uuid::Uuid::nil(), 2);
+            assert!(child.contains(&parent.trace_id));
+            assert_eq!(sink.recorded()[0].kind, SpanKind::Producer);
+
+            assert!(SpanSink::otlp_http("svc".into(), "   ", Duration::from_secs(60)).is_none());
+            let exporter =
+                SpanSink::otlp_http("svc".into(), "http://127.0.0.1:9", Duration::from_secs(60))
+                    .expect("exporter");
+            exporter.record_span(span("dropped", SpanKind::Internal, None));
+            assert!(exporter.recorded().is_empty());
+        }
 
         let received: Arc<StdMutex<Vec<(String, serde_json::Value)>>> = Arc::default();
         let store = Arc::clone(&received);

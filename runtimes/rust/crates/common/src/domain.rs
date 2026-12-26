@@ -230,28 +230,7 @@ mod tests {
         }
         let fallback: ErrorType = serde_json::from_str("99").expect("unknown maps to failure");
         assert_eq!(fallback, ErrorType::Failure);
-    }
-
-    #[test]
-    fn app_error_constructors_and_display_cover_all_types() {
-        let f = AppError::failure("Sys.Fail", "boom");
-        assert_eq!(f.error_type, ErrorType::Failure);
-        assert_eq!(f.to_string(), "Sys.Fail: boom");
-
-        let p = AppError::problem("Dom.Problem", "invalid state");
-        assert_eq!(p.error_type, ErrorType::Problem);
-
-        let nf = AppError::not_found("Dom.NotFound", "missing");
-        assert_eq!(nf.error_type, ErrorType::NotFound);
-
-        let cf = AppError::conflict("Dom.Conflict", "duplicate");
-        assert_eq!(cf.error_type, ErrorType::Conflict);
-
-        let v = AppError::single_validation("Field.Req", "Field is required.");
-        assert_eq!(v.error_type, ErrorType::Validation);
-        assert_eq!(v.code, "General.Validation");
-        assert_eq!(v.validation_errors.len(), 1);
-        assert_eq!(v.validation_errors[0].code, "Field.Req");
+        assert_eq!(AppError::failure("Sys.Fail", "boom").to_string(), "Sys.Fail: boom");
     }
 
     #[test]

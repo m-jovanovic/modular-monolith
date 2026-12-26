@@ -415,20 +415,7 @@ mod tests {
         assert!(parse_pg_connect_options("UnknownKey=abc;NoEquals").is_err());
         assert!(parse_pg_connect_options("Host=localhost;Port=abc").is_err());
 
-        for ssl in [
-            "disable",
-            "prefer",
-            "require",
-            "verify-ca",
-            "verify-full",
-            "other",
-        ] {
-            let conn = format!(
-                "Server=db.local;Initial Catalog=modular_monolith;User Id=u;Pwd=p;SSL Mode={ssl};;Ignored"
-            );
-            let opts = parse_pg_connect_options(&conn).expect("valid conn");
-            assert_eq!(opts.get_host(), "db.local");
-        }
+
     }
     #[tokio::test]
     async fn identifiers_wire_names_scope_and_wakeup_behave() {

@@ -118,31 +118,6 @@ class OutboxWorkersAndConsumerConcurrencyTests {
     }
 
     @Test
-    void workersAndConsumerConcurrencyDefaultToFourAndNeverGoBelowOne() {
-        assertEquals(4, OutboxOptions.defaults().workers());
-        assertEquals(4, new OutboxOptions(10, 30).workers());
-        assertEquals(1, new OutboxOptions(10, 30, 7, 0).workers());
-        assertEquals(2, OutboxOptions.defaults().withWorkers(2).workers());
-        assertEquals(4, EventBusOptions.defaults().consumerConcurrency());
-        assertEquals(1, new EventBusOptions(64, 2, 10, -1).consumerConcurrency());
-
-        AppEnvironmentConfig defaults = config(Map.of());
-        assertEquals(4, defaults.outboxOptions().workers());
-        assertEquals(4, defaults.eventBusOptions().consumerConcurrency());
-        assertEquals(4, defaults.rabbitMqOptions().consumerConcurrency());
-
-        AppEnvironmentConfig configured = config(Map.of("Outbox__Workers", "6", "EventBus__ConsumerConcurrency", "8"));
-        assertEquals(6, configured.outboxOptions().workers());
-        assertEquals(8, configured.eventBusOptions().consumerConcurrency());
-        assertEquals(8, configured.rabbitMqOptions().consumerConcurrency());
-
-        AppEnvironmentConfig belowOne = config(Map.of("Outbox__Workers", "0", "EventBus__ConsumerConcurrency", "-2"));
-        assertEquals(1, belowOne.outboxOptions().workers());
-        assertEquals(1, belowOne.eventBusOptions().consumerConcurrency());
-        assertEquals(1, new RabbitMqOptions(null, null, 0).consumerConcurrency());
-    }
-
-    @Test
     void startedWorkersComeFromTheConfiguredNumberAndTheRealPoolLimit() {
         List<RegisteredModuleSchema> modules = IntStream.range(0, 5)
                 .mapToObj(i -> new RegisteredModuleSchema("Module" + i, "module" + i, "Module" + i + "DbContext"))

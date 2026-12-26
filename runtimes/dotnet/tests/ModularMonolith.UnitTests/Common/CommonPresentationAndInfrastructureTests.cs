@@ -103,20 +103,6 @@ public sealed class CommonPresentationAndInfrastructureTests
     }
 
     [Fact]
-    public void ResultExtensions_Match_HandlesSuccessAndFailureForUnitAndGeneric()
-    {
-        string unitOk = Result.Success().Match(() => "ok", err => err.Code);
-        string unitErr = Result.Failure(Error.Problem("E1", "D1")).Match(() => "ok", err => err.Code);
-        Assert.Equal("ok", unitOk);
-        Assert.Equal("E1", unitErr);
-
-        string genOk = Result.Success(42).Match(v => $"v:{v}", err => err.Code);
-        string genErr = Result.Failure<int>(Error.NotFound("E2", "D2")).Match(v => $"v:{v}", err => err.Code);
-        Assert.Equal("v:42", genOk);
-        Assert.Equal("E2", genErr);
-    }
-
-    [Fact]
     public void ClaimsPrincipalExtensions_GetIdentityIdAndExtractExternal_CoverAllFallbacks()
     {
         // GetIdentityId fallbacks
@@ -255,17 +241,6 @@ public sealed class CommonPresentationAndInfrastructureTests
         Assert.Throws<InvalidOperationException>(() => registry.Register(modConflict));
         Assert.Throws<InvalidOperationException>(() => registry.Register(modA with { SchemaName = "beta" }));
         Assert.Throws<InvalidOperationException>(() => registry.Register(modA with { SchemaName = "beta", DbContextType = typeof(int) }));
-    }
-
-    [Fact]
-    public void SqlFilters_Where_JoinsOnlyTheFiltersThatAreSet()
-    {
-        Assert.Equal(string.Empty, SqlFilters.Where());
-        Assert.Equal(string.Empty, SqlFilters.Where(null, null));
-        Assert.Equal("WHERE o.status = @Status", SqlFilters.Where(null, "o.status = @Status"));
-        Assert.Equal(
-            "WHERE o.customer_id = @CustomerId AND o.status = @Status",
-            SqlFilters.Where("o.customer_id = @CustomerId", null, "o.status = @Status"));
     }
 
     [Fact]

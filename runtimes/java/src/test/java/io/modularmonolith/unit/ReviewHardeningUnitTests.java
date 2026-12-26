@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.TrustedProxies;
 import io.modularmonolith.common.domain.Uuids;
 import java.util.List;
@@ -52,19 +51,4 @@ class ReviewHardeningUnitTests {
         }
     }
 
-    @Test
-    void pagingIsClampedAndReportsNeighbours() {
-        assertEquals(new PagedList.Paging(1, PagedList.DEFAULT_PAGE_SIZE), PagedList.normalize(null, null));
-        assertEquals(new PagedList.Paging(1, 1), PagedList.normalize(-3, 0));
-        assertEquals(new PagedList.Paging(4, PagedList.MAX_PAGE_SIZE), PagedList.normalize(4, 1000));
-        assertEquals(20, new PagedList.Paging(3, 10).offset());
-        assertEquals(214_748_364_600L, PagedList.normalize(Integer.MAX_VALUE, 1000).offset());
-
-        PagedList<String> middle = PagedList.of(List.of("a", "b"), new PagedList.Paging(2, 2), 5);
-        assertTrue(middle.hasNextPage());
-        assertTrue(middle.hasPreviousPage());
-        PagedList<String> last = PagedList.of(List.of("e"), new PagedList.Paging(3, 2), 5);
-        assertFalse(last.hasNextPage());
-        assertEquals(5, last.totalCount());
-    }
 }

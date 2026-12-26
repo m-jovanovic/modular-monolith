@@ -54,6 +54,9 @@ func TestBuildTopicNameMatchesCanonicalConvention(t *testing.T) {
 	cases := map[string]string{
 		"UserRegisteredIntegrationEvent":     "user-registered",
 		"OrderStockRejectedIntegrationEvent": "order-stock-rejected",
+		"  OrderPlacedIntegrationEvent ":     "order-placed",
+		"IntegrationEvent":                   "integration-event",
+		"CustomTopic":                        "custom-topic",
 	}
 	for input, want := range cases {
 		if got := eventbus.BuildTopicName(input); got != want {

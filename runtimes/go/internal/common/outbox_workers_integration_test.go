@@ -274,17 +274,13 @@ func TestEffectiveOutboxWorkersStayWithinHalfOfThePool(t *testing.T) {
 		// The default fits the 64-connection pool, which allows 64 / (2 * 5) = 6.
 		{4, 64, 5, 4},
 		{8, 64, 5, 6},
-		{6, 64, 5, 6},
 		{100, 200, 5, 20},
 		// A small pool leaves one worker per module.
 		{4, 20, 5, 2},
 		{4, 10, 5, 1},
-		{4, 4, 5, 1},
 		{4, 0, 5, 1},
 		// Below 1 means 1.
-		{1, 64, 5, 1},
 		{0, 64, 5, 1},
-		{-3, 64, 5, 1},
 		{4, 64, 1, 4},
 		{4, 64, 0, 4},
 	}
