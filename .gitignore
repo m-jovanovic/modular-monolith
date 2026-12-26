@@ -35,6 +35,9 @@ runtimes/rust/target/
 runtimes/java/target/
 runtimes/java/.mvn/
 *.iml
+runtimes/kotlin/build/
+**/.gradle/
+**/.kotlin/
 **/__pycache__/
 **/.venv/
 **/.pytest_cache/

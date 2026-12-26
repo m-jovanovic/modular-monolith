@@ -65,6 +65,7 @@ Every runtime uses the same O(1) frozen topic → subscription table with one bo
 | `TypeScript` (Node 26) | `BoundedAsyncChannel<Envelope>(capacity)` |
 | `Python 3.15` | `asyncio.Queue(maxsize=capacity)` |
 | `Java 27` | `LinkedBlockingQueue<Envelope>(capacity)` on virtual threads |
+| `Kotlin 2.5` | `Channel<Envelope>(capacity)` read by coroutines |
 
 Each channel is read by `EventBus__ConsumerConcurrency` consumers, and a publish still completes only after every subscriber handled that event. The outbox does not wait longer than 1 second for it, see [section 1](#1-outbox-at-least-once-publishing).
 

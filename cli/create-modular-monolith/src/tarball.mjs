@@ -24,6 +24,9 @@ const SKIP_DIRS = new Set([
   ".venv",
   ".pytest_cache",
   "TestResults",
+  "build",
+  ".gradle",
+  ".kotlin",
 ]);
 
 const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;

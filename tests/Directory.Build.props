@@ -1,5 +1,5 @@
 <Project>
-  <!-- The black-box conformance harness is shared by all six runtimes, so it carries its own build settings
+  <!-- The black-box conformance harness is shared by all seven runtimes, so it carries its own build settings
        instead of inheriting them from the .NET runtime under runtimes/dotnet. Same zero-warning gate. -->
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>

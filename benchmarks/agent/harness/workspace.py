@@ -9,7 +9,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-RUNTIMES = ("dotnet", "go", "rust", "typescript", "python", "java")
+RUNTIMES = ("dotnet", "go", "rust", "typescript", "python", "java", "kotlin")
 TASKS = ("stock-by-category", "discontinue-guard", "customer-returns")
 ARCH_DIR = "runtimes/dotnet/tests/ModularMonolith.ArchitectureTests"
 GUARDS = (
@@ -19,6 +19,7 @@ GUARDS = (
     "runtimes/typescript/tests/architecture.test.ts",
     "runtimes/python/tests/test_architecture.py",
     "runtimes/java/src/test/java/io/modularmonolith/architecture",
+    "runtimes/kotlin/src/test/kotlin/io/modularmonolith/architecture",
 )
 MANIFEST = (
     "modular-monolith.json",
