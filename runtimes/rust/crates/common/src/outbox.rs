@@ -796,19 +796,11 @@ mod tests {
     #[tokio::test]
     async fn malformed_payload_fails_before_the_handler_and_traces_the_original_message() {
         let mut routes = OutboxRoutes::default();
-        routes.on("Submitted", "Notify", |_, _, _: u32| async {
+        routes.on("Submitted", "Notify", async |_, _, _: u32| {
             panic!("invalid payload reached the handler")
         });
         let sink = SpanSink::in_memory();
-        let processor = OutboxProcessor::new(
-            PgPool::connect_lazy("postgres://unused@127.0.0.1:1/unused").unwrap(),
-            "users",
-            "Users",
-            routes,
-            OutboxWakeupSignal::new(),
-            OutboxOptions::default(),
-            Some(sink.clone()),
-        );
+        let processor = test_processor(routes, 1, Some(sink.clone()));
         let parent = W3cTraceContext::generate_root();
         let message = ClaimedMessage {
             id: Uuid::new_v4(),
@@ -819,7 +811,7 @@ mod tests {
             attempt_count: 0,
         };
 
-        let outcome = processor.dispatch(&message, None).await;
+        let outcome = processor.dispatch(message, Vec::new()).await;
         let error = outcome.result.unwrap_err();
         assert!(error.starts_with("Outbox.Deserialize: "));
         assert!(outcome.handlers_that_ran.is_empty());
@@ -885,6 +877,14 @@ mod tests {
             tokio::time::sleep(PATIENCE + Duration::from_millis(300)).await;
             panic!("a bug in the handler")
         });
+        test_processor(routes, dispatch_concurrency, None)
+    }
+
+    fn test_processor(
+        routes: OutboxRoutes,
+        dispatch_concurrency: usize,
+        span_sink: Option<SpanSink>,
+    ) -> Arc<OutboxProcessor> {
         Arc::new(OutboxProcessor::new(
             sqlx::postgres::PgPoolOptions::new()
                 .acquire_timeout(Duration::from_millis(50))
@@ -898,7 +898,7 @@ mod tests {
                 dispatch_concurrency,
                 ..OutboxOptions::default()
             },
-            None,
+            span_sink,
         ))
     }
 
