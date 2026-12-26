@@ -12,8 +12,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace ModularMonolith.Modules.Orders.Database.Migrations;
 
 [DbContext(typeof(OrdersDbContext))]
-[Migration("20261210151531_InitialCreate")]
-partial class _20261210151531_InitialCreate
+[Migration("20261225182511_InitialCreate")]
+partial class _20261225182511_InitialCreate
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -21,7 +21,7 @@ partial class _20261210151531_InitialCreate
 #pragma warning disable 612, 618
         modelBuilder
             .HasDefaultSchema("orders")
-            .HasAnnotation("ProductVersion", "11.0.0")
+            .HasAnnotation("ProductVersion", "11.0.1")
             .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -323,13 +323,15 @@ partial class _20261210151531_InitialCreate
                 b.HasIndex("Status")
                     .HasDatabaseName("ix_orders_status");
 
-                b.HasIndex("CustomerId", "CreatedAtUtc")
-                    .HasDatabaseName("ix_orders_customer_id_created_at_utc");
-
                 b.HasIndex("CustomerId", "IdempotencyKey")
                     .IsUnique()
                     .HasDatabaseName("ix_orders_customer_id_idempotency_key")
                     .HasFilter("idempotency_key IS NOT NULL");
+
+                var index = b.HasIndex("CustomerId", "CreatedAtUtc", "Status")
+                    .HasDatabaseName("ix_orders_customer_id_created_at_utc_status");
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index, new[] { "Currency", "TotalAmount" });
 
                 b.ToTable("orders", "orders", t =>
                     {

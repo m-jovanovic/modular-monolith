@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { fixedWindowRateLimit } from "../src/common/web/rate-limit.js";
 import { createHash, createSign, generateKeyPairSync } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
 import pg from "pg";
@@ -21,6 +21,7 @@ import { SubscriptionDispatcher } from "../src/common/event-bus/dispatcher.js";
 import { InMemoryEventBus } from "../src/common/event-bus/in-memory-event-bus.js";
 import { EventBusSubscriptions } from "../src/common/event-bus/subscriptions.js";
 import { createSystemRouter } from "../src/api/system.js";
+import { closeServer } from "../src/api/shutdown.js";
 import { ModuleSchemaRegistry } from "../src/common/migration.js";
 import { Argon2idPasswordHasher } from "../src/common/auth/crypto.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
@@ -32,7 +33,7 @@ import { OtlpHttpExporter } from "../src/common/otel.js";
 import { HTTP_DURATION_BOUNDS, MetricNames, Metrics } from "../src/common/metrics.js";
 import { logger } from "../src/common/logger.js";
 import { type AppHttpEnv, MAX_REQUEST_BODY_BYTES, parseJsonBody, problemResponse, requestBodyLimit, requirePermission, resultProblemResponse, toProblemDetails } from "../src/common/web/api-results.js";
-import { createPgPool, DATABASE_CONNECTION_TIMEOUT_MS, isUniqueViolation, pgSslOptions, requireConnectionsPerModule } from "../src/common/database.js";
+import { createPgPool, DATABASE_CONNECTION_TIMEOUT_MS, isUniqueViolation, pgSslOptions, requireConnectionsPerModule, waitForDatabase } from "../src/common/database.js";
 import { validateLoginUser } from "../src/modules/users/features/login-user.js";
 import { validateRegisterUser } from "../src/modules/users/features/register-user.js";
 import { validateCreateProduct } from "../src/modules/catalog/features/create-product.js";
@@ -712,6 +713,38 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     } finally {
       setSpanExporter(prevExporter);
       otlpServer.close();
+    }
+  });
+
+  it("OtlpHttpExporter starts no flush per span while the collector has not answered", async () => {
+    const waiting: http.ServerResponse[] = [];
+    let slow = true;
+    const collector = http.createServer((req, res) => {
+      req.resume().on("end", () => void (slow ? waiting.push(res) : res.end()));
+    });
+    await new Promise<void>((resolve) => collector.listen(0, "127.0.0.1", resolve));
+    const exporter = new OtlpHttpExporter(`http://127.0.0.1:${(collector.address() as AddressInfo).port}`, "ModularMonolith.Test");
+    const flush = mock.method(exporter, "flush");
+    try {
+      for (let i = 0; i < 1000; i += 1) {
+        exporter.exportSpan({
+          traceId: "0123456789abcdef0123456789abcdef",
+          spanId: "0123456789abcdef",
+          parentSpanId: null,
+          name: "slow collector",
+          kind: "SERVER",
+          startTimeUnixNano: 1n,
+          endTimeUnixNano: 2n,
+          attributes: {},
+          statusCode: "OK",
+        });
+      }
+      assert.equal(flush.mock.callCount(), 1);
+    } finally {
+      slow = false;
+      waiting.forEach((res) => res.end());
+      await exporter.shutdown();
+      collector.close();
     }
   });
 
@@ -2443,6 +2476,61 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
   });
 });
 
+describe("Shutdown", () => {
+  const listen = async (handler: http.RequestListener): Promise<{ server: http.Server; port: number }> => {
+    const server = http.createServer(handler).listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    return { server, port: (server.address() as AddressInfo).port };
+  };
+  const get = (port: number, agent: http.Agent): Promise<http.IncomingMessage> =>
+    new Promise((resolve, reject) => {
+      http.get({ port, host: "127.0.0.1", agent }, (res) => res.resume().once("end", () => resolve(res))).once("error", reject);
+    });
+
+  it("closes the connection of a client that never stops sending requests, without cutting one off", async () => {
+    const { server, port } = await listen((_req, res) => void setTimeout(() => res.end("ok"), 20));
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+    try {
+      assert.notEqual((await get(port, agent)).headers.connection, "close");
+      const inFlight = get(port, agent);
+      await delay(5);
+      const started = performance.now();
+      const closed = closeServer(server, 5_000);
+      assert.equal((await inFlight).statusCode, 200);
+      const last = await get(port, agent);
+      assert.equal(last.statusCode, 200);
+      assert.equal(last.headers.connection, "close");
+      await closed;
+      assert.ok(performance.now() - started < 2_000, "the busy connection held up the shutdown");
+      await assert.rejects(get(port, agent), { code: "ECONNREFUSED" });
+    } finally {
+      agent.destroy();
+      server.closeAllConnections();
+    }
+  });
+
+  it("lets a slow request finish and then closes its idle connection, or drops it at the deadline", async () => {
+    for (const { answerAfterMs, deadlineMs, finishes } of [
+      { answerAfterMs: 300, deadlineMs: 5_000, finishes: true },
+      { answerAfterMs: 5_000, deadlineMs: 300, finishes: false },
+    ]) {
+      const { server, port } = await listen((_req, res) => void setTimeout(() => res.end("ok"), answerAfterMs).unref());
+      const agent = new http.Agent({ keepAlive: true });
+      try {
+        const outcome = get(port, agent).then((res) => res.statusCode, () => "dropped");
+        await delay(50);
+        const started = performance.now();
+        await closeServer(server, deadlineMs);
+        assert.equal(await outcome, finishes ? 200 : "dropped");
+        assert.ok(performance.now() - started < 2_000);
+      } finally {
+        agent.destroy();
+        server.closeAllConnections();
+      }
+    }
+  });
+});
+
 describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OIDC refresh, uniqueness, order size", () => {
   it("checks column lengths after Unicode case conversion", () => {
     const product = validateCreateProduct({
@@ -2473,6 +2561,35 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
       validateRegisterUser({ email: hostile, password: "Password1!", firstName: "A", lastName: "B" }).map((e) => e.code),
       ["Email.MaxLength"],
     );
+  });
+
+  it("waits for a database that is not up yet, but not for one that refuses the login", async () => {
+    const refused = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+    const databaseError = (code: string): Error => Object.assign(new pg.DatabaseError("refused", 0, "error"), { code });
+    const answering = (...errors: Error[]): { pool: pg.Pool; attempts: () => number } => {
+      let attempts = 0;
+      const query = async (): Promise<unknown> => {
+        const error = errors[attempts++];
+        if (error) throw error;
+        return { rows: [] };
+      };
+      return { pool: { query } as unknown as pg.Pool, attempts: () => attempts };
+    };
+
+    const late = answering(refused, databaseError("57P03"));
+    await waitForDatabase(late.pool);
+    assert.equal(late.attempts(), 3);
+
+    const wrongPassword = answering(databaseError("28P01"));
+    await assert.rejects(waitForDatabase(wrongPassword.pool), { code: "28P01" });
+    assert.equal(wrongPassword.attempts(), 1);
+
+    const never = createPgPool({ host: "127.0.0.1", port: 1, database: "unused", user: "unused" }, 1);
+    try {
+      await assert.rejects(waitForDatabase(never, 100), { code: "ECONNREFUSED" });
+    } finally {
+      await never.end();
+    }
   });
 
   it("logs a lost connection on the pool and on a connected client instead of crashing", async () => {

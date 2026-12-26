@@ -240,6 +240,104 @@ class PresentationAndExceptionHandlerTests(unittest.TestCase):
             self.assertEqual("Server failure", r_500.json()["title"])
 
 
+class _DatabaseProxy:
+    """Stands between a pool and PostgreSQL, so a test can take the database away without stopping it."""
+
+    def __init__(self) -> None:
+        self.port = 0
+        self._server: asyncio.Server | None = None
+        self._writers: list[asyncio.StreamWriter] = []
+
+    async def start(self) -> None:
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", self.port)
+        self.port = self._server.sockets[0].getsockname()[1]
+
+    async def stop(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            self._server = None
+        for writer in self._writers:
+            writer.transport.abort()
+        self._writers.clear()
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        from psycopg.conninfo import conninfo_to_dict
+
+        target = conninfo_to_dict(TEST_DB_URL)
+        up_reader, up_writer = await asyncio.open_connection(target["host"], int(target.get("port") or 5432))
+        self._writers += [writer, up_writer]
+        await asyncio.gather(self._copy(reader, up_writer), self._copy(up_reader, writer))
+
+    @staticmethod
+    async def _copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while data := await reader.read(65536):
+                writer.write(data)
+                await writer.drain()
+        except OSError:
+            pass
+        finally:
+            writer.close()
+
+
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class DatabaseOutageTests(unittest.IsolatedAsyncioTestCase):
+    """The pool's own settings, with every wait ten times shorter: 1 second here is 10 seconds in production."""
+
+    async def asyncSetUp(self) -> None:
+        from psycopg.conninfo import make_conninfo
+        from psycopg_pool.base import AttemptWithBackoff
+
+        from modular_monolith.common.database import create_async_pool
+
+        faster = patch.object(AttemptWithBackoff, "INITIAL_DELAY", AttemptWithBackoff.INITIAL_DELAY / 10)
+        faster.start()
+        self.addCleanup(faster.stop)
+        self.proxy = _DatabaseProxy()
+        await self.proxy.start()
+        self.addAsyncCleanup(self.proxy.stop)
+        self.pool = create_async_pool(make_conninfo(TEST_DB_URL, host="127.0.0.1", port=self.proxy.port), 8)
+        self.pool.reconnect_timeout /= 10
+        self.addAsyncCleanup(self.pool.close)
+
+    async def _use_every_connection(self, while_held: Callable[[], Any] | None = None) -> list[Any]:
+        all_held = asyncio.Barrier(self.pool.max_size)
+
+        async def _use(index: int) -> None:
+            async with self.pool.connection(timeout=1.5) as conn:
+                await conn.execute("SELECT 1")
+                await all_held.wait()
+                if while_held is not None and index == 0:
+                    await while_held()
+                await all_held.wait()
+                await conn.execute("SELECT 1")
+
+        return await asyncio.gather(*(_use(i) for i in range(self.pool.max_size)), return_exceptions=True)
+
+    async def test_requests_work_soon_after_a_long_outage(self) -> None:
+        import psycopg
+
+        await self.pool.open(wait=True)
+        for error in await self._use_every_connection(while_held=self.proxy.stop):
+            self.assertIsInstance(error, psycopg.OperationalError)
+
+        # Waits that keep doubling put the next attempts at about 3.1 and 6.3 seconds, for every connection.
+        await asyncio.sleep(3.7)
+        await self.proxy.start()
+
+        self.assertEqual([None] * 8, await self._use_every_connection())
+
+    async def test_startup_waits_for_a_database_that_comes_later(self) -> None:
+        await self.proxy.stop()
+        opening = asyncio.create_task(self.pool.open(wait=True, timeout=3))
+        await asyncio.sleep(0.8)
+        await self.proxy.start()
+
+        await opening
+
+        self.assertEqual([None] * 8, await self._use_every_connection())
+
+
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
 class PostgresApiIntegrationTests(unittest.TestCase):
     client: Any

@@ -21,12 +21,15 @@ import io.modularmonolith.common.outbox.OutboxOptions;
 import io.modularmonolith.common.outbox.OutboxProcessor;
 import io.modularmonolith.common.outbox.OutboxSerializer;
 import io.modularmonolith.common.outbox.OutboxWakeupSignal;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -134,6 +137,28 @@ class OutboxWorkersAndConsumerConcurrencyTests {
             assertEquals(1, guarded.workers());
             assertEquals(3, guarded.maxAttempts());
             assertEquals(5, guarded.retryDelaySeconds());
+        }
+    }
+
+    @Test
+    void theConnectionPoolWaitsForADatabaseThatIsNotUpYet() throws Exception {
+        int port;
+        try (ServerSocket free = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            port = free.getLocalPort();
+        }
+        AppEnvironmentConfig config = config(Map.of("DATABASE_URL", "postgres://unused:unused@127.0.0.1:" + port + "/unused"));
+        CompletableFuture<HikariDataSource> starting = new CompletableFuture<>();
+        Thread.ofVirtual().start(() -> {
+            try {
+                starting.complete(new CommonInfrastructureConfiguration().dataSource(config));
+            } catch (RuntimeException ex) {
+                starting.completeExceptionally(ex);
+            }
+        });
+        assertThrows(TimeoutException.class, () -> starting.get(1500, TimeUnit.MILLISECONDS));
+        try (ServerSocket server = new ServerSocket(port, 1, InetAddress.getLoopbackAddress())) {
+            server.setSoTimeout(10_000);
+            server.accept().close();
         }
     }
 

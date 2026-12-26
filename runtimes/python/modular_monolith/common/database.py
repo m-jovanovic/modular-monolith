@@ -37,6 +37,11 @@ def create_async_pool(dsn: str, max_size: int = 64) -> Any:
         conninfo=dsn,
         min_size=min(2, max_size),
         max_size=max_size,
+        # A slot that cannot reconnect waits 1, 2, 4, ... seconds between attempts, for up to 5 minutes by default,
+        # and a request does not start an earlier attempt: 45 s after a 70 s outage of PostgreSQL most requests
+        # still waited. Giving up after 5 s and starting over (`check` refills the pool) keeps the waits short.
+        reconnect_timeout=5,
+        reconnect_failed=AsyncConnectionPool.check,
         open=False,
         # psycopg prepares a statement after five runs on a connection, and PostgreSQL's default
         # `plan_cache_mode` then keeps one cached plan for it instead of planning every call. The list

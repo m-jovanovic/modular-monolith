@@ -11,7 +11,7 @@ import type { EventBusDiagnostics } from "../common/event-bus/diagnostics.js";
 import type { IEventBus } from "../common/event-bus/events.js";
 import { fixedWindowRateLimit } from "../common/web/rate-limit.js";
 import { Argon2idPasswordHasher } from "../common/auth/crypto.js";
-import { createPgPool, DATABASE_POOL_SIZE, type PgPool, DbQueryExecutor, requireConnectionsPerModule, verifyZeroPublicSchemaTables } from "../common/database.js";
+import { createPgPool, DATABASE_POOL_SIZE, type PgPool, DbQueryExecutor, requireConnectionsPerModule, verifyZeroPublicSchemaTables, waitForDatabase } from "../common/database.js";
 import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString, readSubject } from "../common/auth/jwt.js";
 import { InMemoryCacheService, permissionCacheKey } from "../common/auth/cache.js";
 import { systemClock } from "../common/kernel.js";
@@ -162,6 +162,7 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
   requireConnectionsPerModule(poolMax, outboxProcessors.length, config.workers);
 
   if (config.applyMigrationsOnStartup) {
+    await waitForDatabase(pool);
     await migrateUsersModule(pool);
     await migrateCatalogModule(pool);
     await migrateInventoryModule(pool);

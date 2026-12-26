@@ -46,7 +46,9 @@ internal sealed class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.Navigation(o => o.Items).UsePropertyAccessMode(PropertyAccessMode.Field);
 
         builder.HasIndex(o => o.OrderNumber).IsUnique();
-        builder.HasIndex(o => new { o.CustomerId, o.CreatedAtUtc });
+        // Covers a customer's order list, its status filter and count, and the overview without reading the orders.
+        builder.HasIndex(o => new { o.CustomerId, o.CreatedAtUtc, o.Status })
+            .IncludeProperties(o => new { o.Currency, o.TotalAmount });
         builder.HasIndex(o => o.Status);
         builder.HasIndex(o => o.CreatedAtUtc);
         builder.HasIndex(o => new { o.CustomerId, o.IdempotencyKey })
