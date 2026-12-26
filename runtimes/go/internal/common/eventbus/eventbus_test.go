@@ -355,7 +355,13 @@ func TestRabbitMQBusDeliversAndDeadLetters(t *testing.T) {
 	}
 	waitForDeadLetters(1)
 	redrive()
-	waitForDeadLetters(0)
+	// The queue is empty too briefly to observe, so count the second failure instead.
+	for deadline := time.Now().Add(10 * time.Second); diagnostics.Snapshot(ctx).TotalDeadLettered != 2; {
+		if time.Now().After(deadline) {
+			t.Fatal("the redriven message did not fail a second time")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	waitForDeadLetters(1)
 	fixed.Store(true)
 	redrive()
