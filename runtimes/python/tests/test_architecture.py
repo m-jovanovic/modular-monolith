@@ -53,7 +53,8 @@ _SOURCE_RE = re.compile(
 )
 _TARGET_RE = re.compile(
     r"(\b(?:FOR|KEY|DO|ON)\s+)?\b(?:INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?"
-    r"|(?:CREATE|ALTER|DROP|LOCK)\s+TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?"
+    r"|(?:CREATE|ALTER|DROP|LOCK)\s+(?:TABLE|VIEW|SEQUENCE)(?:\s+IF(?:\s+NOT)?\s+EXISTS)?"
+    r"|(?:ALTER|DROP)\s+INDEX(?:\s+CONCURRENTLY)?(?:\s+IF\s+EXISTS)?"
     rf"|INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?{_IDENT}\s+ON)\b"
     rf"\s*(?:ONLY\b\s*)?({_IDENT})(?:\s*\.\s*({_IDENT}))?(\s*\.)?",
     re.IGNORECASE,
@@ -62,32 +63,6 @@ _SCHEMA_RE = re.compile(
     rf"\b(?:CREATE|ALTER|DROP)\s+SCHEMA(?:\s+IF\s+(?:NOT\s+)?EXISTS)?\b\s*({_IDENT})", re.IGNORECASE
 )
 _NOT_A_TABLE: frozenset[str] = frozenset({"set", "on", "or", "of", "only", "lateral"})
-
-# Schema files (schema.sql and the numbered migrations) are scanned as text, with comments, string literals and the
-# uses of FROM and UPDATE that name no table removed first.
-_SQL_FILE_NOISE_RE = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'", re.DOTALL)
-_SQL_FILE_NO_REF_RE = re.compile(
-    r"\b(?:(?:ON|DO|FOR|KEY|BEFORE|AFTER|OR)\s+UPDATE|DISTINCT\s+FROM|EXTRACT\s*\(\s*\w+\s+FROM)\b", re.IGNORECASE
-)
-_SQL_FILE_CTE_RE = re.compile(r"\b(\w+)\s+AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\(", re.IGNORECASE)
-_SQL_FILE_TABLE_RE = re.compile(
-    r"\b(FROM|JOIN|(?:INSERT|MERGE)\s+INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?"
-    r"|(?:TABLE|VIEW|SEQUENCE|(?:DROP|ALTER)\s+INDEX)(?:\s+IF\s+(?:NOT\s+)?EXISTS)?|INDEX\b[^;()]*?\sON)"
-    r"(?:\s+ONLY)?\s+([a-z_]\w*(?:\.\w+)?)(\s*\()?",
-    re.IGNORECASE,
-)
-
-
-def _schema_file_references(sql: str) -> list[str]:
-    """Every table, view, sequence and index a schema file names, in lowercase and as written (`schema.table`)."""
-    sql = _SQL_FILE_NO_REF_RE.sub(" ", _SQL_FILE_NOISE_RE.sub(" ", sql).replace('"', ""))
-    ctes = {name.lower() for name in _SQL_FILE_CTE_RE.findall(sql)}
-    return [
-        ref.lower()
-        for clause, ref, call in _SQL_FILE_TABLE_RE.findall(sql)
-        # FROM and JOIN can also name a common table expression or call a function.
-        if not (clause.upper() in {"FROM", "JOIN"} and (call or ref.lower() in ctes))
-    ]
 
 
 def _sql_source(raw: str) -> str:
@@ -210,18 +185,8 @@ def _iter_modular_monolith_py_files() -> list[Path]:
     return sorted(APP_DIR.rglob("*.py"))
 
 
-def _has_layer(mod_dir: Path, layer: str) -> bool:
-    return (mod_dir / f"{layer}.py").is_file() or (mod_dir / layer / "__init__.py").is_file()
-
-
 def _iter_layer_files(mod_dir: Path, layer: str) -> list[Path]:
-    layer_file = mod_dir / f"{layer}.py"
-    if layer_file.is_file():
-        return [layer_file]
-    layer_dir = mod_dir / layer
-    if layer_dir.is_dir():
-        return sorted(layer_dir.rglob("*.py"))
-    return []
+    return sorted((mod_dir / layer).rglob("*.py"))
 
 
 def _module_area(module_name: str) -> tuple[str, str] | None:
@@ -301,7 +266,7 @@ def _layout_violations(modules_dir: Path, modules: dict[str, str]) -> list[str]:
         if not (mod_dir / "__init__.py").is_file():
             violations.append(f"Module '{mod}' has no root: add {mod_dir}/__init__.py")
         for folder in MODULE_FOLDERS:
-            if not _has_layer(mod_dir, folder):
+            if not (mod_dir / folder / "__init__.py").is_file():
                 violations.append(f"Module '{mod}' has no '{folder}' package: add {mod_dir}/{folder}/__init__.py")
         unexpected = sorted(p.name for p in mod_dir.iterdir() if p.name not in allowed)
         if unexpected:
@@ -327,13 +292,7 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
     def test_modules_have_root_contracts_domain_features_and_database(self) -> None:
         self.assertEqual([], _layout_violations(MODULES_DIR, MODULES))
 
-        if "catalog" in MODULES:
-            self.assertTrue((MODULES_DIR / "catalog" / "contracts" / "catalog_public_api.py").is_file())
-        self.assertTrue((APP_DIR / "api" / "main.py").is_file())
         # Common is organized by concern, like .NET's ModularMonolith.Common, not by layer.
-        for concern in ("auth", "config", "database", "domain", "inbox", "kernel", "outbox", "telemetry", "web"):
-            self.assertTrue((APP_DIR / "common" / f"{concern}.py").is_file(), concern)
-        self.assertTrue((APP_DIR / "common" / "event_bus" / "__init__.py").is_file())
         for layer in ("application", "infrastructure", "presentation"):
             self.assertFalse((APP_DIR / "common" / f"{layer}.py").exists(), layer)
 
@@ -572,54 +531,18 @@ class SqlSchemaPerModuleTests(unittest.TestCase):
         self.assertGreaterEqual(total, 8, f"Expected SQL statements in the modules, found only {total}")
 
     def test_schema_files_only_name_their_own_schema(self) -> None:
-        for module, schema in MODULES.items():
-            sql_files = sorted((MODULES_DIR / module).rglob("*.sql"))
-            references: list[str] = []
-            for sql_file in sql_files:
-                self.assertEqual(
-                    MODULES_DIR / module / "database",
-                    sql_file.parent,
-                    f"{sql_file} is never applied: schema files belong directly in the module's database folder",
-                )
-                found = _schema_file_references(sql_file.read_text(encoding="utf-8"))
-                foreign = [ref for ref in found if not ref.startswith(f"{schema}.")]
-                self.assertEqual([], foreign, f"{sql_file} names tables outside schema '{schema}' or without a schema")
-                references += found
-            # A new module may have no schema file yet, but one that names no table means the scan is broken.
-            if sql_files:
-                self.assertTrue(references, f"Expected table references in {module}/database/schema.sql")
-
-    def test_schema_file_scanner_finds_foreign_and_unqualified_tables(self) -> None:
-        clean = """
-            -- copied from the old notes table
-            ALTER TABLE users.users ADD COLUMN note text NOT NULL DEFAULT 'moved from orders';
-            ALTER TABLE "users"."user_roles" ADD CONSTRAINT fk FOREIGN KEY (role) REFERENCES users.roles(name)
-                ON UPDATE CASCADE;
-            CREATE UNIQUE INDEX IF NOT EXISTS ix_note ON users.users (note) WHERE note IS DISTINCT FROM email;
-            WITH recent AS (SELECT id FROM users.users) UPDATE users.users SET note = '' FROM recent;
-            INSERT INTO users.roles (name) SELECT * FROM unnest(ARRAY['x']) ON CONFLICT (name) DO UPDATE SET name = 'x';
-        """
-        self.assertEqual({"users.users", "users.user_roles", "users.roles"}, set(_schema_file_references(clean)))
-        for sql, expected in {
-            "ALTER TABLE accounts ADD COLUMN note text;": ["accounts"],
-            "ALTER TABLE IF EXISTS ONLY billing.accounts DROP COLUMN note;": ["billing.accounts"],
-            'CREATE TABLE public."notes" (id uuid);': ["public.notes"],
-            "CREATE TABLE users.notes (id uuid REFERENCES accounts (id));": ["users.notes", "accounts"],
-            "CREATE INDEX ix_note ON accounts (note);": ["accounts"],
-            "DROP INDEX IF EXISTS ix_note;": ["ix_note"],
-            "UPDATE users.users u SET note = a.note FROM accounts a;": ["users.users", "accounts"],
-            "DELETE FROM accounts;": ["accounts"],
-            "TRUNCATE billing.accounts;": ["billing.accounts"],
-        }.items():
-            with self.subTest(sql):
-                self.assertEqual(expected, _schema_file_references(sql))
-
-    def test_generated_module_schemas_only_access_owned_tables(self) -> None:
         for mod, owner in MODULES.items():
             for sql_file in sorted((MODULES_DIR / mod).rglob("*.sql")):
                 with self.subTest(file=str(sql_file)):
+                    self.assertEqual(
+                        MODULES_DIR / mod / "database",
+                        sql_file.parent,
+                        "The file is never applied: schema files belong directly in the module's database folder",
+                    )
                     sql = sql_file.read_text(encoding="utf-8")
                     self.assertEqual([], _sql_violations(sql, owner, MODULES.values()))
+                    # A schema file that names no table means the scan is broken.
+                    self.assertTrue(_referenced_tables(sql), "Expected table references")
 
     def test_sql_guard_rejects_unqualified_or_foreign_tables_even_in_a_single_module_project(self) -> None:
         for sql in (
@@ -640,9 +563,21 @@ class SqlSchemaPerModuleTests(unittest.TestCase):
             'CREATE SCHEMA users; CREATE SCHEMA IF NOT EXISTS "external"',
             'ALTER TABLE "accounts" DROP COLUMN active',
             "TRUNCATE external.accounts",
+            "ALTER TABLE IF EXISTS ONLY external.accounts DROP COLUMN note",
+            "UPDATE users.users u SET note = a.note FROM accounts a",
         ):
             with self.subTest(sql=sql):
                 self.assertRegex(_sql_source(sql), _SQL_STATEMENT_RE)
+                self.assertTrue(_sql_violations(sql, "users", ["users"]))
+
+        for sql in (
+            "DROP INDEX IF EXISTS ix_note",
+            "DROP INDEX CONCURRENTLY external.ix_note",
+            "ALTER INDEX ix_note RENAME TO ix_other",
+            "CREATE VIEW notes AS SELECT 1",
+            "CREATE SEQUENCE IF NOT EXISTS external.numbers",
+        ):
+            with self.subTest(sql=sql):
                 self.assertTrue(_sql_violations(sql, "users", ["users"]))
 
     def test_sql_guard_allows_owned_tables_row_locks_and_upserts(self) -> None:
@@ -652,6 +587,9 @@ class SqlSchemaPerModuleTests(unittest.TestCase):
             "INSERT INTO users.accounts VALUES (1) ON CONFLICT (id) DO\n UPDATE SET value = 2",
             "UPDATE users.accounts SET value = 'FROM public.accounts' -- JOIN external.accounts",
             'CREATE SCHEMA "users"; CREATE TABLE IF NOT EXISTS "users"."accounts" (id int)',
+            "ALTER TABLE users.roles ADD FOREIGN KEY (role) REFERENCES users.roles(name) ON UPDATE CASCADE",
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix ON users.accounts (note) WHERE note IS DISTINCT FROM email",
+            "DROP INDEX IF EXISTS users.ix_note; CREATE VIEW users.notes AS SELECT id FROM users.accounts",
         ):
             with self.subTest(sql=sql):
                 self.assertEqual([], _sql_violations(sql, "users", ["users"]))

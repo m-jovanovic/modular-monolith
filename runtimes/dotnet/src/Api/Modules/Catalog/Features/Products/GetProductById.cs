@@ -1,8 +1,5 @@
 using System.Data.Common;
 using Dapper;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Catalog.Domain.Products;
@@ -37,18 +34,8 @@ internal sealed class GetProductByIdQueryHandler(NpgsqlDataSource dataSource)
         const string sql =
             """
             SELECT
-                p.id AS Id,
-                p.category_id AS CategoryId,
-                c.name AS CategoryName,
-                p.sku AS Sku,
-                p.name AS Name,
-                p.description AS Description,
-                p.unit_price AS UnitPrice,
-                p.currency AS Currency,
-                p.weight_grams AS WeightGrams,
-                p.status AS Status,
-                p.created_at_utc AS CreatedAtUtc,
-                p.updated_at_utc AS UpdatedAtUtc
+                p.id, p.category_id, c.name AS category_name, p.sku, p.name, p.description, p.unit_price,
+                p.currency, p.weight_grams, p.status, p.created_at_utc, p.updated_at_utc
             FROM catalog.products p
             JOIN catalog.categories c ON c.id = p.category_id
             WHERE p.id = @ProductId

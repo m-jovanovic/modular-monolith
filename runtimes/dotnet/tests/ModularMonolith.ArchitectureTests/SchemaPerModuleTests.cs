@@ -55,7 +55,10 @@ public sealed partial class SchemaPerModuleTests
                 Assert.Equal(expectedSchema, context.Model.GetDefaultSchema());
                 var migrations = context.GetService<IMigrationsAssembly>();
                 string expectedNamespace = $"{context.GetType().Namespace}.Migrations";
-                Assert.Equal(expectedNamespace, Assert.Single(migrations.Migrations).Value.Namespace);
+                // A project built from the template adds a migration for each schema change. That the template itself
+                // ships one per module is checked by scripts/SyncRuntimeSchemas.cs and the conformance suite.
+                Assert.NotEmpty(migrations.Migrations);
+                Assert.All(migrations.Migrations.Values, migration => Assert.Equal(expectedNamespace, migration.Namespace));
                 Assert.Equal(expectedNamespace, migrations.ModelSnapshot?.GetType().Namespace);
 
                 IEntityType[] entityTypes = context.Model.GetEntityTypes().ToArray();

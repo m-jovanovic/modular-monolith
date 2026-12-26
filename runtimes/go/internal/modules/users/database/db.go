@@ -159,50 +159,30 @@ func scanUser(ctx context.Context, conn *pgx.Conn, query string, arg any) (*user
 }
 
 func (s *DB) InsertUser(ctx context.Context, user *usersdomain.User) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
+		// The user, its roles and its outbox events go in one batch: one round trip.
+		batch := &pgx.Batch{}
+		const insertUserSQL = `
+			INSERT INTO users.users (id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
+		batch.Queue(
+			insertUserSQL,
+			user.ID,
+			user.Email,
+			user.FirstName,
+			user.LastName,
+			user.PasswordHash,
+			user.IdentityID,
+			user.IsActive,
+			user.CreatedAtUTC,
+		)
 
-	// The user, its roles and its outbox events go in one batch: one round trip.
-	batch := &pgx.Batch{}
-	const insertUserSQL = `
-		INSERT INTO users.users (id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
-	batch.Queue(
-		insertUserSQL,
-		user.ID,
-		user.Email,
-		user.FirstName,
-		user.LastName,
-		user.PasswordHash,
-		user.IdentityID,
-		user.IsActive,
-		user.CreatedAtUTC,
-	)
-
-	const insertRoleSQL = `INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, $2) ON CONFLICT DO NOTHING`
-	for _, r := range user.Roles {
-		batch.Queue(insertRoleSQL, user.ID, string(r))
-	}
-
-	events := user.DomainEvents()
-	if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {
-		return err
-	}
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	user.ClearDomainEvents()
-	if len(events) > 0 {
-		s.signal.Notify()
-	}
-	return nil
+		const insertRoleSQL = `INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, $2) ON CONFLICT DO NOTHING`
+		for _, r := range user.Roles {
+			batch.Queue(insertRoleSQL, user.ID, string(r))
+		}
+		return outbox.SendWithEvents(ctx, tx, batch, SchemaName, &user.Aggregate, afterCommit, s.signal)
+	})
 }
 
 // UpdateStatus writes only whether the user is active, inside the ambient transaction when there is one.
@@ -234,17 +214,6 @@ func (s *DB) SaveProfile(ctx context.Context, user *usersdomain.User) error {
 			WHERE id = $1`
 		batch.Queue(updateSQL, user.ID, user.FirstName, user.LastName)
 
-		events := user.DomainEvents()
-		if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {
-			return err
-		}
-		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-			return err
-		}
-		user.ClearDomainEvents()
-		if len(events) > 0 {
-			afterCommit(func() { s.signal.Notify() })
-		}
-		return nil
+		return outbox.SendWithEvents(ctx, tx, batch, SchemaName, &user.Aggregate, afterCommit, s.signal)
 	})
 }

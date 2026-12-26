@@ -32,9 +32,4 @@ impl Customer {
             .trim()
             .to_string()
     }
-
-    pub fn update_name(&mut self, first_name: &str, last_name: &str) {
-        self.first_name = first_name.trim().to_string();
-        self.last_name = last_name.trim().to_string();
-    }
 }

@@ -1,3 +1,4 @@
+use modular_monolith_common::domain::AppResult;
 use rust_decimal::Decimal;
 
 use crate::catalog::features::create_category::{CreateCategoryCommand, CreateCategoryHandler};
@@ -5,159 +6,124 @@ use crate::catalog::features::create_product::{CreateProductCommand, CreateProdu
 use crate::catalog::features::get_categories::GetCategoriesHandler;
 use crate::catalog::CatalogModule;
 
+/// SKU, name, description, unit price in cents, weight in grams, and whether it goes on sale.
+type DemoProduct = (&'static str, &'static str, &'static str, i64, i32, bool);
+
+/// Slug, name, description and products.
+type DemoCategory = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [DemoProduct],
+);
+
+const DEMO_CATALOG: &[DemoCategory] = &[
+    (
+        "compute-nodes",
+        "Compute & Rack Nodes",
+        "High-density rack servers and AI inference blade units.",
+        &[
+            (
+                "SRV-BLADE-X2",
+                "Rackmount Blade Server X2 (64-Core)",
+                "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
+                425000,
+                14800,
+                true,
+            ),
+            (
+                "GPU-MOD-H200",
+                "Tensor Accelerator Module 141GB",
+                "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation.",
+                890000,
+                3200,
+                true,
+            ),
+        ],
+    ),
+    (
+        "optical-networking",
+        "Optical Networking",
+        "Top-of-rack switches, transceivers, and low-latency interconnects.",
+        &[
+            (
+                "SW-TOR-400G",
+                "32-Port 400GbE Top-of-Rack Switch",
+                "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs.",
+                610000,
+                9400,
+                true,
+            ),
+            (
+                "OPT-QSFP-DD",
+                "400G QSFP-DD Optical Transceiver",
+                "Single-mode 2km optical transceiver module for data center fabrics.",
+                39000,
+                180,
+                true,
+            ),
+        ],
+    ),
+    (
+        "industrial-edge",
+        "Industrial Edge Gateways",
+        "Ruggedized telemetry gateways and DIN-rail sensor controllers.",
+        &[
+            (
+                "EDG-GW-PRO",
+                "Rugged Industrial Telemetry Gateway",
+                "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA.",
+                115000,
+                2100,
+                true,
+            ),
+            (
+                "EDG-NPU-MINI",
+                "Compact Vision Edge Unit (Draft)",
+                "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off.",
+                78000,
+                950,
+                false,
+            ),
+        ],
+    ),
+];
+
 impl CatalogModule {
-    /// Seeds the demo B2B catalog once (skipped when categories already exist).
-    pub async fn seed_demo_catalog(&self) {
-        if let Ok(existing) = GetCategoriesHandler::handle(&self.pool).await {
-            if !existing.is_empty() {
-                return;
+    /// Seeds the demo B2B catalog. What is already there stays as it is, so the next start completes a
+    /// seed that was interrupted.
+    pub async fn seed_demo_catalog(&self) -> AppResult<()> {
+        let existing = GetCategoriesHandler::handle(&self.pool).await?;
+
+        for &(slug, name, description, products) in DEMO_CATALOG {
+            let category_id = match existing.iter().find(|c| c.slug == slug) {
+                Some(category) => category.id,
+                None => {
+                    let cmd = CreateCategoryCommand {
+                        slug: slug.into(),
+                        name: name.into(),
+                        description: description.into(),
+                    };
+                    CreateCategoryHandler::handle(&self.db, &self.clock, cmd).await?
+                }
+            };
+            for &(sku, name, description, cents, weight_grams, publish_immediately) in products {
+                let cmd = CreateProductCommand {
+                    category_id,
+                    sku: sku.into(),
+                    name: name.into(),
+                    description: description.into(),
+                    unit_price: Decimal::new(cents, 2),
+                    currency: "USD".into(),
+                    weight_grams,
+                    publish_immediately,
+                };
+                match CreateProductHandler::handle(&self.db, &self.clock, cmd).await {
+                    Err(error) if error.code != "Catalog.DuplicateSku" => return Err(error),
+                    _ => {}
+                }
             }
         }
-
-        tracing::info!("Seeding initial B2B catalog and warehouse stock...");
-
-        let compute_cat = CreateCategoryHandler::handle(
-            &self.db,
-            &self.clock,
-            CreateCategoryCommand {
-                slug: "compute-nodes".into(),
-                name: "Compute & Rack Nodes".into(),
-                description: "High-density rack servers and AI inference blade units.".into(),
-            },
-        )
-        .await;
-
-        let network_cat = CreateCategoryHandler::handle(
-            &self.db,
-            &self.clock,
-            CreateCategoryCommand {
-                slug: "optical-networking".into(),
-                name: "Optical Networking".into(),
-                description: "Top-of-rack switches, transceivers, and low-latency interconnects."
-                    .into(),
-            },
-        )
-        .await;
-
-        let edge_cat = CreateCategoryHandler::handle(
-            &self.db,
-            &self.clock,
-            CreateCategoryCommand {
-                slug: "industrial-edge".into(),
-                name: "Industrial Edge Gateways".into(),
-                description: "Ruggedized telemetry gateways and DIN-rail sensor controllers."
-                    .into(),
-            },
-        )
-        .await;
-
-        if let Ok(cat_id) = compute_cat {
-            let _ = CreateProductHandler::handle(
-                &self.db,
-                &self.clock,
-                CreateProductCommand {
-                    category_id: cat_id,
-                    sku: "SRV-BLADE-X2".into(),
-                    name: "Rackmount Blade Server X2 (64-Core)".into(),
-                    description: "Dual-socket 2U rackmount compute node with redundant NVMe bays."
-                        .into(),
-                    unit_price: Decimal::new(425000, 2),
-                    currency: "USD".into(),
-                    weight_grams: 14800,
-                    publish_immediately: true,
-                },
-            )
-            .await;
-
-            let _ = CreateProductHandler::handle(
-                &self.db,
-                &self.clock,
-                CreateProductCommand {
-                    category_id: cat_id,
-                    sku: "GPU-MOD-H200".into(),
-                    name: "Tensor Accelerator Module 141GB".into(),
-                    description:
-                        "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation."
-                            .into(),
-                    unit_price: Decimal::new(890000, 2),
-                    currency: "USD".into(),
-                    weight_grams: 3200,
-                    publish_immediately: true,
-                },
-            )
-            .await;
-        }
-
-        if let Ok(cat_id) = network_cat {
-            let _ = CreateProductHandler::handle(
-                &self.db,
-                &self.clock,
-                CreateProductCommand {
-                    category_id: cat_id,
-                    sku: "SW-TOR-400G".into(),
-                    name: "32-Port 400GbE Top-of-Rack Switch".into(),
-                    description:
-                        "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs.".into(),
-                    unit_price: Decimal::new(610000, 2),
-                    currency: "USD".into(),
-                    weight_grams: 9400,
-                    publish_immediately: true,
-                },
-            )
-            .await;
-
-            let _ =
-                CreateProductHandler::handle(
-                    &self.db,
-                    &self.clock,
-                    CreateProductCommand {
-                        category_id: cat_id,
-                        sku: "OPT-QSFP-DD".into(),
-                        name: "400G QSFP-DD Optical Transceiver".into(),
-                        description:
-                            "Single-mode 2km optical transceiver module for data center fabrics."
-                                .into(),
-                        unit_price: Decimal::new(39000, 2),
-                        currency: "USD".into(),
-                        weight_grams: 180,
-                        publish_immediately: true,
-                    },
-                )
-                .await;
-        }
-
-        if let Ok(cat_id) = edge_cat {
-            let _ = CreateProductHandler::handle(
-                &self.db,
-                &self.clock,
-                CreateProductCommand {
-                    category_id: cat_id,
-                    sku: "EDG-GW-PRO".into(),
-                    name: "Rugged Industrial Telemetry Gateway".into(),
-                    description:
-                        "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA."
-                            .into(),
-                    unit_price: Decimal::new(115000, 2),
-                    currency: "USD".into(),
-                    weight_grams: 2100,
-                    publish_immediately: true,
-                },
-            )
-            .await;
-
-            let _ = CreateProductHandler::handle(&self.db, &self.clock, CreateProductCommand {
-                    category_id: cat_id,
-                    sku: "EDG-NPU-MINI".into(),
-                    name: "Compact Vision Edge Unit (Draft)".into(),
-                    description:
-                        "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off."
-                            .into(),
-                    unit_price: Decimal::new(78000, 2),
-                    currency: "USD".into(),
-                    weight_grams: 950,
-                    publish_immediately: false,
-                })
-                .await;
-        }
+        Ok(())
     }
 }

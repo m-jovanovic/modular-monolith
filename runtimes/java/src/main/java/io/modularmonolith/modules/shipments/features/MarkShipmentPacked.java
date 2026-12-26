@@ -14,7 +14,6 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The MarkShipmentPacked use case: its request types, handler, endpoint and event handlers. */
 public final class MarkShipmentPacked {
     private MarkShipmentPacked() {
     }
@@ -23,7 +22,7 @@ public final class MarkShipmentPacked {
     }
 
     public static final class MarkShipmentPackedCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final ShipmentsDb uow;
 
         public MarkShipmentPackedCommandHandler(Clock clock, ShipmentsDb uow) {

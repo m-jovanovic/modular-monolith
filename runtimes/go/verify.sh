@@ -43,7 +43,15 @@ RMQ_CONTAINER=""
 DOCKER_NET=""
 COVERAGE_FILE="${GO_ROOT}/coverage-${RUN_ID}.out"
 
+PG_START_PID=""
+RMQ_START_PID=""
+
 cleanup() {
+    # A container that is still starting in the background cannot be removed yet.
+    local pid
+    for pid in ${PG_START_PID} ${RMQ_START_PID}; do
+        wait "${pid}" 2>/dev/null || true
+    done
     rm -f "${COVERAGE_FILE}" || true
     if [[ -n "${PG_CONTAINER}" ]]; then
         docker rm -f "${PG_CONTAINER}" >/dev/null 2>&1 || true
@@ -61,7 +69,7 @@ wait_for_pg() {
     local container="$1"
     echo "==> Waiting for PostgreSQL container '${container}' to become ready..."
     for _ in $(seq 1 150); do
-        if docker exec "${container}" pg_isready -U modular_monolith -d modular_monolith_test >/dev/null 2>&1; then
+        if docker exec "${container}" pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith_test >/dev/null 2>&1; then
             return 0
         fi
         sleep 0.2
@@ -86,11 +94,9 @@ wait_for_rabbitmq() {
 }
 
 # The RabbitMQ transport tests run against an ephemeral broker unless APP_TEST_RABBITMQ_URL is set.
-RMQ_IMAGE="rabbitmq:4.2-alpine"
+RMQ_IMAGE="rabbitmq:4.4-alpine"
 
 if command -v go >/dev/null 2>&1; then
-    PG_START_PID=""
-    RMQ_START_PID=""
     if [[ -z "${APP_TEST_RABBITMQ_URL:-}" ]]; then
         RMQ_CONTAINER="modular-monolith-go-rmq-${RUN_ID}"
         echo "==> Starting ephemeral ${RMQ_IMAGE} container '${RMQ_CONTAINER}' in background..."
@@ -106,7 +112,7 @@ if command -v go >/dev/null 2>&1; then
             -e POSTGRES_DB=modular_monolith_test \
             -p 127.0.0.1::5432 \
             postgres:18-alpine \
-            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null &
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=1000 >/dev/null &
         PG_START_PID=$!
     fi
 
@@ -128,7 +134,8 @@ if command -v go >/dev/null 2>&1; then
     fi
 
     echo "==> Running local go test with coverage (unit + PostgreSQL + RabbitMQ integration)..."
-    go test -race -count=1 -coverprofile="${COVERAGE_FILE}" -coverpkg=./internal/... ./...
+    # The integration tests mostly wait for PostgreSQL, so more of them run at once than there are cores.
+    go test -race -count=1 -parallel 12 -coverprofile="${COVERAGE_FILE}" -coverpkg=./internal/... ./...
     go tool cover -func="${COVERAGE_FILE}"
 
     TOTAL="$(go tool cover -func="${COVERAGE_FILE}" | awk '/^total:/ { gsub(/%/, "", $NF); print $NF }')"
@@ -139,14 +146,15 @@ if command -v go >/dev/null 2>&1; then
     }
 else
     echo "==> Local 'go' toolchain not found; running full verification with coverage inside golang:1.27-alpine..."
-    CONTAINER_DB_URL="${APP_TEST_DATABASE_URL:-}"
-    CONTAINER_RMQ_URL="${APP_TEST_RABBITMQ_URL:-}"
-    DOCKER_NET_ARGS=()
+    # A database or broker on this machine is reached as host.docker.internal; the ephemeral ones share a network.
+    DOCKER_NET_ARGS=(--add-host=host.docker.internal:host-gateway)
+    CONTAINER_DB_URL="$(echo "${APP_TEST_DATABASE_URL:-}" | sed -E 's/(127\.0\.0\.1|localhost)/host.docker.internal/g')"
+    CONTAINER_RMQ_URL="$(echo "${APP_TEST_RABBITMQ_URL:-}" | sed -E 's/(127\.0\.0\.1|localhost)/host.docker.internal/g')"
 
     if [[ -z "${CONTAINER_DB_URL}" || -z "${CONTAINER_RMQ_URL}" ]]; then
         DOCKER_NET="modular-monolith-go-net-${RUN_ID}"
         docker network create "${DOCKER_NET}" >/dev/null
-        DOCKER_NET_ARGS=(--network "${DOCKER_NET}")
+        DOCKER_NET_ARGS+=(--network "${DOCKER_NET}")
     fi
 
     if [[ -z "${CONTAINER_RMQ_URL}" ]]; then
@@ -164,7 +172,8 @@ else
             -e POSTGRES_USER=modular_monolith \
             -e POSTGRES_PASSWORD=modular_monolith_test_password \
             -e POSTGRES_DB=modular_monolith_test \
-            postgres:18-alpine >/dev/null
+            postgres:18-alpine \
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=1000 >/dev/null
 
         wait_for_pg "${PG_CONTAINER}"
 
@@ -175,6 +184,7 @@ else
         "${DOCKER_NET_ARGS[@]}" \
         -e "APP_TEST_DATABASE_URL=${CONTAINER_DB_URL}" \
         -e "APP_TEST_RABBITMQ_URL=${CONTAINER_RMQ_URL}" \
+        -e APP_TEST_EVENT_BUS \
         -e "MIN_COVERAGE=${MIN_COVERAGE}" \
         -v "${GO_ROOT}:/workspace/runtimes/go" \
         -v modular-monolith-go-cache:/go/pkg/mod \
@@ -183,7 +193,7 @@ else
         sh -c '
 set -eu
 go vet ./...
-go test -count=1 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
+go test -count=1 -parallel 12 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
 go tool cover -func=/tmp/coverage.out
 TOTAL=$(go tool cover -func=/tmp/coverage.out | awk "/^total:/ { gsub(/%/, \"\", \$NF); print \$NF }")
 echo "==> Go total statement coverage: ${TOTAL}%"

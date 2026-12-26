@@ -137,6 +137,15 @@ export interface Order {
   items: OrderItem[];
 }
 
+export interface InventoryOverview {
+  quantityOnHand: number;
+  quantityReserved: number;
+  availableQuantity: number;
+  /** Only for callers who may read purchase orders. */
+  outstandingPurchaseOrderCount: number | null;
+  quantityOnOrder: number | null;
+}
+
 export interface OrdersOverview {
   totalOrders: number;
   pendingStockCount: number;
@@ -237,6 +246,19 @@ export interface ReadinessReport {
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 
+// Fired with the rejected token when the API answers 401 to an authenticated request.
+export const sessionRejected = 'session-rejected';
+
+class ApiError extends Error {
+  readonly status: number;
+  readonly body: unknown;
+  constructor(message: string, status: number, body: unknown) {
+    super(message);
+    this.status = status;
+    this.body = body;
+  }
+}
+
 async function request<T>(
   path: string,
   options: RequestInit = {},
@@ -258,9 +280,14 @@ async function request<T>(
   });
 
   if (!response.ok) {
+    if (response.status === 401 && token) {
+      window.dispatchEvent(new CustomEvent(sessionRejected, { detail: token }));
+      throw new ApiError('Your session has expired. Sign in and try again.', response.status, undefined);
+    }
     let message = `HTTP ${response.status}`;
+    let problem;
     try {
-      const problem = await response.json();
+      problem = await response.json();
       if (problem?.errors && Array.isArray(problem.errors)) {
         message = problem.errors.map((e: { description?: string }) => e.description).join(' ');
       } else if (problem?.detail) {
@@ -271,7 +298,7 @@ async function request<T>(
     } catch {
       // Fallback to HTTP status message
     }
-    throw new Error(message);
+    throw new ApiError(message, response.status, problem);
   }
 
   if (response.status === 204) {
@@ -314,10 +341,24 @@ export function permissionsForRoles(roles: string[]): string[] {
   return Array.from(perms);
 }
 
+/** The query of one page of a list, without the filters that are not set. */
+function listQuery(params: Record<string, string | number | boolean | undefined>) {
+  const query = new URLSearchParams();
+  for (const [name, value] of Object.entries({ page: 1, pageSize: 100, ...params }))
+    if (value) query.set(name, String(value));
+  return query.toString();
+}
+
 export const api = {
   getDemoPersonas: () => request<DemoPersona[]>('/api/system/demo-personas'),
   getArchitecture: () => request<ArchitectureSnapshot>('/api/system/architecture'),
-  getReadiness: () => request<ReadinessReport>('/ready'),
+  // A failing check answers 503 with the same report.
+  getReadiness: () =>
+    request<ReadinessReport>('/ready').catch((error) => {
+      const report = error instanceof ApiError && (error.body as ReadinessReport | undefined);
+      if (report && report.checks) return report;
+      throw error;
+    }),
   getDeadLetters: (token: string) =>
     request<DeadLetterItem[]>('/api/system/event-bus/dead-letters', {}, token),
   replayDeadLetter: (id: string, token: string) =>
@@ -360,8 +401,11 @@ export const api = {
       body: JSON.stringify({ email, password, firstName, lastName })
     }),
 
-  getUsers: (token: string, page = 1) =>
-    request<PagedList<UserProfile>>(`/api/users?page=${page}&pageSize=100`, {}, token),
+  getUsers: (
+    token: string,
+    params: { page?: number; search?: string; role?: string; status?: string } = {},
+    signal?: AbortSignal
+  ) => request<PagedList<UserProfile>>('/api/users?' + listQuery(params), { signal }, token),
 
   changeUserRole: (id: string, roleName: string, token: string) =>
     request<void>(`/api/users/${id}/role`, { method: 'PUT', body: JSON.stringify({ roleName }) }, token),
@@ -377,14 +421,17 @@ export const api = {
       token
     ),
 
-  getProducts: (params?: { search?: string; status?: string; categoryId?: string; page?: number }) => {
+  getProducts: (
+    params?: { search?: string; status?: string; categoryId?: string; page?: number },
+    signal?: AbortSignal
+  ) => {
     const qs = new URLSearchParams();
     if (params?.search) qs.set('search', params.search);
     if (params?.status) qs.set('status', params.status);
     if (params?.categoryId) qs.set('categoryId', params.categoryId);
     if (params?.page) qs.set('page', String(params.page));
     qs.set('pageSize', '50');
-    return request<PagedList<Product>>(`/api/catalog/products?${qs.toString()}`);
+    return request<PagedList<Product>>(`/api/catalog/products?${qs.toString()}`, { signal });
   },
 
   createProduct: (
@@ -419,8 +466,20 @@ export const api = {
   discontinueProduct: (id: string, token: string) =>
     request<void>(`/api/catalog/products/${id}/discontinue`, { method: 'POST' }, token),
 
-  getStock: (page = 1, lowStockOnly = false) =>
-    request<PagedList<StockItem>>(`/api/inventory/stock?lowStockOnly=${lowStockOnly}&page=${page}&pageSize=100`),
+  getInventoryOverview: (token: string) =>
+    request<InventoryOverview>('/api/inventory/overview', {}, token),
+
+  getStock: (
+    params: {
+      page?: number;
+      pageSize?: number;
+      lowStockOnly?: boolean;
+      lowStockFirst?: boolean;
+      status?: string;
+      search?: string;
+    } = {},
+    signal?: AbortSignal
+  ) => request<PagedList<StockItem>>('/api/inventory/stock?' + listQuery(params), { signal }),
 
   getStockItem: (productId: string) => request<StockItem>(`/api/inventory/stock/${productId}`),
 
@@ -445,8 +504,12 @@ export const api = {
   getMovements: (token: string, productId?: string) =>
     request<StockMovement[]>('/api/inventory/movements?limit=40' + (productId ? '&productId=' + encodeURIComponent(productId) : ''), {}, token),
 
-  getPurchaseOrders: (token: string, page = 1) =>
-    request<PagedList<PurchaseOrder>>(`/api/inventory/purchase-orders?page=${page}&pageSize=100`, {}, token),
+  getPurchaseOrders: (
+    token: string,
+    params: { page?: number; search?: string; status?: string } = {},
+    signal?: AbortSignal
+  ) =>
+    request<PagedList<PurchaseOrder>>('/api/inventory/purchase-orders?' + listQuery(params), { signal }, token),
 
   createPurchaseOrder: (productId: string, supplier: string, quantity: number, token: string) =>
     request<{ purchaseOrderId: string }>('/api/inventory/purchase-orders', {
@@ -461,11 +524,12 @@ export const api = {
   cancelPurchaseOrder: (id: string, token: string) =>
     request<void>(`/api/inventory/purchase-orders/${id}/cancel`, { method: 'POST' }, token),
 
-  getOrders: (token: string, status?: string, page?: number) => {
+  getOrders: (token: string, status?: string, page?: number, signal?: AbortSignal, search?: string) => {
     const qs = new URLSearchParams({ pageSize: '50' });
     if (status) qs.set('status', status);
     if (page) qs.set('page', String(page));
-    return request<PagedList<Order>>(`/api/orders?${qs.toString()}`, {}, token);
+    if (search) qs.set('search', search);
+    return request<PagedList<Order>>(`/api/orders?${qs.toString()}`, { signal }, token);
   },
 
   getOrderById: (id: string, token: string) => request<Order>(`/api/orders/${id}`, {}, token),
@@ -499,10 +563,11 @@ export const api = {
       token
     ),
 
-  getShipments: (token: string, status?: string, page = 1) => {
-    const qs = new URLSearchParams({ page: String(page), pageSize: '100' });
+  getShipments: (token: string, status?: string, page = 1, signal?: AbortSignal, pageSize = 100, search?: string) => {
+    const qs = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (status) qs.set('status', status);
-    return request<PagedList<Shipment>>(`/api/shipments?${qs.toString()}`, {}, token);
+    if (search) qs.set('search', search);
+    return request<PagedList<Shipment>>(`/api/shipments?${qs.toString()}`, { signal }, token);
   },
 
   startPicking: (id: string, token: string) =>

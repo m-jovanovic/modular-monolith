@@ -3,7 +3,7 @@
 ## 1. Solution Structure
 
 ```text
-runtimes/dotnet/                          # The .NET runtime, laid out like the other five under runtimes/
+runtimes/dotnet/                          # The .NET runtime, laid out like the other six under runtimes/
 ├── ModularMonolith.slnx                  # + global.json, Directory.Build.props, Directory.Packages.props
 ├── src/
 │   ├── Api/ModularMonolith.Api.csproj              # Composition root + all modules (Program.cs, Extensions/, Modules/, Dockerfile)

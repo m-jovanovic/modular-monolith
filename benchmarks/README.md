@@ -11,18 +11,20 @@ benchmarks/run.sh --help                         # every option
 
 It needs Docker with Compose v2, `curl` and `jq`, and runs on Linux and macOS. Use a quiet machine: close other workloads, plug in laptops and keep the same machine across runs you want to compare.
 
+Only one run can use a machine at a time, whichever checkout it starts from. A second one stops with an error that names the first, or waits for it with `--wait`. `/tmp/mm-bench.lock` marks the machine as in use.
+
 ## What one run does
 
-A run measures every runtime three times (`--repeats`), in rounds: each round measures every runtime once, and each round starts one runtime further down the list, so no runtime is always measured first or last. The image is built and the compile times are measured in the first round only. Each runtime reports the round with its median throughput in the capacity phase (below) whole, so its numbers stay consistent with each other, and `repeats` lists every round's headline numbers to show the spread.
+A run measures every runtime three times (`--repeats`), in rounds: each round measures every runtime once, and each round starts one runtime further down the list, so no runtime is always measured first or last. The image is built, and in a published run the compile times are measured, in the first round only. Each runtime reports the round with its median throughput in the capacity phase (below) whole, so its numbers stay consistent with each other, and `repeats` lists every round's headline numbers to show the spread.
 
 In each round, for each runtime the script:
 
-1. Builds `runtimes/<id>/Dockerfile` (the production image, `--skip-build` reuses it), and measures the compile times while nothing else runs (see [Compile times](#compile-times), `--no-compile` skips them).
+1. Builds `runtimes/<id>/Dockerfile` (the production image, `--skip-build` reuses it), and measures the compile times while nothing else runs (see [Compile times](#compile-times); only with `--publish` or `--compile`, and `--no-compile` skips them).
 2. Starts a fresh PostgreSQL 18 with `pg_stat_statements` and the runtime, both with CPU and memory limits (2 cores and 2 GiB each by default). PostgreSQL gets `max_wal_size=16GB` so the write load does not force a checkpoint every 20 seconds. A new PostgreSQL also has no finished WAL segments to reuse, so under load it would create one every second or so (16 MB of zeros written and synced while commits wait), which a server that has been running for a while does not do. So before anything is measured the harness writes 8 GB of segments once per runtime (`--wal-gb`) and PostgreSQL keeps them for reuse (`min_wal_size=8GB`). The runtime container gets an open-file limit of 16,384, because Docker's default soft limit of 1,024 is below the connections a sustained probe can open and only some runtimes raise it themselves. No gateway and no telemetry collector run, so only the runtime and the database are measured. k6 runs in a container on the same Docker network, or on a second machine with `--k6-host` (see below).
 3. Records the startup time to the first `200` from `/ready`, the image size and idle memory.
 4. Seeds the same data set through the public API: 12 categories, 600 active products with stock, 300 registered customers with 3 orders each, plus an admin and a warehouse operator (promoted in SQL, because registration only grants `Customer`). It waits for the order saga to settle.
 5. Warms up for 30 seconds (JIT compilation, connection pools, caches), unmeasured.
-6. **Steady phase**: an open model at a fixed 400 requests/s for 60 seconds. Every runtime gets the same load, so latency, CPU and memory are directly comparable.
+6. **Steady phase**: an open model at a fixed 400 user actions/s for 60 seconds, about 480 requests/s, since some actions make more than one request. Every runtime gets the same load, so latency, CPU and memory are directly comparable.
 7. **Capacity phase**: virtual users with no think time and no sign-ins (see below) for 60 seconds (64 by default, 256 in the published run), a closed model that finds the most throughput the runtime reaches when it is run flat out.
 8. After each phase, measures how long the asynchronous backlog (outbox rows and orders still in `PendingStock`) takes to drain.
 9. **Sign-in phase**: 32 virtual users (`--signin-vus`) do nothing but sign in for 30 seconds (`--signin-duration`). Every sign-in verifies an Argon2id hash, so this measures the password hashing path on its own.
@@ -54,13 +56,13 @@ The search and each hold start from the seeded data set: the database is dropped
 
 ## Compile times
 
-`benchmarks/compile.sh` measures how long each runtime takes to build, inside the toolchain image of its own Dockerfile (the first `FROM`), with every core of the machine. `run.sh` calls it for each runtime before it starts the stack; it also runs on its own and needs only Docker and `jq`. The checkout is mounted read-only and everything is built in a scratch volume, so nothing in your working tree changes.
+`benchmarks/compile.sh` measures how long each runtime takes to build, inside the toolchain image of its own Dockerfile (the first `FROM`), with every core of the machine. `run.sh` calls it for each runtime before it starts the stack, in a run with `--publish` or `--compile`; it also runs on its own and needs only Docker and `jq`. The checkout is mounted read-only and everything is built in a scratch volume, so nothing in your working tree changes.
 
 Two times per runtime, each the median of three builds (`--runs`, `--compile-runs` in `run.sh`). Dependencies are downloaded first and the download is never timed, so the network is not part of a number.
 
 | Runtime | Clean build: what the Dockerfile ships, from sources only | Rebuild after a change: what a developer repeats |
 | --- | --- | --- |
-| `dotnet` | `dotnet publish -c Release`, analyzers on, compiler server stopped first | `dotnet build` (Debug) |
+| `dotnet` | `dotnet publish -c Release` with ReadyToRun compilation, analyzers on, compiler server stopped first | `dotnet build` (Debug) |
 | `rust` | `cargo build --release` of the API binary and every dependency crate | `cargo build` (dev profile) |
 | `go` | `go build -trimpath -ldflags="-s -w"` with an empty build cache, so the standard library and every dependency compile too | `go build` |
 | `java` | `mvn package` without tests (compile and the executable jar) | `mvn compile` |
@@ -95,7 +97,7 @@ benchmarks/run.sh --k6-host mac-k6 --api-address 192.168.0.42 --vus 256 \
   --api-cpuset 0,8 --api-cpus 2 --db-cpuset 3-7,11-15 --db-cpus 10 --label beelink --publish
 ```
 
-Check `db.cpuCoresAvg` of the capacity phase against `--db-cpus` before you read a ranking. When PostgreSQL uses all of its cores, the max measures the database work behind each request and not the runtime: runs up to December 2026 gave the runtime 6 threads, and the most efficient one (Rust) then kept PostgreSQL at 96% while more than 2 of its own 6 threads sat idle, so it could not show its lead.
+Check `db.cpuCoresAvg` of the capacity phase against `--db-cpus` before you read a ranking. When PostgreSQL uses all of its cores, the max measures the database work behind each request and not the runtime, and the most efficient runtime cannot show its lead.
 
 k6 on the Mac stays under 2 of its 10 cores, so the load generator is never the limit.
 
@@ -135,14 +137,15 @@ The mix is balanced: a warehouse action handles a customer's whole queue, so shi
 | `backlogDrainSeconds`, `backlogRowsAtEnd` | Time for the asynchronous saga to catch up after the phase, from the moment the load stops (`null` when it takes more than 5 minutes), and the rows it had to catch up on (unprocessed outbox rows plus orders in `PendingStock`) |
 | `sustained.keptUp`, `targetRate`, `missed`, `holds`, `probes` | Outcome of the search for the sustained rate; `sustained` is `null` unless the run had `--sustained` |
 | `startupMs`, `imageMiB`, `idleMemoryMiB` | Cold start to ready, image size, memory before any load |
-| `compile.cleanSeconds`, `compile.incrementalSeconds` | Median clean build and median rebuild after a one-declaration change, in seconds. `compile` also has every run (`cleanRuns`, `incrementalRuns`), the commands, the changed file and the toolchain image; it is `null` with `--no-compile` |
+| `compile.cleanSeconds`, `compile.incrementalSeconds` | Median clean build and median rebuild after a one-declaration change, in seconds. `compile` also has every run (`cleanRuns`, `incrementalRuns`), the commands, the changed file and the toolchain image; it is `null` when the run did not measure them |
 
 ## Fairness notes
 
-- No runtime records telemetry during the run: without `OTEL_EXPORTER_OTLP_ENDPOINT` the .NET runtime does not register the OpenTelemetry SDK, and the other six neither build spans nor record metrics (they keep a trace context per request only so `traceparent` reaches the outbox). Rust, TypeScript and Python used to record request metrics even with nothing to export them to.
-- Every runtime runs its production image with its shipped defaults and its own logging. All seven cap their database connections at 64, so they offer PostgreSQL the same concurrency (earlier their pools ranged from 20 to 100).
-- TypeScript and Python run one worker process per API core (`Server__Workers`, set from `--api-cpus`), as Node and Python services do in production; each worker gets its share of the 64 connections. A single process would leave cores idle when the runtime gets more than one or two. The other five runtimes are multi-threaded in one process.
+- No runtime records telemetry during the run: without `OTEL_EXPORTER_OTLP_ENDPOINT` the .NET runtime does not register the OpenTelemetry SDK, and the other six neither build spans nor record metrics (they keep a trace context per request only so `traceparent` reaches the outbox).
+- Every runtime runs its production image with its shipped defaults and its own logging. All seven cap their database connections at 64, so they offer PostgreSQL the same concurrency.
+- TypeScript and Python run one worker process per API core (`Server__Workers`, set from `--api-cpus`), as Node and Python services do in production; each worker gets its share of the 64 connections. A single process would leave cores idle when the runtime gets more than one or two. The other five runtimes are multi-threaded in one process. The background work is shared out the same way: every runtime runs four outbox workers per module and four consumers per subscription in total, so `run.sh` gives each worker process its share (`Outbox__Workers`, `EventBus__ConsumerConcurrency`). When the number of processes does not divide four, the shares round up and `run.sh` logs a warning.
 - Every runtime writes with hand-written SQL on its driver (Npgsql with Dapper, SQLx, pgx, JdbcTemplate, JDBC, pg, psycopg) inside explicit transactions, with the same row locks and the same outbox and inbox writes. Every driver prepares statements (TypeScript names its parameterized statements, up to 256, as the others cap their caches), every list endpoint reads its count and its page in one round trip, and only the filters a request sets go into its statement.
+- The SQL is not identical text. Each runtime writes it as its driver suggests, and these differences remain: Rust, Java, Kotlin and TypeScript read a page of orders or shipments, its count and its lines in one statement, while .NET, Go and Python read the count and the page in one round trip and the lines in a second. SQLx (Rust) checks every connection it returns to its pool, which costs Rust one more round trip per request and per background transaction than the others. pgx (Go) sends the statements of a transaction in batches, so Go makes the fewest round trips on writes. Product search is planned for its term everywhere: .NET, Go, Java and Kotlin set `plan_cache_mode` in a transaction around it (one more round trip in .NET, two in Java, none in Go's batch), and Rust, TypeScript and Python send it unprepared. Kotlin looks up the idempotency key and the customer separately, then inserts the order and batches its lines. Each other runtime reads the customer and a replayed order in one statement and writes the order with its lines in another. In the background work behind it, Go, Java, Kotlin and Python write the lines of a stock reservation and of a shipment row by row in one batch, and .NET, Rust and TypeScript write them from arrays in one statement. .NET completes an outbox batch with two statements in one command, and the others with one. None of these favours one runtime throughout: on no benchmarked endpoint does .NET run fewer statements or make fewer round trips than all the others, and Rust, which has the highest max, makes the most round trips.
 - Argon2id has the same parameters everywhere and runs off the request path on up to one thread per API core. The capacity phase leaves it out; the sign-in phase measures it.
 - Each runtime is measured three times in rotating order, and the median is reported with the spread, so a difference smaller than the spread is not a ranking.
 - The settled rate follows the database disk: the drain is thousands of small commits, each waiting for its WAL to reach the disk, while the max hardly moves. A small SSD slows down after an hour or two of these runs, so the first round of a run can drain up to twice as fast as the last. To compare two versions of the code, alternate them runtime by runtime in one session instead of comparing a run with one from another day.

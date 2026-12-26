@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -52,11 +53,11 @@ internal sealed class LoginUserCommandHandler(
         if (user is null || string.IsNullOrWhiteSpace(user.PasswordHash))
         {
             // Constant-work verification against dummy Argon2id hash to mitigate email-enumeration timing leaks
-            _ = PasswordHasher.Verify(command.Password, DummyArgon2idHash);
+            _ = await PasswordHasher.VerifyAsync(command.Password, DummyArgon2idHash, cancellationToken);
             return Result.Failure<AuthTokenResponse>(UserErrors.InvalidCredentials);
         }
 
-        if (!PasswordHasher.Verify(command.Password, user.PasswordHash))
+        if (!await PasswordHasher.VerifyAsync(command.Password, user.PasswordHash, cancellationToken))
         {
             return Result.Failure<AuthTokenResponse>(UserErrors.InvalidCredentials);
         }
@@ -126,5 +127,5 @@ internal static class LoginUserEndpoint
         .WithTags(Tags.Users);
     }
 
-    internal sealed record Request(string Email, string Password);
+    internal sealed record Request(string Email, [property: JsonConverter(typeof(PasswordTextConverter))] string Password);
 }

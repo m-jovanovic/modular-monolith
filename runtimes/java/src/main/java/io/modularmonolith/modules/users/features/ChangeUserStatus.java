@@ -17,7 +17,6 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The ChangeUserStatus use case: its request types, handler, endpoint and event handlers. */
 public final class ChangeUserStatus {
     private ChangeUserStatus() {
     }
@@ -55,7 +54,7 @@ public final class ChangeUserStatus {
                     return Result.<String>failure(UserErrors.LAST_ADMINISTRATOR);
                 }
                 user.setActive(active);
-                uow.update(user);
+                uow.updateStatus(user);
                 return Result.success(user.identityId());
             });
             if (changed.isFailure()) {

@@ -9,17 +9,15 @@ use reqwest::{Client, Method, StatusCode};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{default_test_config, reset_all_schemas, spawn_http_server, test_db_url, DB_TEST_LOCK};
+use super::{default_test_config, spawn_http_server, TestDatabase};
 
 /// The message every injected database failure raises; it must never reach a client.
 const INJECTED_FAULT: &str = "injected database fault";
 
-/// Every module table. Each one is made to fail in turn: on writes (a statement trigger that raises), at
-/// commit (a deferred constraint trigger) and on every access (the table is renamed away).
-const FAULT_TABLES: &[(&str, &[&str])] = &[
-    (
-        "users",
-        &[
+/// Every table of a module. Each one is made to fail in turn, in the three ways of [`Fault`].
+fn fault_tables(schema: &str) -> &'static [&'static str] {
+    match schema {
+        "users" => &[
             "users",
             "user_roles",
             "roles",
@@ -30,10 +28,7 @@ const FAULT_TABLES: &[(&str, &[&str])] = &[
             "inbox_messages",
             "inbox_message_consumers",
         ],
-    ),
-    (
-        "catalog",
-        &[
+        "catalog" => &[
             "categories",
             "products",
             "outbox_messages",
@@ -41,10 +36,7 @@ const FAULT_TABLES: &[(&str, &[&str])] = &[
             "inbox_messages",
             "inbox_message_consumers",
         ],
-    ),
-    (
-        "inventory",
-        &[
+        "inventory" => &[
             "stock_items",
             "stock_movements",
             "stock_reservations",
@@ -58,10 +50,7 @@ const FAULT_TABLES: &[(&str, &[&str])] = &[
             "inbox_messages",
             "inbox_message_consumers",
         ],
-    ),
-    (
-        "orders",
-        &[
+        "orders" => &[
             "customers",
             "orders",
             "order_items",
@@ -70,10 +59,7 @@ const FAULT_TABLES: &[(&str, &[&str])] = &[
             "inbox_messages",
             "inbox_message_consumers",
         ],
-    ),
-    (
-        "shipments",
-        &[
+        "shipments" => &[
             "shipments",
             "shipment_items",
             "cancelled_orders",
@@ -82,80 +68,108 @@ const FAULT_TABLES: &[(&str, &[&str])] = &[
             "inbox_messages",
             "inbox_message_consumers",
         ],
-    ),
-];
+        _ => panic!("unknown module {schema}"),
+    }
+}
+
+// One test per module, each on its own database, so that they run in parallel.
 
 #[tokio::test]
-async fn database_faults_become_opaque_server_errors() {
-    let Some(db_url) = test_db_url() else {
-        return;
-    };
-    let _guard = DB_TEST_LOCK.lock().await;
+#[ignore = "needs APP_TEST_DATABASE_URL"]
+async fn users_faults_become_opaque_server_errors() {
+    module_faults_become_opaque_server_errors("users").await;
+}
 
-    let init_pool = modular_monolith_common::database::create_pg_pool(&db_url)
-        .await
-        .expect("connect test db");
-    reset_all_schemas(&init_pool).await;
-    init_pool.close().await;
+#[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
+async fn catalog_faults_become_opaque_server_errors() {
+    module_faults_become_opaque_server_errors("catalog").await;
+}
 
-    let app = build_app(default_test_config(db_url))
+#[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
+async fn inventory_faults_become_opaque_server_errors() {
+    module_faults_become_opaque_server_errors("inventory").await;
+}
+
+#[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
+async fn orders_faults_become_opaque_server_errors() {
+    module_faults_become_opaque_server_errors("orders").await;
+}
+
+#[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
+async fn shipments_faults_become_opaque_server_errors() {
+    module_faults_become_opaque_server_errors("shipments").await;
+}
+
+/// How a table is made to fail.
+#[derive(Clone, Copy)]
+enum Fault {
+    /// A statement trigger raises on every write.
+    Writes,
+    /// A deferred constraint trigger fails the transaction only at COMMIT.
+    Commits,
+    /// The table is renamed away, so every access fails.
+    Unavailable,
+}
+
+/// The three kinds of fault run at the same time, each on a database of its own.
+async fn module_faults_become_opaque_server_errors(schema: &str) {
+    tokio::join!(
+        faults_become_opaque_server_errors(schema, Fault::Writes, "writes"),
+        faults_become_opaque_server_errors(schema, Fault::Commits, "commits"),
+        faults_become_opaque_server_errors(schema, Fault::Unavailable, "unavailable"),
+    );
+}
+
+async fn faults_become_opaque_server_errors(schema: &str, fault: Fault, name: &str) {
+    let db = TestDatabase::create(&format!("{schema}_{name}")).await;
+
+    let app = build_app(default_test_config(db.url.clone()))
         .await
         .expect("build_app");
     let (base, server) = spawn_http_server(app.router.clone()).await;
     let mut w = FaultWorkload::new(&app, base).await;
 
     let pool = app.pool.clone();
-    for (schema, tables) in FAULT_TABLES {
-        exec(
-            &pool,
-            &format!(
-                "CREATE OR REPLACE FUNCTION {schema}.zz_injected_fault() RETURNS trigger \
-                 LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '{INJECTED_FAULT}'; END $$"
-            ),
-        )
-        .await;
-        for table in *tables {
-            let name = format!("{schema}.{table}");
-            exec(
-                &pool,
-                &format!(
+    exec(
+        &pool,
+        &format!(
+            "CREATE FUNCTION {schema}.zz_injected_fault() RETURNS trigger \
+             LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '{INJECTED_FAULT}'; END $$"
+        ),
+    )
+    .await;
+    for table in fault_tables(schema) {
+        let name = format!("{schema}.{table}");
+        let (step, inject, repair) = match fault {
+            Fault::Writes => (
+                format!("writes to {name} fail"),
+                format!(
                     "CREATE TRIGGER zz_injected_fault BEFORE INSERT OR UPDATE OR DELETE ON {name} \
                      FOR EACH STATEMENT EXECUTE FUNCTION {schema}.zz_injected_fault()"
                 ),
-            )
-            .await;
-            w.run(&format!("writes to {name} fail")).await;
-            exec(&pool, &format!("DROP TRIGGER zz_injected_fault ON {name}")).await;
-
-            // A deferred constraint trigger fails the transaction only at COMMIT.
-            exec(
-                &pool,
-                &format!(
+                format!("DROP TRIGGER zz_injected_fault ON {name}"),
+            ),
+            Fault::Commits => (
+                format!("commits that touch {name} fail"),
+                format!(
                     "CREATE CONSTRAINT TRIGGER zz_injected_fault AFTER INSERT OR UPDATE OR DELETE ON {name} \
                      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {schema}.zz_injected_fault()"
                 ),
-            )
-            .await;
-            w.run(&format!("commits that touch {name} fail")).await;
-            exec(&pool, &format!("DROP TRIGGER zz_injected_fault ON {name}")).await;
-
-            exec(
-                &pool,
-                &format!("ALTER TABLE {name} RENAME TO zz_{table}_unavailable"),
-            )
-            .await;
-            w.run(&format!("{name} is unavailable")).await;
-            exec(
-                &pool,
-                &format!("ALTER TABLE {schema}.zz_{table}_unavailable RENAME TO {table}"),
-            )
-            .await;
-        }
-        exec(
-            &pool,
-            &format!("DROP FUNCTION {schema}.zz_injected_fault()"),
-        )
-        .await;
+                format!("DROP TRIGGER zz_injected_fault ON {name}"),
+            ),
+            Fault::Unavailable => (
+                format!("{name} is unavailable"),
+                format!("ALTER TABLE {name} RENAME TO zz_{table}_unavailable"),
+                format!("ALTER TABLE {schema}.zz_{table}_unavailable RENAME TO {table}"),
+            ),
+        };
+        exec(&pool, &inject).await;
+        w.run(&step).await;
+        exec(&pool, &repair).await;
     }
 
     // With the database healthy again, the same workload succeeds end to end.
@@ -612,6 +626,12 @@ impl<'a> FaultWorkload<'a> {
             "/api/orders".to_string(),
             "/api/orders/overview".to_string(),
             "/api/shipments".to_string(),
+            "/api/inventory/overview".to_string(),
+            "/api/orders?search=a".to_string(),
+            "/api/shipments?search=a".to_string(),
+            "/api/inventory/stock?search=a".to_string(),
+            "/api/inventory/purchase-orders?search=a".to_string(),
+            "/api/users?search=a".to_string(),
             "/api/system/event-bus/dead-letters".to_string(),
             "/api/system/outbox/failed".to_string(),
             "/ready".to_string(),

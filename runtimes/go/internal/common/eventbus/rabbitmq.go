@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	amqp "github.com/rabbitmq/amqp091-go"
 
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
@@ -25,6 +26,29 @@ type RabbitMQOptions struct {
 	Exchange string
 }
 
+// RabbitMQ returns an unroutable mandatory message before confirming it. Reserve a buffer
+// slot per in-flight publish so the client never drops a return, even when callers cancel.
+type rabbitPublisher struct {
+	*amqp.Channel
+	returns  <-chan amqp.Return
+	slots    chan struct{}
+	mu       sync.Mutex
+	unrouted map[string]bool
+}
+
+func (p *rabbitPublisher) wasReturned(id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// The broker can confirm concurrent publishes in any order. Keep other callers' returns.
+	for range len(p.returns) {
+		p.unrouted[(<-p.returns).CorrelationId] = true
+	}
+	returned := p.unrouted[id]
+	delete(p.unrouted, id)
+	<-p.slots
+	return returned
+}
+
 // RabbitMQBus publishes to a durable topic exchange (routing key = topic) and consumes one durable
 // queue per subscription with prefetch = ConsumerConcurrency. Failed deliveries are nacked into a
 // per-subscription dead-letter queue.
@@ -34,10 +58,15 @@ type RabbitMQBus struct {
 	dispatcher *Dispatcher
 	tracer     *common.Telemetry
 
+	// mu guards only the two pointers below and is never held during a broker call.
 	mu      sync.Mutex
 	conn    *amqp.Connection
-	publish *amqp.Channel
-	inspect *amqp.Channel
+	publish *rabbitPublisher
+
+	// inspectMu serializes the queue depth checks, which share one channel.
+	inspectMu sync.Mutex
+	inspect   *amqp.Channel
+
 	unacked map[string]*atomic.Int64
 
 	startOnce sync.Once
@@ -63,19 +92,12 @@ func (b *RabbitMQBus) Start(ctx context.Context) {
 
 func (b *RabbitMQBus) supervise(ctx context.Context) {
 	// Every failure waits 2s before the next attempt, so a broker that keeps refusing is not hammered.
-	retryLater := func() bool {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(2 * time.Second):
-			return true
-		}
-	}
+	const retryDelay = 2 * time.Second
 	for ctx.Err() == nil {
 		conn, err := b.connect()
 		if err != nil {
 			slog.WarnContext(ctx, "RabbitMQ is unreachable; retrying in 2s", "error", err)
-			if !retryLater() {
+			if !sleep(ctx, retryDelay) {
 				return
 			}
 			continue
@@ -102,17 +124,17 @@ func (b *RabbitMQBus) supervise(ctx context.Context) {
 		case err := <-closed:
 			slog.WarnContext(ctx, "RabbitMQ connection closed; reconnecting in 2s", "error", err)
 		}
-		if !retryLater() {
+		if !sleep(ctx, retryDelay) {
 			return
 		}
 	}
 }
 
 func (b *RabbitMQBus) connect() (*amqp.Connection, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	conn, err := amqp.DialConfig(b.opts.URL, amqp.Config{Properties: amqp.Table{"connection_name": "modular-monolith"}})
+	conn, err := amqp.DialConfig(b.opts.URL, amqp.Config{
+		Properties: amqp.Table{"connection_name": "modular-monolith"},
+		Dial:       amqp.DefaultDial(10 * time.Second),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -130,12 +152,26 @@ func (b *RabbitMQBus) connect() (*amqp.Connection, error) {
 		_ = conn.Close()
 		return nil, err
 	}
-	inspect, err := conn.Channel()
-	if err != nil {
+	// The broker can close one channel and keep the connection. Closing the connection too makes supervise
+	// reconnect and declare the topology again.
+	publishClosed := publish.NotifyClose(make(chan *amqp.Error, 1))
+	go func() {
+		if err := <-publishClosed; err != nil {
+			slog.Warn("RabbitMQ publish channel closed", "error", err)
+		}
 		_ = conn.Close()
-		return nil, err
+	}()
+
+	const maxInFlight = 1024
+	publisher := &rabbitPublisher{
+		Channel:  publish,
+		returns:  publish.NotifyReturn(make(chan amqp.Return, maxInFlight)),
+		slots:    make(chan struct{}, maxInFlight),
+		unrouted: make(map[string]bool),
 	}
-	b.conn, b.publish, b.inspect = conn, publish, inspect
+	b.mu.Lock()
+	b.conn, b.publish = conn, publisher
+	b.mu.Unlock()
 	return conn, nil
 }
 
@@ -184,6 +220,11 @@ func (b *RabbitMQBus) consume(ctx context.Context, conn *amqp.Connection, sub *S
 		go func() {
 			for d := range deliveries {
 				b.handle(ctx, sub, d)
+			}
+			// The broker cancelled this consumer or closed its channel: reconnect, see connect.
+			if ctx.Err() == nil && !conn.IsClosed() {
+				slog.WarnContext(ctx, "RabbitMQ consumer stopped", "subscription", sub.Name)
+				_ = conn.Close()
 			}
 		}()
 	}
@@ -257,13 +298,36 @@ func (b *RabbitMQBus) Publish(ctx context.Context, evt IntegrationEvent) error {
 	if publish == nil || publish.IsClosed() {
 		return ErrNotConnected
 	}
-	confirm, err := publish.PublishWithDeferredConfirmWithContext(ctx, b.opts.Exchange, topic, false, false, msg)
+	mandatory := len(b.subs.ForTopic(topic)) != 0
+	if mandatory {
+		select {
+		case publish.slots <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		// Distinguish simultaneous retries of the same event.
+		msg.CorrelationId = uuid.NewString()
+	}
+	confirm, err := publish.PublishWithDeferredConfirmWithContext(ctx, b.opts.Exchange, topic, mandatory, false, msg)
 	if err != nil {
+		if mandatory {
+			<-publish.slots
+		}
 		return err
 	}
 	acked, err := confirm.WaitContext(ctx)
 	if err != nil {
+		if mandatory {
+			// Cancellation does not cancel a publish already on the wire.
+			go func() {
+				confirm.Wait()
+				publish.wasReturned(msg.CorrelationId)
+			}()
+		}
 		return err
+	}
+	if mandatory && publish.wasReturned(msg.CorrelationId) {
+		return fmt.Errorf("RabbitMQ could not route event %s to %s", evt.EventID(), topic)
 	}
 	if !acked {
 		return fmt.Errorf("RabbitMQ rejected event %s", evt.EventID())
@@ -284,10 +348,8 @@ func (b *RabbitMQBus) waitConnected(ctx context.Context, timeout time.Duration) 
 		if time.Now().After(deadline) {
 			return ErrNotConnected
 		}
-		select {
-		case <-ctx.Done():
+		if !sleep(ctx, 100*time.Millisecond) {
 			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }
@@ -305,9 +367,21 @@ func (b *RabbitMQBus) PendingCount(_ context.Context, subscription string) int {
 // queueDepth is the queue's ready messages, or zero while the broker is unreachable.
 func (b *RabbitMQBus) queueDepth(name string) int {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.inspect == nil || b.inspect.IsClosed() {
+	conn := b.conn
+	b.mu.Unlock()
+	if conn == nil || conn.IsClosed() {
 		return 0
+	}
+
+	b.inspectMu.Lock()
+	defer b.inspectMu.Unlock()
+	// The broker closes the channel when it is asked about a missing queue.
+	if b.inspect == nil || b.inspect.IsClosed() {
+		inspect, err := conn.Channel()
+		if err != nil {
+			return 0
+		}
+		b.inspect = inspect
 	}
 	queue, err := b.inspect.QueueDeclarePassive(name, true, false, false, false, nil)
 	if err != nil {
@@ -344,10 +418,12 @@ func (b *RabbitMQBus) Redrive(ctx context.Context, subscription string) (int, er
 	if err != nil {
 		return 0, err
 	}
-	// A copy published to a missing queue would be confirmed and lost.
-	if _, err := ch.QueueDeclarePassive(subscription, true, false, false, false, nil); err != nil {
+	// With no copies to route, still report a missing destination.
+	if queue.Messages == 0 {
+		_, err := ch.QueueDeclarePassive(subscription, true, false, false, false, nil)
 		return 0, err
 	}
+	returns := ch.NotifyReturn(make(chan amqp.Return, 1))
 	moved := 0
 	// Only what is there now: a message that fails again comes back to this queue.
 	for range queue.Messages {
@@ -362,7 +438,7 @@ func (b *RabbitMQBus) Redrive(ctx context.Context, subscription string) (int, er
 		if traceParent, ok := d.Headers["traceparent"]; ok {
 			headers["traceparent"] = traceParent
 		}
-		confirm, err := ch.PublishWithDeferredConfirmWithContext(ctx, "", subscription, false, false, amqp.Publishing{
+		confirm, err := ch.PublishWithDeferredConfirmWithContext(ctx, "", subscription, true, false, amqp.Publishing{
 			MessageId:    d.MessageId,
 			Type:         d.Type,
 			ContentType:  d.ContentType,
@@ -380,6 +456,16 @@ func (b *RabbitMQBus) Redrive(ctx context.Context, subscription string) (int, er
 		}
 		if !acked {
 			return moved, fmt.Errorf("RabbitMQ rejected dead letter %s", d.MessageId)
+		}
+		// A mandatory publish can be returned and then confirmed. This channel has only one
+		// outstanding copy, so any return was queued before its confirm and belongs to it.
+		select {
+		case returned, ok := <-returns:
+			if !ok {
+				return moved, amqp.ErrClosed
+			}
+			return moved, fmt.Errorf("RabbitMQ could not route dead letter to %s: %s", subscription, returned.ReplyText)
+		default:
 		}
 		if err := d.Ack(false); err != nil {
 			return moved, err

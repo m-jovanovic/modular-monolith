@@ -1,7 +1,4 @@
 using FluentValidation;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
@@ -27,11 +24,6 @@ internal sealed class CreateCategoryCommandHandler(
         }
 
         string slug = command.Slug.Trim().ToLowerInvariant();
-        if (await db.CategorySlugExistsAsync(slug, cancellationToken))
-        {
-            return Result.Failure<Guid>(CatalogErrors.CategorySlugAlreadyExists);
-        }
-
         Result<Category> categoryResult = Category.Create(
             slug,
             command.Name,
@@ -60,9 +52,9 @@ internal sealed class CreateCategoryCommandValidator : AbstractValidator<CreateC
 {
     public CreateCategoryCommandValidator()
     {
-        RuleFor(c => c.Slug).NotEmpty().MaximumLength(80).Matches("^[a-zA-Z0-9-]+$");
-        RuleFor(c => c.Name).NotEmpty().MaximumLength(120);
-        RuleFor(c => c.Description).MaximumLength(500);
+        RuleFor(c => c.Slug).NotEmpty().MaxCodePoints(80).Matches("^[a-zA-Z0-9-]+$");
+        RuleFor(c => c.Name).NotEmpty().MaxCodePoints(120);
+        RuleFor(c => c.Description).MaxCodePoints(500);
     }
 }
 

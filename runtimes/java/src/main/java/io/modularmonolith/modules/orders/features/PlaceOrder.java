@@ -35,7 +35,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The PlaceOrder use case: its request types, handler, endpoint and event handlers. */
 public final class PlaceOrder {
     private PlaceOrder() {
     }
@@ -109,7 +108,7 @@ public final class PlaceOrder {
         public Result<UUID> handle(PlaceOrderCommand cmd) {
             ValidationSupport v = ValidationSupport.create()
                     .notEmptyUuid("CustomerId", cmd.customerId())
-                    .maxCodePoints("RecipientName", cmd.recipientName() == null ? null : cmd.recipientName().strip(), 200)
+                    .maxLength("RecipientName", cmd.recipientName() == null ? null : cmd.recipientName().strip(), 200)
                     .notBlank("ShippingStreet", cmd.shippingStreet()).maxLength("ShippingStreet", cmd.shippingStreet(), 250)
                     .notBlank("ShippingCity", cmd.shippingCity()).maxLength("ShippingCity", cmd.shippingCity(), 100)
                     .notBlank("ShippingCountry", cmd.shippingCountry()).maxLength("ShippingCountry", cmd.shippingCountry(), 100)
@@ -138,14 +137,12 @@ public final class PlaceOrder {
 
             // A retried request with the same key gets the order the first attempt placed.
             String key = (cmd.idempotencyKey() == null || cmd.idempotencyKey().isBlank()) ? null : cmd.idempotencyKey().trim();
-            if (key != null) {
-                Optional<UUID> existing = uow.findOrderIdByIdempotencyKey(cmd.customerId(), key);
-                if (existing.isPresent()) {
-                    return Result.success(existing.get());
-                }
+            OrdersDb.CustomerAndReplayedOrder known = uow.getCustomerAndReplayedOrder(cmd.customerId(), key);
+            if (known.replayedOrderId().isPresent()) {
+                return Result.success(known.replayedOrderId().get());
             }
             try {
-                return place(cmd, key);
+                return place(cmd, key, known.customer().orElse(null));
             } catch (DataIntegrityViolationException e) {
                 if (key == null || !OrdersDb.isIdempotencyKeyConflict(e)) {
                     throw e;
@@ -157,7 +154,7 @@ public final class PlaceOrder {
             }
         }
 
-        private Result<UUID> place(PlaceOrderCommand cmd, String idempotencyKey) {
+        private Result<UUID> place(PlaceOrderCommand cmd, String idempotencyKey, Customer knownCustomer) {
             Map<UUID, Integer> consolidated = new LinkedHashMap<>();
             for (PlaceOrderLineRequest req : cmd.items()) {
                 consolidated.merge(req.productId(), req.quantity(), Integer::sum);
@@ -185,7 +182,7 @@ public final class PlaceOrder {
             final String resolvedCurrency = currency != null ? currency : "USD";
             return uow.inTransaction(() -> {
                 Instant now = clock.utcNow();
-                Customer customer = uow.getCustomerById(cmd.customerId()).orElse(null);
+                Customer customer = knownCustomer;
                 if (customer == null) {
                     if (cmd.fallbackEmail() == null || cmd.fallbackEmail().isBlank()) {
                         return Result.failure(OrderErrors.customerNotFound(cmd.customerId()));

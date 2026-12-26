@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from modular_monolith.common.domain import Entity, Result, new_uuid
+from modular_monolith.common.domain import Entity, Result, new_uuid, round_money
 from modular_monolith.modules.catalog.domain.products.catalog_errors import CatalogErrors
 from modular_monolith.modules.catalog.domain.products.product_discontinued_domain_event import (
     ProductDiscontinuedDomainEvent,
@@ -14,10 +14,6 @@ from modular_monolith.modules.catalog.domain.products.product_price_updated_doma
 )
 from modular_monolith.modules.catalog.domain.products.product_published_domain_event import ProductPublishedDomainEvent
 from modular_monolith.modules.catalog.domain.products.product_status import ProductStatus
-
-
-def _round_money(val: Decimal) -> Decimal:
-    return val.quantize(Decimal("0.01"))
 
 
 class Product(Entity):
@@ -59,7 +55,7 @@ class Product(Entity):
         weight_grams: int,
         created_at_utc: datetime,
     ) -> Result[Product]:
-        rounded_price = _round_money(unit_price)
+        rounded_price = round_money(unit_price)
         if rounded_price <= Decimal("0"):
             return Result.failure(CatalogErrors.NON_POSITIVE_PRICE)
         clean_currency = currency.strip().upper() if currency and currency.strip() else "USD"
@@ -112,7 +108,7 @@ class Product(Entity):
     def update_price(self, new_unit_price: Decimal, utc_now: datetime) -> Result[None]:
         if self.status == ProductStatus.DISCONTINUED:
             return Result.failure(CatalogErrors.PRODUCT_DISCONTINUED)
-        rounded = _round_money(new_unit_price)
+        rounded = round_money(new_unit_price)
         if rounded <= Decimal("0"):
             return Result.failure(CatalogErrors.NON_POSITIVE_PRICE)
 

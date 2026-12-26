@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -13,8 +14,10 @@ use lapin::options::{
 };
 use lapin::types::{AMQPValue, FieldTable, LongString, ShortString};
 use lapin::uri::AMQPUri;
-use lapin::{BasicProperties, Channel, Connection, ConnectionProperties, ExchangeKind};
-use tokio::sync::Mutex;
+use lapin::{
+    BasicProperties, Channel, Confirmation, Connection, ConnectionProperties, ExchangeKind,
+};
+use tokio::sync::{Mutex, Semaphore};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -41,9 +44,27 @@ impl Default for RabbitMqOptions {
 
 struct Connected {
     connection: Arc<Connection>,
-    publish: Channel,
+    publishers: Vec<Channel>,
     inspect: Channel,
     consumers: Vec<(Channel, ShortString)>,
+    /// Set when a consumer stream ends, for example because its queue was deleted.
+    consumer_ended: Arc<AtomicBool>,
+}
+
+impl Connected {
+    /// False once the connection, one of its channels or a consumer is gone.
+    fn is_healthy(&self) -> bool {
+        self.connection.status().connected()
+            && self.publishers.iter().all(|ch| ch.status().connected())
+            && self.inspect.status().connected()
+            && !self.consumer_ended.load(Ordering::SeqCst)
+    }
+
+    /// Closes what is left of the connection, so the broker requeues its unacked deliveries.
+    async fn close(self) {
+        let closing = self.connection.close(200, "reconnecting".into());
+        let _ = tokio::time::timeout(Duration::from_secs(2), closing).await;
+    }
 }
 
 struct Inner {
@@ -53,6 +74,8 @@ struct Inner {
     subscriptions: Arc<Subscriptions>,
     dispatcher: Arc<SubscriptionDispatcher>,
     subs: OnceLock<Vec<Arc<Subscription>>>,
+    topics: OnceLock<HashSet<String>>,
+    publish_slots: Semaphore,
     state: Mutex<Option<Connected>>,
     unacked: AtomicUsize,
     stopping: AtomicBool,
@@ -94,6 +117,8 @@ impl RabbitMqEventBus {
                 subscriptions,
                 dispatcher,
                 subs: OnceLock::new(),
+                topics: OnceLock::new(),
+                publish_slots: Semaphore::new(64),
                 state: Mutex::new(None),
                 unacked: AtomicUsize::new(0),
                 stopping: AtomicBool::new(false),
@@ -112,7 +137,8 @@ impl Inner {
         self.subs.get().map(Vec::as_slice).unwrap_or_default()
     }
 
-    /// Keeps a connection open, reconnecting every 2 s while the broker is unreachable.
+    /// Keeps a connection open, reconnecting every 2 s while the broker is unreachable. A lost channel
+    /// or consumer also reconnects, which declares the exchange and queues again.
     async fn supervise(self: Arc<Self>) {
         while !self.stopping.load(Ordering::SeqCst) {
             match self.connect().await {
@@ -127,15 +153,12 @@ impl Inner {
                         if self.stopping.load(Ordering::SeqCst) {
                             return;
                         }
-                        let connected = self
-                            .state
-                            .lock()
-                            .await
-                            .as_ref()
-                            .is_some_and(|s| s.connection.status().connected());
-                        if !connected {
-                            tracing::warn!("RabbitMQ connection lost; reconnecting");
-                            self.state.lock().await.take();
+                        let lost = self.state.lock().await.take_if(|s| !s.is_healthy());
+                        if let Some(lost) = lost {
+                            tracing::warn!(
+                                "RabbitMQ connection, channel or consumer lost; reconnecting"
+                            );
+                            lost.close().await;
                             break;
                         }
                     }
@@ -155,14 +178,12 @@ impl Inner {
 
     async fn open(self: &Arc<Self>, uri: AMQPUri) -> Result<(), lapin::Error> {
         let connection = Connection::connect_uri(uri, ConnectionProperties::default()).await?;
-        let publish = connection.create_channel().await?;
-        publish
-            .confirm_select(ConfirmSelectOptions::default())
-            .await?;
+        let publish = confirmed_channel(&connection).await?;
         // Publish only after every subscription queue exists, so no event is routed to nowhere.
         self.declare_topology(&publish).await?;
         let inspect = connection.create_channel().await?;
 
+        let consumer_ended = Arc::new(AtomicBool::new(false));
         let mut consumers = Vec::new();
         for sub in self.subs() {
             let channel = connection.create_channel().await?;
@@ -181,11 +202,13 @@ impl Inner {
             // The loops share the one consumer and hold its lock only while waiting for the next
             // delivery. Each acks its own delivery after handling it, and the prefetch lets the
             // broker hand out one delivery per loop.
-            let consumer = Arc::new(Mutex::new(consumer));
+            // Lapin sends cancellation once. Fuse lets every worker see the end of the stream.
+            let consumer = Arc::new(Mutex::new(consumer.fuse()));
             for _ in 0..self.concurrency {
                 let inner = Arc::clone(self);
                 let sub = Arc::clone(sub);
                 let consumer = Arc::clone(&consumer);
+                let consumer_ended = Arc::clone(&consumer_ended);
                 tokio::spawn(async move {
                     loop {
                         let Some(Ok(delivery)) = consumer.lock().await.next().await else {
@@ -193,6 +216,7 @@ impl Inner {
                         };
                         inner.handle(&sub, delivery).await;
                     }
+                    consumer_ended.store(true, Ordering::SeqCst);
                 });
             }
             consumers.push((channel, tag));
@@ -200,9 +224,10 @@ impl Inner {
 
         *self.state.lock().await = Some(Connected {
             connection: Arc::new(connection),
-            publish,
+            publishers: vec![publish],
             inspect,
             consumers,
+            consumer_ended,
         });
         Ok(())
     }
@@ -302,14 +327,26 @@ impl Inner {
         self.unacked.fetch_sub(1, Ordering::SeqCst);
     }
 
-    /// Gives a starting or reconnecting bus a moment before a publish fails.
-    async fn publish_channel(&self, timeout: Duration) -> AppResult<Channel> {
+    /// Lapin pairs returns with the next confirm on a channel. Reuse a channel only after
+    /// its confirm, allowing independent publishers to wait for the broker concurrently.
+    async fn publish_channel(&self, timeout: Duration) -> AppResult<(Arc<Connection>, Channel)> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(state) = self.state.lock().await.as_ref() {
-                if state.publish.status().connected() {
-                    return Ok(state.publish.clone());
-                }
+            let available = self
+                .state
+                .lock()
+                .await
+                .as_mut()
+                .filter(|s| s.is_healthy())
+                .map(|s| (Arc::clone(&s.connection), s.publishers.pop()));
+            if let Some((connection, publisher)) = available {
+                let channel = match publisher {
+                    Some(channel) => channel,
+                    None => confirmed_channel(&connection)
+                        .await
+                        .map_err(|_| not_connected())?,
+                };
+                return Ok((connection, channel));
             }
             if Instant::now() >= deadline {
                 return Err(not_connected());
@@ -328,6 +365,14 @@ impl Inner {
             .await
             .map_or(0, |depth| depth as usize)
     }
+}
+
+async fn confirmed_channel(connection: &Connection) -> Result<Channel, lapin::Error> {
+    let channel = connection.create_channel().await?;
+    channel
+        .confirm_select(ConfirmSelectOptions::default())
+        .await?;
+    Ok(channel)
 }
 
 fn not_connected() -> AppError {
@@ -367,10 +412,18 @@ async fn move_dead_letters(
     let depth = existing_queue_depth(channel, &source)
         .await
         .map_err(|e| e.to_string())?;
-    // A copy published to a missing queue would be confirmed and lost.
-    existing_queue_depth(channel, subscription_name)
-        .await
-        .map_err(|e| e.to_string())?;
+    // With no copies to route, still report a missing destination.
+    if depth == 0 {
+        existing_queue_depth(channel, subscription_name)
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    // A queue can disappear between copies. A mandatory publish attaches any return to its confirm.
+    let mandatory = BasicPublishOptions {
+        mandatory: true,
+        ..BasicPublishOptions::default()
+    };
     // Only what is there now: a message that fails again comes back to this queue.
     for _ in 0..depth {
         let Some(message) = channel
@@ -385,7 +438,7 @@ async fn move_dead_letters(
             .basic_publish(
                 "".into(),
                 subscription_name.into(),
-                BasicPublishOptions::default(),
+                mandatory,
                 &delivery.data,
                 redriven_properties(&delivery.properties),
             )
@@ -393,8 +446,10 @@ async fn move_dead_letters(
             .map_err(|e| e.to_string())?
             .await
             .map_err(|e| e.to_string())?;
-        if confirmation.is_nack() {
-            return Err("RabbitMQ rejected the copy of a dead letter.".into());
+        if !matches!(confirmation, Confirmation::Ack(None)) {
+            return Err(format!(
+                "RabbitMQ did not confirm a routed copy to {subscription_name}."
+            ));
         }
         let acked = delivery
             .acker
@@ -485,11 +540,7 @@ impl EventBus for RabbitMqEventBus {
     async fn publish_raw(&self, event: RawIntegrationEvent) -> AppResult<()> {
         let inner = &self.inner;
         inner.dispatcher.record_published(&event.topic_name);
-        let parent = event
-            .trace_parent
-            .as_deref()
-            .and_then(W3cTraceContext::parse_traceparent)
-            .unwrap_or_else(W3cTraceContext::generate_root);
+        let parent = W3cTraceContext::from_parent(event.trace_parent.as_deref());
         let traceparent = record_publish_span(
             inner.dispatcher.span_sink(),
             &parent,
@@ -513,24 +564,51 @@ impl EventBus for RabbitMqEventBus {
             .with_timestamp(Utc::now().timestamp().max(0) as u64)
             .with_headers(headers);
 
-        let channel = inner.publish_channel(Duration::from_secs(10)).await?;
-        let failed = |e: lapin::Error| AppError::failure("EventBus.PublishFailed", e.to_string());
-        let confirmation = channel
+        let _slot = inner
+            .publish_slots
+            .acquire()
+            .await
+            .map_err(|_| not_connected())?;
+        let (connection, channel) = inner.publish_channel(Duration::from_secs(10)).await?;
+        let topics = inner.topics.get_or_init(|| {
+            inner
+                .subs()
+                .iter()
+                .map(|sub| sub.topic_name.clone())
+                .collect()
+        });
+        let options = BasicPublishOptions {
+            mandatory: topics.contains(&event.topic_name),
+            ..Default::default()
+        };
+        let result = match channel
             .basic_publish(
                 inner.options.exchange.as_str().into(),
                 event.topic_name.as_str().into(),
-                BasicPublishOptions::default(),
+                options,
                 &body,
                 properties,
             )
             .await
-            .map_err(failed)?
+        {
+            Ok(confirm) => confirm.await,
+            Err(error) => Err(error),
+        };
+        if let Some(state) = inner
+            .state
+            .lock()
             .await
-            .map_err(failed)?;
-        if confirmation.is_nack() {
+            .as_mut()
+            .filter(|s| Arc::ptr_eq(&s.connection, &connection))
+        {
+            state.publishers.push(channel);
+        }
+        let confirmation =
+            result.map_err(|e| AppError::failure("EventBus.PublishFailed", e.to_string()))?;
+        if !matches!(confirmation, Confirmation::Ack(None)) {
             return Err(AppError::failure(
                 "EventBus.PublishRejected",
-                format!("RabbitMQ rejected event {}.", event.id),
+                format!("RabbitMQ rejected or returned event {}.", event.id),
             ));
         }
         Ok(())
@@ -609,6 +687,245 @@ impl EventBus for RabbitMqEventBus {
                 format!("Stopped after moving {moved} messages: {error}"),
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod broker_tests {
+    use super::*;
+    use crate::event_bus::{EventBusOptions, IntegrationEvent};
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Shipped;
+
+    impl IntegrationEvent for Shipped {
+        const EVENT_TYPE_NAME: &'static str = "ShippedIntegrationEvent";
+        fn event_id(&self) -> Uuid {
+            Uuid::nil()
+        }
+        fn occurred_on_utc(&self) -> DateTime<Utc> {
+            DateTime::UNIX_EPOCH
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs APP_TEST_RABBITMQ_URL"]
+    async fn a_deleted_queue_is_declared_and_consumed_again() {
+        let connection_string =
+            std::env::var("APP_TEST_RABBITMQ_URL").expect("APP_TEST_RABBITMQ_URL is set");
+        let queue = format!("test-{}.deleted", Uuid::now_v7().simple());
+        let subscriptions = Arc::new(Subscriptions::default());
+        subscriptions.subscribe::<Shipped, _, _>(&queue, "Deleted", |_| async { Ok(()) });
+        let options = RabbitMqOptions {
+            connection_string,
+            exchange: queue.clone(),
+        };
+        let dispatcher = Arc::new(SubscriptionDispatcher::new(
+            EventBusOptions::default(),
+            None,
+        ));
+        let bus = RabbitMqEventBus::new(options, subscriptions, dispatcher, 1);
+        bus.start().await.unwrap();
+        let (_, channel) = bus
+            .inner
+            .publish_channel(Duration::from_secs(10))
+            .await
+            .unwrap();
+        channel
+            .queue_delete(queue.as_str().into(), Default::default())
+            .await
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let state = bus.inner.state.lock().await;
+            // Probing the deleted queue too soon would itself close the inspection channel
+            // and trigger a reconnect, hiding a missed consumer cancellation.
+            if let Some(connected) = state
+                .as_ref()
+                .filter(|s| !channel.status().connected() && s.is_healthy())
+            {
+                let passive = QueueDeclareOptions {
+                    passive: true,
+                    ..QueueDeclareOptions::default()
+                };
+                let found = connected
+                    .inspect
+                    .queue_declare(queue.as_str().into(), passive, FieldTable::default())
+                    .await;
+                if found.is_ok_and(|q| q.consumer_count() == 1) {
+                    break;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the queue was not consumed again"
+            );
+        }
+        cleanup(&bus, &[&queue, &dead_letter_queue(&queue)]).await;
+    }
+
+    fn test_bus(exchange: &str, subscriptions: Arc<Subscriptions>) -> RabbitMqEventBus {
+        let connection_string =
+            std::env::var("APP_TEST_RABBITMQ_URL").expect("APP_TEST_RABBITMQ_URL is set");
+        RabbitMqEventBus::new(
+            RabbitMqOptions {
+                connection_string,
+                exchange: exchange.into(),
+            },
+            subscriptions,
+            Arc::new(SubscriptionDispatcher::new(Default::default(), None)),
+            2,
+        )
+    }
+
+    async fn cleanup(bus: &RabbitMqEventBus, queues: &[&str]) {
+        bus.stop().await;
+        let exchange = bus.inner.options.exchange.as_str();
+        let uri = parse_connection_string(&bus.inner.options.connection_string).unwrap();
+        let connection = Connection::connect_uri(uri, Default::default())
+            .await
+            .unwrap();
+        let channel = connection.create_channel().await.unwrap();
+        for name in queues {
+            channel
+                .queue_delete((*name).into(), Default::default())
+                .await
+                .unwrap();
+        }
+        for name in [exchange, &format!("{exchange}.dead-letter")] {
+            channel
+                .exchange_delete(name.into(), Default::default())
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs APP_TEST_RABBITMQ_URL"]
+    async fn redrive_requeues_the_original_when_a_confirmed_copy_is_returned() {
+        let name = format!("test-{}.orphan", Uuid::now_v7());
+        let bus = test_bus(&name, Arc::new(Subscriptions::default()));
+        bus.inner.connect().await.unwrap();
+        let (_, channel) = bus.inner.publish_channel(Duration::ZERO).await.unwrap();
+        let source = dead_letter_queue(&name);
+        channel
+            .queue_declare(
+                source.as_str().into(),
+                QueueDeclareOptions::durable(),
+                FieldTable::default(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            bus.redrive(&name).await.is_err(),
+            "empty source, missing destination"
+        );
+        channel
+            .queue_declare(
+                name.as_str().into(),
+                QueueDeclareOptions::durable(),
+                FieldTable::default(),
+            )
+            .await
+            .unwrap();
+        channel
+            .basic_publish(
+                "".into(),
+                source.as_str().into(),
+                BasicPublishOptions::default(),
+                b"orphan",
+                BasicProperties::default(),
+            )
+            .await
+            .unwrap()
+            .await
+            .unwrap();
+        channel
+            .queue_delete(name.as_str().into(), Default::default())
+            .await
+            .unwrap();
+
+        let error = bus.redrive(&name).await.unwrap_err();
+        assert_eq!(error.code, "EventBus.RedriveFailed");
+        assert_eq!(bus.dead_letter_count(&name).await, 1);
+        let original = channel
+            .basic_get(source.as_str().into(), BasicGetOptions::default())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(original.delivery.redelivered);
+        assert_eq!(original.delivery.data, b"orphan");
+        cleanup(&bus, &[&source]).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs APP_TEST_RABBITMQ_URL"]
+    async fn concurrent_publishes_check_their_own_routes() {
+        let exchange = format!("test-{}", Uuid::now_v7());
+        let shipped = format!("{exchange}.shipped");
+        let paid = format!("{exchange}.paid");
+        let subscriptions = Arc::new(Subscriptions::default());
+        subscriptions.subscribe::<Shipped, _, _>(&shipped, "Shipped", |_| async { Ok(()) });
+        subscriptions.add(
+            "PaidIntegrationEvent",
+            &paid,
+            "Paid",
+            Arc::new(|_| Box::pin(async { Ok(()) })),
+        );
+        let bus = test_bus(&exchange, subscriptions);
+        bus.start().await.unwrap();
+        let event = |topic: &str| RawIntegrationEvent {
+            id: Uuid::nil(),
+            event_type_name: topic.into(),
+            topic_name: topic.into(),
+            occurred_on_utc: DateTime::UNIX_EPOCH,
+            payload: serde_json::Value::Null,
+            trace_parent: None,
+        };
+        bus.publish_raw(event("no-subscribers")).await.unwrap();
+        let (_, channel) = bus.inner.publish_channel(Duration::ZERO).await.unwrap();
+        channel
+            .queue_unbind(
+                shipped.as_str().into(),
+                exchange.as_str().into(),
+                "shipped".into(),
+                FieldTable::default(),
+            )
+            .await
+            .unwrap();
+
+        // Same event ID, different routes. Only the missing binding should fail.
+        let results = futures_util::future::join_all(
+            (0..16).map(|i| bus.publish_raw(event(if i % 2 == 0 { "shipped" } else { "paid" }))),
+        )
+        .await;
+        for (index, result) in results.into_iter().enumerate() {
+            if index % 2 == 0 {
+                assert_eq!(result.unwrap_err().code, "EventBus.PublishRejected");
+            } else {
+                result.unwrap();
+            }
+        }
+
+        // Losing the exchange closes the publisher. Recovery must restore the binding too.
+        channel
+            .exchange_delete(exchange.as_str().into(), Default::default())
+            .await
+            .unwrap();
+        assert!(bus.publish_raw(event("shipped")).await.is_err());
+        bus.publish_raw(event("shipped")).await.unwrap();
+        cleanup(
+            &bus,
+            &[
+                &shipped,
+                &paid,
+                &dead_letter_queue(&shipped),
+                &dead_letter_queue(&paid),
+            ],
+        )
+        .await;
     }
 }
 

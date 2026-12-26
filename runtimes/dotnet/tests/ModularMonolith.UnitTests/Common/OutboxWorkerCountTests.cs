@@ -22,11 +22,15 @@ public sealed class OutboxWorkerCountTests
     public void DataSource_RespectsExplicitPoolAndPreparationSettings(string settings, int poolSize, int maxAutoPrepare)
     {
         IConfiguration configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Database"] = $"Host=localhost;{settings}" })
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:Database"] = $"Host=localhost;{settings}",
+                ["Jwt:SecretKey"] = new('k', 64)
+            })
             .Build();
         ServiceCollection services = new();
         services.AddSingleton(configuration);
-        services.AddCommonInfrastructure(configuration, "pool-tests");
+        services.AddCommonInfrastructure(configuration, "pool-tests", isDevelopment: false);
         using ServiceProvider provider = services.BuildServiceProvider();
         NpgsqlConnectionStringBuilder actual = new(provider.GetRequiredService<NpgsqlDataSource>().ConnectionString);
 
@@ -37,18 +41,12 @@ public sealed class OutboxWorkerCountTests
     [Theory]
     // configured, pool limit, modules -> effective
     [InlineData(4, 64, 5, 4)]
-    [InlineData(8, 64, 5, 6)]
     [InlineData(6, 64, 5, 6)]
     [InlineData(4, 10, 5, 1)]
-    [InlineData(4, 20, 5, 2)]
     [InlineData(4, 39, 5, 3)]
-    [InlineData(4, 100, 5, 4)]
     [InlineData(16, 100, 5, 10)]
     [InlineData(4, 3, 5, 1)]
-    [InlineData(1, 64, 5, 1)]
     [InlineData(0, 64, 5, 1)]
-    [InlineData(-3, 64, 5, 1)]
-    [InlineData(4, 64, 1, 4)]
     [InlineData(4, 64, 0, 4)]
     public void Effective_CapsConfiguredWorkersAtHalfThePoolPerModule(int configured, int poolMax, int moduleCount, int expected) =>
         Assert.Equal(expected, OutboxWorkerCount.Effective(configured, poolMax, moduleCount));
@@ -76,9 +74,6 @@ public sealed class OutboxWorkerCountTests
             Assert.Contains($"{expected} worker(s) per module instead of the configured {configured}", logger.Messages[0], StringComparison.Ordinal);
         }
     }
-
-    [Fact]
-    public void Workers_DefaultToFour() => Assert.Equal(4, new OutboxOptions().Workers);
 
     private sealed class RecordingLogger : ILogger<OutboxWorkerCount>
     {

@@ -11,10 +11,7 @@ use reqwest::Client;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{
-    default_test_config, login, reset_all_schemas, spawn_http_server, spawn_mock_oidc_idp,
-    test_db_url, DB_TEST_LOCK,
-};
+use super::{default_test_config, login, spawn_http_server, spawn_mock_oidc_idp, TestDatabase};
 
 const EMAIL: &str = "owner@example.com";
 const PASSWORD: &str = "Owner!Passw0rd";
@@ -111,15 +108,13 @@ async fn remove_admins(pool: &sqlx::PgPool) {
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn local_jwt_first_administrator_comes_from_the_configuration() {
-    let Some(db_url) = test_db_url() else {
-        return;
-    };
-    let _guard = DB_TEST_LOCK.lock().await;
+    let db = TestDatabase::create("first_admin_local").await;
+    let db_url = db.url.clone();
     let pool = modular_monolith_common::database::create_pg_pool(&db_url)
         .await
         .expect("connect test db");
-    reset_all_schemas(&pool).await;
     let client = Client::new();
 
     // Nothing configured: nobody is an administrator.
@@ -202,11 +197,10 @@ async fn local_jwt_first_administrator_comes_from_the_configuration() {
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn oidc_first_administrator_is_the_configured_subject() {
-    let Some(db_url) = test_db_url() else {
-        return;
-    };
-    let _guard = DB_TEST_LOCK.lock().await;
+    let db = TestDatabase::create("first_admin_oidc").await;
+    let db_url = db.url.clone();
     let (issuer, key, kid, idp) = spawn_mock_oidc_idp().await;
     let client = Client::new();
     let sign = |sub: &str, email: &str| {
@@ -250,7 +244,6 @@ async fn oidc_first_administrator_is_the_configured_subject() {
     let pool = modular_monolith_common::database::create_pg_pool(&db_url)
         .await
         .expect("connect test db");
-    reset_all_schemas(&pool).await;
 
     // Two users known from auto-provisioning; one of them is the administrator.
     let (app, base, server) = start(true, None).await;

@@ -1,12 +1,11 @@
 import type { OrderResponse } from "./order-row.js";
 import { type DbQueryExecutor } from "../../../common/database.js";
-import { isValidUuid } from "../../../common/kernel.js";
 import { Result } from "../../../common/domain/index.js";
 import { OrderErrors } from "../domain/index.js";
 import { mapOrderRow, orderItemsJson, type OrderSqlRow } from "./order-row.js";
 export type { OrderItemResponse, OrderResponse } from "./order-row.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, requirePermission, resultProblemResponse, uuidParam } from "../../../common/web/api-results.js";
 import { ORDERS_MANAGE_PERMISSION, ORDERS_READ_PERMISSION } from "./permissions.js";
 
 export interface GetOrderByIdQuery {
@@ -63,12 +62,8 @@ export function registerGetOrderByIdEndpoint(
     readonly getOrderByIdHandler: GetOrderByIdQueryHandler;
   },
 ): void {
-  router.get("/api/orders/:id", requirePermission(ORDERS_READ_PERMISSION), async (c) => {
+  router.get("/api/orders/:id", requirePermission(ORDERS_READ_PERMISSION), uuidParam("id"), async (c) => {
     const id = c.req.param("id");
-    if (!isValidUuid(id)) {
-      return c.body(null, 404);
-    }
-
     const principal = c.get("principal");
     if (!principal) return c.body(null, 401);
     const customerId = principal.permissions.has(ORDERS_MANAGE_PERMISSION) ? null : principal.userId;

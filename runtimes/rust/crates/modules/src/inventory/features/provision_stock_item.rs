@@ -21,9 +21,6 @@ impl ProvisionStockItemHandler {
     ) -> AppResult<()> {
         db.in_tx(async {
             let discontinued = lock_product_and_track_discontinuation(product_id, false).await?;
-            if db.get_by_product_id(product_id).await?.is_some() {
-                return Ok(());
-            }
             let utc_now = clock.utc_now();
             let (mut item, movement) = StockItem::provision(
                 product_id,

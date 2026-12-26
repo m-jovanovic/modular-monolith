@@ -8,14 +8,12 @@ import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { RUNTIME_IDS, renderBanner } from "../src/banner.mjs";
-import { parseCliArgs, runCli } from "../src/cli.mjs";
+import { renderHelp, runCli } from "../src/cli.mjs";
 import { scaffoldProject } from "../src/scaffold.mjs";
 
 const execFileAsync = promisify(execFile);
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
-const PKG_VERSION = JSON.parse(
-  fs.readFileSync(path.resolve(THIS_DIR, "..", "package.json"), "utf8"),
-).version;
+const PKG_VERSION = JSON.parse(fs.readFileSync(path.resolve(THIS_DIR, "..", "package.json"), "utf8")).version;
 const REPO_ROOT = path.resolve(THIS_DIR, "..", "..", "..");
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "cmm-test-"));
 
@@ -27,6 +25,34 @@ function collectText(dir, filePattern) {
     else if (filePattern.test(entry.name)) text += fs.readFileSync(p, "utf8");
   }
   return text;
+}
+
+function markdownFiles(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true, recursive: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
+    .map((entry) => path.join(entry.parentPath ?? entry.path, entry.name));
+}
+
+/** Repository paths named in the text, without the ones that hold a <placeholder>. */
+function namedPaths(text) {
+  return [...text.matchAll(/(?<![\w/.<>-])(?:\.\/)?((?:runtimes|scripts|src|tests|docs|web|infra|internal|crates|\.agents)\/[\w./<>-]+)/g)]
+    .map((match) => match[1].replace(/[./]+$/, ""))
+    .filter((name) => !name.includes("<"));
+}
+
+function checkProjectInstructions(targetDir) {
+  const optional = new Set(["scripts/new-module.sh"]);
+  const files = [path.join(targetDir, "AGENTS.md"), ...markdownFiles(path.join(targetDir, ".agents"))];
+  const missing = files.flatMap((file) =>
+    namedPaths(fs.readFileSync(file, "utf8"))
+      .filter((name) => !optional.has(name) && !fs.existsSync(path.join(targetDir, name)))
+      .map((name) => `${path.relative(targetDir, file)}: ${name}`));
+  assert.deepEqual(missing, []);
+
+  const readOnlySchemas = fs.readdirSync(targetDir, { withFileTypes: true, recursive: true })
+    .filter((entry) => entry.isFile() && /\.sql$|schema-sql\.ts$/.test(entry.name))
+    .filter((entry) => fs.readFileSync(path.join(entry.parentPath ?? entry.path, entry.name), "utf8").includes("Do not edit"));
+  assert.deepEqual(readOnlySchemas.map((entry) => entry.name), []);
 }
 
 function toolMajorVersion(cmd, args, pattern) {
@@ -48,6 +74,11 @@ const HAS_JDK25_MAVEN =
 const HAS_JDK27_GRADLE =
   toolMajorVersion("java", ["--version"], /^\S+ (\d+)/) >= 27 && toolMajorVersion("gradle", ["-v"], /Gradle (\d+)/) > 0;
 
+// The Python verify script uses a local interpreter with the packages, or else a container.
+const HAS_PYTHON_ENV =
+  toolMajorVersion("python3", ["-c", "import psycopg; print(psycopg.__version__)"], /^(\d+)/) > 0 ||
+  toolMajorVersion("docker", ["version", "--format", "{{.Server.Version}}"], /^(\d+)/) > 0;
+
 async function runVerifyScriptAsync(dir, extraArgs = []) {
   const opts = { cwd: dir, maxBuffer: 10 * 1024 * 1024 };
   if (process.platform === "win32") {
@@ -57,42 +88,17 @@ async function runVerifyScriptAsync(dir, extraArgs = []) {
   }
 }
 
-after(() => {
-  if (fs.existsSync(TMP_ROOT)) {
-    fs.rmSync(TMP_ROOT, { recursive: true, force: true });
-  }
-});
+after(() => fs.rmSync(TMP_ROOT, { recursive: true, force: true }));
 
 describe("create-modular-monolith CLI", () => {
   it("renders ASCII art banner with and without ANSI colors", () => {
     const plain = renderBanner({ color: false });
     assert.ok(plain.includes("SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA · KOTLIN"));
-    assert.ok(plain.includes("███▄▄●▄▄███"));
-    assert.ok(plain.includes("█▄ ▄█ ▄▀▀▄ █▄ █ ▄▀▀▄ █    ▀█▀ ▀▀█▀▀ █  █"));
     assert.equal(plain.includes("\x1b["), false);
 
     const colored = renderBanner({ color: true });
     assert.ok(colored.includes("\x1b["));
-  });
-
-  it("parses CLI arguments and aliases cleanly", () => {
-    const parsed = parseCliArgs([
-      "acme-app",
-      "--runtime=ts",
-      "--skeleton",
-      "--auth",
-      "oidc",
-      "--no-ui",
-      "--no-git",
-      "--yes",
-    ]);
-    assert.equal(parsed.targetDir, "acme-app");
-    assert.equal(parsed.runtime, "ts");
-    assert.equal(parsed.mode, "skeleton");
-    assert.equal(parsed.authMode, "oidc");
-    assert.equal(parsed.includeUi, false);
-    assert.equal(parsed.initGit, false);
-    assert.equal(parsed.yes, true);
+    assert.equal(colored.replace(/\x1b\[[\d;]*m/g, ""), plain);
   });
 
   it("prints --help and --version via runCli", async () => {
@@ -105,10 +111,14 @@ describe("create-modular-monolith CLI", () => {
     await runCli(["--help"], { output: stream, env: { NO_COLOR: "1" } });
     assert.ok(out.includes("npx create-modular-monolith@latest"));
     assert.ok(out.includes("--runtime <lang>"));
-
     out = "";
     await runCli(["--version"], { output: stream, env: { NO_COLOR: "1" } });
     assert.equal(out.trim(), PKG_VERSION);
+    const plain = renderHelp();
+    const colored = renderHelp({ color: true });
+    assert.equal(plain.includes("\x1b["), false);
+    assert.ok(colored.includes("\x1b["));
+    assert.equal(colored.replace(/\x1b\[[\d;]*m/g, ""), plain);
   });
 
   for (const runtime of RUNTIME_IDS) {
@@ -125,6 +135,8 @@ describe("create-modular-monolith CLI", () => {
         fromLocal: REPO_ROOT,
       });
 
+      checkProjectInstructions(targetDir);
+
       // Must NOT leak multi-runtime folder
       assert.equal(fs.existsSync(path.join(targetDir, "runtimes")), false);
       assert.equal(fs.existsSync(path.join(targetDir, "cli")), false);
@@ -135,7 +147,6 @@ describe("create-modular-monolith CLI", () => {
       assert.equal(fs.existsSync(path.join(targetDir, "verify.sh")), true);
       assert.equal(fs.existsSync(path.join(targetDir, "infra", "gateway", "traefik.yml")), true);
       assert.equal(fs.existsSync(path.join(targetDir, "infra", "gateway", "dynamic", "routes.yml")), true);
-      assert.equal(fs.existsSync(path.join(targetDir, "AGENTS.md")), true);
       assert.equal(fs.existsSync(path.join(targetDir, "CLAUDE.md")), true);
       assert.equal(fs.existsSync(path.join(targetDir, ".mcp.json")), true);
       assert.equal(
@@ -269,7 +280,9 @@ describe("create-modular-monolith CLI", () => {
     assert.ok(paths.findIndex((p) => p.startsWith("acme/")) < paths.findIndex((p) => p.startsWith("github.com/")), paths.join());
   });
 
-  describe("skeleton runtime verification", { concurrency: true }, () => {
+  // CI sets SKIP_SKELETON_BUILDS: its "Verify Generated <runtime> Skeleton" jobs run the complete verify script of
+  // the same seven projects.
+  describe("skeleton runtime verification", { concurrency: true, skip: !!process.env.SKIP_SKELETON_BUILDS }, () => {
     it("compiles and passes Architecture & Unit Guardrails on scaffolded .NET 11 skeleton project", async () => {
       const skelDotnet = path.join(TMP_ROOT, "skel-dotnet");
       await runVerifyScriptAsync(
@@ -308,34 +321,8 @@ describe("create-modular-monolith CLI", () => {
       });
     });
 
-    it("passes Python AST Architecture/SQL Guardrails & Unit Tests on scaffolded Python skeleton project", async () => {
-      const skelPy = path.join(TMP_ROOT, "skel-python");
-      const candidates = process.platform === "win32" ? ["python", "py"] : ["python3", "python"];
-      let pyCmd = candidates[0];
-      for (const candidate of candidates) {
-        try {
-          execFileSync(candidate, ["--version"], { cwd: skelPy, stdio: "ignore" });
-          pyCmd = candidate;
-          break;
-        } catch {
-          // try next interpreter
-        }
-      }
-      let hasPsycopg = false;
-      try {
-        execFileSync(pyCmd, ["-c", "import psycopg"], { cwd: skelPy, stdio: "ignore" });
-        hasPsycopg = true;
-      } catch {
-        hasPsycopg = false;
-      }
-      if (hasPsycopg) {
-        await runVerifyScriptAsync(skelPy, process.platform === "win32" ? ["-Fast"] : ["--fast"]);
-      } else {
-        await execFileAsync(pyCmd, ["-B", "-m", "unittest", "tests/test_architecture.py", "-v"], {
-          cwd: skelPy,
-          maxBuffer: 10 * 1024 * 1024,
-        });
-      }
+    it("passes Python AST Architecture/SQL Guardrails & Unit Tests on scaffolded Python skeleton project", { skip: !HAS_PYTHON_ENV && "neither psycopg nor a Docker daemon available" }, async () => {
+      await runVerifyScriptAsync(path.join(TMP_ROOT, "skel-python"), process.platform === "win32" ? ["-Fast"] : ["--fast"]);
     });
   });
 });

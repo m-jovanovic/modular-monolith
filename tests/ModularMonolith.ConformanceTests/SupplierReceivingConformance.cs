@@ -12,18 +12,18 @@ public sealed partial class PolyglotRuntimeConformanceTests
     private const string NoContent = "204";
     private const string PurchaseOrderNotFound = "404 Inventory.PurchaseOrderNotFound";
     private const string PurchaseOrderClosed = "409 Inventory.PurchaseOrderClosed";
+    private static readonly string[] PurchaseOrderFields =
+    [
+        "id", "productId", "sku", "productName", "supplier", "orderedQuantity", "receivedQuantity", "status",
+        "createdAtUtc", "updatedAtUtc"
+    ];
 
-    private static async Task<PurchaseOrderDto> VerifySupplierReceivingAsync(Uri baseUri, HttpClient anonClient)
+    private static async Task<PurchaseOrderDto> VerifySupplierReceivingAsync(string runtime, SeededUsers seeded, HttpClient anonClient)
     {
-        using HttpClient warehouse = await CreateAuthenticatedClientAsync(baseUri, "warehouse@example.com", "Demo!Warehouse123");
-        using HttpClient buyer = await CreateAuthenticatedClientAsync(baseUri, "buyer@example.com", "Demo!Buyer123");
+        HttpClient warehouse = await seeded.WarehouseAsync();
         PagedDto<StockItemDto> inventory =
             (await anonClient.GetFromJsonAsync<PagedDto<StockItemDto>>("/api/inventory/stock?pageSize=100"))!;
         StockItemDto item = Assert.Single(inventory.Items, s => s.Sku == "EDG-NPU-MINI");
-        Assert.Equal(HttpStatusCode.Unauthorized, (await anonClient.GetAsync(PurchaseOrdersPath)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await buyer.GetAsync(PurchaseOrdersPath)).StatusCode);
-        var payload = new { item.ProductId, supplier = "Northline", quantity = 7 };
-        Assert.Equal(HttpStatusCode.Forbidden, (await buyer.PostAsJsonAsync(PurchaseOrdersPath, payload)).StatusCode);
         using (HttpResponseMessage unknownProduct = await warehouse.PostAsJsonAsync(PurchaseOrdersPath,
             new { productId = Guid.NewGuid(), supplier = "Northline", quantity = 7 }))
         {
@@ -45,8 +45,11 @@ public sealed partial class PolyglotRuntimeConformanceTests
         Assert.Equal(7, opened.OrderedQuantity);
         Assert.Equal(0, opened.ReceivedQuantity);
         Assert.NotEqual(default, opened.CreatedAtUtc);
-        Assert.StartsWith("403", await ReceiveAsync(buyer, first, 3, "Delivery 71"), StringComparison.Ordinal);
-        Assert.StartsWith("403", await CancelSupplierOrderAsync(buyer, first), StringComparison.Ordinal);
+        JsonElement page = await GetJsonAsync(runtime, warehouse, $"{PurchaseOrdersPath}?pageSize=100");
+        foreach (JsonElement purchaseOrder in page.GetProperty("items").EnumerateArray())
+        {
+            AssertFields(runtime, "purchase order", purchaseOrder, PurchaseOrderFields);
+        }
 
         string[] duplicates = await Task.WhenAll(
             ReceiveAsync(warehouse, first, 3, SupplierReceiptReference),

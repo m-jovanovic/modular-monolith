@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
+import logging
 import re
 import time
 from collections import deque
@@ -12,14 +12,30 @@ from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 from modular_monolith.common.domain import DomainEvent, Entity
-from modular_monolith.common.serialization import encode
+from modular_monolith.common.serialization import encode, from_json, to_json
 from modular_monolith.common.telemetry import current_traceparent
 
 T = TypeVar("T")
 
+logger = logging.getLogger("modular_monolith.database")
+
+
+# A server or network that disappears sends no error, and by default Linux waits 15 minutes for an answer to what was
+# sent, or 2 hours when nothing was. The outbox and the event consumers would wait as long. The kernel asks the server
+# whether it is still there, so these limits do not end a slow query. Where TCP_USER_TIMEOUT does not exist, libpq
+# ignores it.
+_CLOSE_SILENT_CONNECTIONS = {
+    "keepalives_idle": 15,
+    "keepalives_interval": 5,
+    "keepalives_count": 3,
+    "tcp_user_timeout": 30_000,
+}
+
 
 def create_async_pool(dsn: str, max_size: int = 64) -> Any:
+    from psycopg.conninfo import conninfo_to_dict
     from psycopg.rows import dict_row
+    from psycopg.types.json import set_json_loads
     from psycopg_pool import AsyncConnectionPool
 
     async def configure(conn: Any) -> None:
@@ -27,18 +43,24 @@ def create_async_pool(dsn: str, max_size: int = 64) -> Any:
         # least recently used one beyond that. The modules issue more distinct statements than that, and a
         # dropped statement has to run five more times before it is prepared again.
         conn.prepared_max = 256
+        # Money in an outbox payload is a JSON number and must not pass through a binary float.
+        set_json_loads(from_json, conn)
 
     return AsyncConnectionPool(
         conninfo=dsn,
-        # All six runtimes cap their connections at 64 (split across worker processes), so they offer
-        # PostgreSQL the same concurrency.
         min_size=min(2, max_size),
         max_size=max_size,
+        # A slot that cannot reconnect waits 1, 2, 4, ... seconds between attempts, for up to 5 minutes by default,
+        # and a request does not start an earlier attempt: 45 s after a 70 s outage of PostgreSQL most requests
+        # still waited. Giving up after 5 s and starting over (`check` refills the pool) keeps the waits short.
+        reconnect_timeout=5,
+        reconnect_failed=AsyncConnectionPool.check,
         open=False,
         # psycopg prepares a statement after five runs on a connection, and PostgreSQL's default
         # `plan_cache_mode` then keeps one cached plan for it instead of planning every call. The list
         # queries hold only the filters the caller set (see `where_clause`), so that plan fits every call.
-        kwargs={"autocommit": True, "row_factory": dict_row},
+        # Values in the connection string win.
+        kwargs={**_CLOSE_SILENT_CONNECTIONS, **conninfo_to_dict(dsn), "autocommit": True, "row_factory": dict_row},
         configure=configure,
     )
 
@@ -81,6 +103,18 @@ class PostgresQueryExecutor:
 
     def __init__(self, pool: Any) -> None:
         self._pool = pool
+        self._table_scan = asyncio.Lock()
+
+    @asynccontextmanager
+    async def table_scan(self, whole_table: bool) -> AsyncIterator[None]:
+        """Runs one search that reads a whole table at a time in this process. The scan is parallel, so a few of
+        them would use every processor of the database server and slow down everything else. Open the session
+        inside it, or waiting searches would empty the pool."""
+        if not whole_table:
+            yield
+            return
+        async with self._table_scan:
+            yield
 
     @asynccontextmanager
     async def _connection(self) -> AsyncIterator[Any]:
@@ -172,6 +206,7 @@ async def check_schemas_readiness(pool: Any, schemas: Sequence[str]) -> tuple[bo
                 if not healthy:
                     err_msg = f"Schema '{schema_name}' does not exist."
         except Exception as exc:
+            logger.warning("Readiness check of schema '%s' failed: %r", schema_name, exc)
             err_msg = str(exc)
             healthy = False
 
@@ -344,9 +379,20 @@ class ModuleDatabase:
 
         return _wrapped
 
-    async def save_changes(self) -> int:
+    def write(self, sql: str, params: Sequence[Any], entity: Entity | None = None) -> None:
+        """Stages one statement for `save_changes` and tracks `entity`, whose domain events are saved with it.
+        The parameters are read now, not at `save_changes`: change the aggregate before staging it."""
         scope = self.require_scope()
-        ops_count = len(scope.staged_ops)
+        if entity is not None:
+            scope.track(entity)
+
+        async def _op(conn: Any) -> None:
+            await conn.execute(sql, params)
+
+        scope.stage(_op)
+
+    async def save_changes(self) -> None:
+        scope = self.require_scope()
         # The staged writes and the outbox rows travel in one round trip (libpq pipeline mode) instead of
         # one per statement. A staged write that reads its result back (`fetchone`) still gets it at once.
         async with scope.conn.pipeline():
@@ -372,8 +418,6 @@ class ModuleDatabase:
                         await cur.execute(
                             f"INSERT INTO {self._outbox_table} (id, type, content, trace_parent, occurred_on_utc) "
                             "VALUES (%s, %s, %s::jsonb, %s, %s)",
-                            (ev.id, wire, json.dumps(encode(ev)), trace_parent, ev.occurred_on_utc),
+                            (ev.id, wire, to_json(encode(ev)), trace_parent, ev.occurred_on_utc),
                         )
                 scope.wrote_outbox = True
-
-        return ops_count + len(domain_events)

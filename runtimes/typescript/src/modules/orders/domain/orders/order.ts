@@ -211,10 +211,7 @@ export class Order extends Entity {
   }
 
   public static rehydrate(props: OrderProps): Order {
-    return new Order({
-      ...props,
-      items: [...props.items],
-    });
+    return new Order(props);
   }
 
   public confirmStock(utcNow: Date): void {

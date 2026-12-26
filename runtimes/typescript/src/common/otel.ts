@@ -43,7 +43,7 @@ export class OtlpHttpExporter implements SpanExporter {
       attributes: toOtlpAttributes({ "service.name": serviceName, "telemetry.sdk.language": "nodejs" }),
     };
     this.metrics.setRecording(true);
-    const flushTimer = setInterval(() => void this.flush(), 2000);
+    const flushTimer = setInterval(() => this.flushUnlessRunning(), 2000);
     const metricTimer = setInterval(() => void this.exportMetrics(), Math.max(100, metricIntervalMs));
     flushTimer.unref();
     metricTimer.unref();
@@ -57,7 +57,7 @@ export class OtlpHttpExporter implements SpanExporter {
     }
     this.spans.push(span);
     if (this.spans.length >= 64) {
-      void this.flush();
+      this.flushUnlessRunning();
     }
   }
 
@@ -67,7 +67,7 @@ export class OtlpHttpExporter implements SpanExporter {
     }
     this.logs.push(record);
     if (this.logs.length >= 64) {
-      void this.flush();
+      this.flushUnlessRunning();
     }
   }
 
@@ -90,31 +90,46 @@ export class OtlpHttpExporter implements SpanExporter {
     });
   }
 
-  /** Sends queued spans and logs. A flush that starts while another runs waits for it, so shutdown loses nothing. */
-  public async flush(): Promise<void> {
-    while (this.inflight) {
-      await this.inflight;
-    }
-    this.inflight = this.drain();
-    try {
-      await this.inflight;
-    } finally {
-      this.inflight = null;
+  /**
+   * A running flush also sends what is queued meanwhile. Waiting for it here would park one flush per span while
+   * the collector is slow, and they all wake each time one of them finishes, which blocks the event loop.
+   */
+  private flushUnlessRunning(): void {
+    if (this.inflight === null) {
+      void this.flush();
     }
   }
 
-  private async drain(): Promise<void> {
-    while (this.spans.length > 0) {
-      const spans = this.spans.splice(0, 256);
-      await this.post("/v1/traces", {
-        resourceSpans: [{ resource: this.resource, scopeSpans: [{ scope: SCOPE, spans: spans.map(toOtlpSpan) }] }],
-      });
+  /** The timer, threshold triggers and shutdown all share the same drain. */
+  public flush(): Promise<void> {
+    if (this.inflight) {
+      return this.inflight;
     }
-    while (this.logs.length > 0) {
-      const logs = this.logs.splice(0, 256);
-      await this.post("/v1/logs", {
-        resourceLogs: [{ resource: this.resource, scopeLogs: [{ scope: SCOPE, logRecords: logs.map(toOtlpLog) }] }],
-      });
+    if (this.spans.length === 0 && this.logs.length === 0) {
+      return Promise.resolve();
+    }
+    this.inflight = this.drain();
+    return this.inflight;
+  }
+
+  private async drain(): Promise<void> {
+    try {
+      while (this.spans.length > 0 || this.logs.length > 0) {
+        if (this.spans.length > 0) {
+          const spans = this.spans.splice(0, 256);
+          await this.post("/v1/traces", {
+            resourceSpans: [{ resource: this.resource, scopeSpans: [{ scope: SCOPE, spans: spans.map(toOtlpSpan) }] }],
+          });
+        }
+        if (this.logs.length > 0) {
+          const logs = this.logs.splice(0, 256);
+          await this.post("/v1/logs", {
+            resourceLogs: [{ resource: this.resource, scopeLogs: [{ scope: SCOPE, logRecords: logs.map(toOtlpLog) }] }],
+          });
+        }
+      }
+    } finally {
+      this.inflight = null;
     }
   }
 

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -16,8 +15,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
+	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/eventbus"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 	ordcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/contracts"
 	shpcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/contracts"
@@ -25,29 +26,15 @@ import (
 	shpdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/domain"
 )
 
-// TestReviewHardening covers idempotent order placement, the cancel/dispatch race, concurrent shipment
+// TestOrderShipmentRacesAndRetention covers idempotent order placement, the cancel/dispatch race, concurrent shipment
 // transitions, message retention and the customer permission set.
-func TestReviewHardening(t *testing.T) {
-	dbURL := os.Getenv("APP_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("APP_TEST_DATABASE_URL not set")
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	pool, err := connectPoolWithRetry(ctx, dbURL, 10*time.Second)
-	if err != nil {
-		t.Fatalf("connectPoolWithRetry failed: %v", err)
-	}
-	defer pool.Close()
-	resetAllSchemas(t, ctx, pool)
-	cfg := baseTestConfig(dbURL)
-	cfg.EventBusTransport = "InMemory"
-	cfg.OutboxRetentionDays = 7
-	app, err := newApp(ctx, pool, cfg)
-	if err != nil {
-		t.Fatalf("newApp failed: %v", err)
-	}
-	flushAllOutboxesAndBus(t, ctx, app)
+func TestOrderShipmentRacesAndRetention(t *testing.T) {
+	t.Parallel()
+	ctx, _, app, _ := startTestApp(t, "hardening", func(cfg *common.Config) {
+		cfg.EventBusTransport = "InMemory"
+		cfg.OutboxRetentionDays = 7
+	})
+	pool := app.Pool
 	w := newFaultWorkload(t, ctx, app)
 
 	placeOrder := func(productID, key string, quantity int) (int, string) {
@@ -78,6 +65,15 @@ func TestReviewHardening(t *testing.T) {
 		productID := w.createProduct(10)
 		key := "checkout-" + uuid.NewString()
 		ids := make([]string, 4)
+		// The lock lets every request look for the key and stops it at the insert, so all of them compete for it.
+		lock, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = lock.Rollback(ctx) }()
+		if _, err := lock.Exec(ctx, "LOCK TABLE orders.orders IN SHARE MODE"); err != nil {
+			t.Fatal(err)
+		}
 		var wg sync.WaitGroup
 		for i := range ids {
 			wg.Add(1)
@@ -90,7 +86,19 @@ func TestReviewHardening(t *testing.T) {
 				ids[i] = id
 			}(i)
 		}
+		waiting := 0
+		for deadline := time.Now().Add(10 * time.Second); waiting < len(ids) && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if err := lock.QueryRow(ctx, "SELECT COUNT(*)::int FROM pg_locks WHERE relation = 'orders.orders'::regclass AND NOT granted").Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := lock.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
 		wg.Wait()
+		if waiting < len(ids) {
+			t.Fatalf("expected %d inserts to wait for the lock, got %d", len(ids), waiting)
+		}
 		for _, id := range ids {
 			if id == "" || id != ids[0] {
 				t.Fatalf("expected one order for one key, got %v", ids)
@@ -240,18 +248,10 @@ func TestReviewHardening(t *testing.T) {
 	t.Run("DispatchAfterReleaseTakesOnlyOnHandStock", func(t *testing.T) {
 		productID := w.createProduct(10)
 		now := time.Now().UTC()
-		publish := func(evt ...any) {
-			for _, e := range evt {
-				var err error
-				switch v := e.(type) {
-				case ordcontracts.OrderPlacedIntegrationEvent:
-					err = app.Bus.Publish(ctx, v)
-				case ordcontracts.OrderCancelledIntegrationEvent:
-					err = app.Bus.Publish(ctx, v)
-				case shpcontracts.ShipmentDispatchedIntegrationEvent:
-					err = app.Bus.Publish(ctx, v)
-				}
-				if err != nil {
+		publish := func(events ...eventbus.IntegrationEvent) {
+			t.Helper()
+			for _, evt := range events {
+				if err := app.Bus.Publish(ctx, evt); err != nil {
 					t.Fatal(err)
 				}
 				flushAllOutboxesAndBus(t, ctx, app)
@@ -385,25 +385,11 @@ func TestReviewHardening(t *testing.T) {
 // TestRowLocksUniqueRacesAndLimits covers the locked Catalog and role-change commands, unique-index races that
 // must answer 409, the request body limit, price and currency defaults, and stock rejections of many lines.
 func TestRowLocksUniqueRacesAndLimits(t *testing.T) {
-	dbURL := os.Getenv("APP_TEST_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("APP_TEST_DATABASE_URL not set")
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	pool, err := connectPoolWithRetry(ctx, dbURL, 10*time.Second)
-	if err != nil {
-		t.Fatalf("connectPoolWithRetry failed: %v", err)
-	}
-	defer pool.Close()
-	resetAllSchemas(t, ctx, pool)
-	cfg := baseTestConfig(dbURL)
-	cfg.EventBusTransport = "InMemory"
-	app, err := newApp(ctx, pool, cfg)
-	if err != nil {
-		t.Fatalf("newApp failed: %v", err)
-	}
-	flushAllOutboxesAndBus(t, ctx, app)
+	t.Parallel()
+	ctx, cancel, app, _ := startTestApp(t, "row_locks", func(cfg *common.Config) {
+		cfg.EventBusTransport = "InMemory"
+	})
+	pool := app.Pool
 	w := newFaultWorkload(t, ctx, app)
 
 	productStatus := func(id string) (string, string, string) {
@@ -628,15 +614,11 @@ func TestRowLocksUniqueRacesAndLimits(t *testing.T) {
 
 	t.Run("WorkersStopBeforeThePoolCloses", func(t *testing.T) {
 		cancel()
-		stopped := make(chan struct{})
-		go func() {
-			app.waitForWorkers(5 * time.Second)
-			close(stopped)
-		}()
-		select {
-		case <-stopped:
-		case <-time.After(15 * time.Second):
-			t.Fatal("the outbox workers and telemetry did not stop after the application context was cancelled")
+		const timeout = 10 * time.Second
+		started := time.Now()
+		app.waitForWorkers(timeout)
+		if time.Since(started) >= timeout {
+			t.Fatal("the outbox workers or the telemetry did not stop after the application context was cancelled")
 		}
 	})
 }

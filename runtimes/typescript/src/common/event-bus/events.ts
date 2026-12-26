@@ -1,3 +1,6 @@
+import type { IDomainEvent } from "../domain/index.js";
+import type { DomainEventHandler } from "../kernel.js";
+
 export interface IIntegrationEvent {
   readonly id: string;
   readonly eventTypeName: string;
@@ -26,6 +29,19 @@ export interface IEventBus {
   redrive(subscriptionName: string): Promise<number>;
   start(): void;
   stop(): Promise<void>;
+}
+
+/** Handles a module's domain event by publishing the integration event `toIntegrationEvent` maps it to. */
+export function publishAs<TEvent extends IDomainEvent>(
+  eventBus: IEventBus,
+  eventType: string,
+  toIntegrationEvent: (domainEvent: TEvent) => IIntegrationEvent,
+): DomainEventHandler<TEvent> {
+  return {
+    handlerName: `${eventType}Handler`,
+    eventType,
+    handle: (domainEvent) => eventBus.publish(toIntegrationEvent(domainEvent)),
+  };
 }
 
 /** "OrderStockReservedIntegrationEvent" -> "order-stock-reserved". */

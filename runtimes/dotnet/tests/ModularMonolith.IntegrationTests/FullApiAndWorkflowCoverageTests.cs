@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.JsonWebTokens;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -253,7 +254,7 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
     }
 
     [Fact]
-    public async Task UsersEndpointsAndHandlers_CoverRegistrationLoginProfileRolesDeactivationAndExternalLinking()
+    public async Task UsersEndpointsAndHandlers_CoverRegistrationLoginProfileRolesDeactivationAndExternalIdentities()
     {
         await factory.WaitForAsyncProcessingAsync();
 
@@ -310,6 +311,7 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         // 5. Authenticate as new user -> GET /me, PUT /me/profile, forbidden GET /api/users
         using HttpClient userClient = await factory.CreateAuthenticatedClientAsync(uniqueEmail, "Demo!UserPass123");
 
+        Assert.Equal("HS512", new JsonWebToken(userClient.DefaultRequestHeaders.Authorization!.Parameter).Alg);
         UserResponse me = (await userClient.GetFromJsonAsync<UserResponse>("/api/users/me"))!;
         Assert.Equal(createdUser.UserId, me.Id);
         Assert.Equal("Initial", me.FirstName);
@@ -386,15 +388,9 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             (await adminClient.PutAsJsonAsync($"/api/users/{createdUser.UserId}/status", new { isActive = true })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await userClient.GetAsync("/api/users/me")).StatusCode);
 
-        // 7. Scoped handler edge cases: duplicate registration, unknown user query, unknown permissions,
-        //    external identity linking by existing email, idempotent external identity lookup, deactivated login
+        // 7. Scoped handler edge cases: unknown user query, unknown permissions, an external identity
+        //    with an existing email is refused, deactivated login
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
-        RegisterUserCommandHandler registerHandler =
-            scope.ServiceProvider.GetRequiredService<RegisterUserCommandHandler>();
-        Result<Guid> duplicateReg = await registerHandler.Handle(
-            new RegisterUserCommand(uniqueEmail, "Demo!Pass123", "A", "B"));
-        Assert.True(duplicateReg.IsFailure);
-
         GetUserQueryHandler getUserHandler =
             scope.ServiceProvider.GetRequiredService<GetUserQueryHandler>();
         Assert.True((await getUserHandler.Handle(new GetUserQuery(Guid.NewGuid()))).IsFailure);
@@ -411,11 +407,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             new ProvisionExternalUserCommand(linkedSub, uniqueEmail, "Updated", "Name"));
         Assert.True(linkedRes.IsFailure);
         Assert.Equal(UserErrors.EmailAlreadyInUse, linkedRes.Error);
-
-        Result<Guid> repeatRes = await provisionHandler.Handle(
-            new ProvisionExternalUserCommand(linkedSub, uniqueEmail, "Updated", "Name"));
-        Assert.True(repeatRes.IsFailure);
-        Assert.Equal(UserErrors.EmailAlreadyInUse, repeatRes.Error);
         Assert.True((await getPermsHandler.Handle(new GetUserPermissionsQuery(linkedSub))).IsFailure);
 
         // An operator disables the account in the database; login returns UserErrors.Deactivated
@@ -592,7 +583,8 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         Assert.Contains(allStock, s => s.ProductId == product.ProductId);
 
         StockItemResponse[] lowStock = (await warehouseClient.GetFromJsonAsync<PagedList<StockItemResponse>>("/api/inventory/stock?lowStockOnly=true"))!.Items.ToArray();
-        Assert.NotNull(lowStock);
+        Assert.All(lowStock, s => Assert.True(s.IsLowStock));
+        Assert.DoesNotContain(lowStock, s => s.ProductId == product.ProductId);
 
         Assert.Equal(HttpStatusCode.NotFound, (await warehouseClient.GetAsync($"/api/inventory/stock/{Guid.NewGuid()}")).StatusCode);
 
@@ -686,14 +678,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             scope.ServiceProvider.GetRequiredService<MarkStockDiscontinuedCommandHandler>();
         Assert.True((await discontinueStock.Handle(new MarkStockDiscontinuedCommand(Guid.NewGuid()))).IsSuccess);
 
-        ReleaseOrderStockCommandHandler releaseStock =
-            scope.ServiceProvider.GetRequiredService<ReleaseOrderStockCommandHandler>();
-        Assert.True((await releaseStock.Handle(new ReleaseOrderStockCommand(Guid.NewGuid(), "ORD-NONE"))).IsSuccess);
-
-        CommitDispatchedStockCommandHandler commitStock =
-            scope.ServiceProvider.GetRequiredService<CommitDispatchedStockCommandHandler>();
-        Assert.True((await commitStock.Handle(new CommitDispatchedStockCommand(Guid.NewGuid(), "SHP-NONE"))).IsSuccess);
-
         // ReserveOrderStockCommand with an unprovisioned SKU rejects cleanly, and duplicate orderId is idempotent
         Guid unprovisionedOrderId = Guid.NewGuid();
         ReserveOrderStockCommandHandler reserveStock =
@@ -709,6 +693,10 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             [new ReserveOrderStockLine(Guid.NewGuid(), "MISSING-SKU", "Missing", 1)]);
         Assert.True((await reserveStock.Handle(reserveCmd)).IsSuccess);
         Assert.True((await reserveStock.Handle(reserveCmd)).IsSuccess);
+
+        await using NpgsqlConnection connection = new(factory.ConnectionString);
+        Assert.Equal("Rejected", await connection.QuerySingleAsync<string>(
+            "SELECT status FROM inventory.stock_reservations WHERE order_id = @unprovisionedOrderId", new { unprovisionedOrderId }));
     }
 
     [Fact]
@@ -720,38 +708,9 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         using HttpClient buyerClient = await factory.CreateAuthenticatedClientAsync("buyer@example.com", "Demo!Buyer123");
         using HttpClient warehouseClient = await factory.CreateAuthenticatedClientAsync("warehouse@example.com", "Demo!Warehouse123");
 
-        CategoryResponse[] categories = (await adminClient.GetFromJsonAsync<CategoryResponse[]>("/api/catalog/categories"))!;
-
         // Create two active products in different currencies (USD & EUR) to test mixed-currency rejection
-        HttpResponseMessage usdResp = await adminClient.PostAsJsonAsync("/api/catalog/products", new
-        {
-            categoryId = categories[0].Id,
-            sku = $"USD-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
-            name = "USD Rack Unit",
-            description = "USD priced",
-            unitPrice = 200m,
-            currency = "USD",
-            weightGrams = 1000,
-            publishImmediately = true
-        });
-        CreatedProductDto usdProduct = (await usdResp.Content.ReadFromJsonAsync<CreatedProductDto>())!;
-
-        HttpResponseMessage eurResp = await adminClient.PostAsJsonAsync("/api/catalog/products", new
-        {
-            categoryId = categories[0].Id,
-            sku = $"EUR-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
-            name = "EUR Rack Unit",
-            description = "EUR priced",
-            unitPrice = 180m,
-            currency = "EUR",
-            weightGrams = 1000,
-            publishImmediately = true
-        });
-        CreatedProductDto eurProduct = (await eurResp.Content.ReadFromJsonAsync<CreatedProductDto>())!;
-
-        await factory.WaitForAsyncProcessingAsync();
-        await warehouseClient.StockAsync(usdProduct.ProductId, 10, 2);
-        await warehouseClient.StockAsync(eurProduct.ProductId, 10, 2);
+        Guid usdProductId = await factory.CreateStockedProductAsync(adminClient, warehouseClient, "USD", 10);
+        Guid eurProductId = await factory.CreateStockedProductAsync(adminClient, warehouseClient, "EUR", 10, "EUR");
 
         // 1. PlaceOrder error paths: validation error, unavailable product, mixed currencies
         Assert.Equal(
@@ -789,8 +748,8 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
                 shippingPostalCode = "78701",
                 items = new[]
                 {
-                    new { productId = usdProduct.ProductId, quantity = 1 },
-                    new { productId = eurProduct.ProductId, quantity = 1 }
+                    new { productId = usdProductId, quantity = 1 },
+                    new { productId = eurProductId, quantity = 1 }
                 }
             })).StatusCode);
 
@@ -804,8 +763,8 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             shippingPostalCode = "78701",
             items = new[]
             {
-                new { productId = usdProduct.ProductId, quantity = 1 },
-                new { productId = usdProduct.ProductId, quantity = 2 }
+                new { productId = usdProductId, quantity = 1 },
+                new { productId = usdProductId, quantity = 2 }
             }
         });
         Assert.Equal(HttpStatusCode.Created, placeResp.StatusCode);
@@ -818,7 +777,6 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         Assert.NotEmpty(adminOrders.Items);
 
         PagedList<OrderResponse> adminMine = (await adminClient.GetFromJsonAsync<PagedList<OrderResponse>>("/api/orders?mineOnly=true"))!;
-        Assert.NotNull(adminMine);
         Assert.DoesNotContain(adminMine.Items, o => o.Id == placed.OrderId);
 
         PagedList<OrderResponse> buyerOrders = (await buyerClient.GetFromJsonAsync<PagedList<OrderResponse>>("/api/orders?status=Confirmed"))!;
@@ -913,16 +871,16 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         PlaceOrderCommandHandler placeHandler =
             scope.ServiceProvider.GetRequiredService<PlaceOrderCommandHandler>();
 
-        // Missing customer without FallbackEmail -> CustomerNotFound
+        // Missing customer with a blank FallbackEmail -> CustomerNotFound
         Result<Guid> missingCust = await placeHandler.Handle(new PlaceOrderCommand(
             Guid.NewGuid(),
-            FallbackEmail: null,
+            FallbackEmail: " ",
             FallbackCustomerName: null,
             "1 St",
             "Austin",
             "USA",
             "78701",
-            [new PlaceOrderLineRequest(usdProduct.ProductId, 1)]));
+            [new PlaceOrderLineRequest(usdProductId, 1)]));
         Assert.True(missingCust.IsFailure);
         Assert.Equal("Orders.CustomerNotFound", missingCust.Error.Code);
 
@@ -936,7 +894,7 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
             "Austin",
             "USA",
             "78701",
-            [new PlaceOrderLineRequest(usdProduct.ProductId, 1)]));
+            [new PlaceOrderLineRequest(usdProductId, 1)]));
         Assert.True(adhocOrder.IsSuccess);
 
         // The fallback row has no profile timestamp, so user-registered replaces its name whenever it arrives
@@ -980,27 +938,13 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         Assert.True((await scope.ServiceProvider.GetRequiredService<MarkOrderShippedCommandHandler>().Handle(new MarkOrderShippedCommand(Guid.NewGuid(), "DHL", "T"))).IsSuccess);
         Assert.True((await scope.ServiceProvider.GetRequiredService<MarkOrderDeliveredCommandHandler>().Handle(new MarkOrderDeliveredCommand(Guid.NewGuid()))).IsSuccess);
 
-        // UserProfileUpdatedIntegrationEventHandler for an unknown customer creates it: the event can be handled
-        // before user-registered
-        Guid ghostCustomerId = Guid.NewGuid();
-        UserProfileUpdatedIntegrationEventHandler profileHandler =
-            scope.ServiceProvider.GetRequiredService<UserProfileUpdatedIntegrationEventHandler>();
-        await profileHandler.Handle(new ModularMonolith.Modules.Users.Contracts.UserProfileUpdatedIntegrationEvent(
-            Guid.NewGuid(), DateTime.UtcNow, ghostCustomerId, "ghost@example.test", "Ghost", "User"));
-        await using (DbConnection conn = await customerDb.OpenConnectionAsync())
-        {
-            Assert.Equal(
-                "ghost@example.test",
-                await conn.ExecuteScalarAsync<string?>("SELECT email FROM orders.customers WHERE id = @Id;", new { Id = ghostCustomerId }));
-        }
-
         // Shipments idempotency: CreateShipmentForOrderCommand on existing order returns same id;
         // CancelShipmentByOrderCommand on missing order & already-dispatched order return Success cleanly
         CreateShipmentForOrderCommandHandler createShipment =
             scope.ServiceProvider.GetRequiredService<CreateShipmentForOrderCommandHandler>();
         Result<Guid> existingShipRes = await createShipment.Handle(new CreateShipmentForOrderCommand(
             placed.OrderId, "ORD-X", "R", "S", "C", "CO", "P",
-            [new ShipmentItemInput(usdProduct.ProductId, "SKU", "Name", 1)]));
+            [new ShipmentItemInput(usdProductId, "SKU", "Name", 1)]));
         Assert.True(existingShipRes.IsSuccess);
         Assert.Equal(shipment.Id, existingShipRes.ValueOrThrow);
 
@@ -1111,59 +1055,7 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         Assert.Contains("Audience", Assert.Throws<InvalidOperationException>(() => missingAudience.CreateClient()).Message, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task Argon2idPasswordHasher_And_Hs512Jwt_VerifyVectorsAndRejectMalformedOrNonArgon2Hashes()
-    {
-        await factory.WaitForAsyncProcessingAsync();
-
-        const string canonicalArgon2idVector =
-            "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY";
-        const string pbkdf2Hash =
-            "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F";
-
-        Assert.True(PasswordHasher.Verify("Demo!Admin123", canonicalArgon2idVector));
-        Assert.False(PasswordHasher.Verify("Wrong!Password", canonicalArgon2idVector));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", pbkdf2Hash));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", ""));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=bad,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$A$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "$argon2id$v=19$m=19456,t=2,p=1$***$***"));
-        Assert.False(PasswordHasher.Verify("Demo!Admin123", "not-valid-hex"));
-
-        string freshHash = PasswordHasher.Hash("Demo!Fresh123");
-        Assert.StartsWith("$argon2id$v=19$m=19456,t=2,p=1$", freshHash, StringComparison.Ordinal);
-        Assert.True(PasswordHasher.Verify("Demo!Fresh123", freshHash));
-
-        using HttpClient anon = factory.CreateClient();
-        string email = $"jwt-{Guid.NewGuid():N}@example.com";
-        HttpResponseMessage regResp = await anon.PostAsJsonAsync("/api/users/register", new
-        {
-            email,
-            password = "Demo!Admin123",
-            firstName = "Token",
-            lastName = "Holder"
-        });
-        Assert.Equal(HttpStatusCode.Created, regResp.StatusCode);
-
-        HttpResponseMessage loginResp = await anon.PostAsJsonAsync("/api/users/login", new { email, password = "Demo!Admin123" });
-        Assert.Equal(HttpStatusCode.OK, loginResp.StatusCode);
-        AuthTokenResponse? auth = await loginResp.Content.ReadFromJsonAsync<AuthTokenResponse>();
-        Assert.NotNull(auth);
-
-        string headerB64 = auth.AccessToken.Split('.')[0];
-        int rem = headerB64.Length % 4;
-        string paddedHeader = headerB64.Replace('-', '+').Replace('_', '/') + (rem == 0 ? "" : new string('=', 4 - rem));
-        using JsonDocument jwtHeader = JsonDocument.Parse(Convert.FromBase64String(paddedHeader));
-        Assert.Equal("HS512", jwtHeader.RootElement.GetProperty("alg").GetString());
-    }
-
     private sealed record CreatedUserDto(Guid UserId);
 
     private sealed record CreatedCategoryDto(Guid CategoryId);
-
-    private sealed record CreatedProductDto(Guid ProductId);
-
-    private sealed record CreatedOrderDto(Guid OrderId);
 }

@@ -6,6 +6,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
+using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Outbox;
@@ -23,6 +24,9 @@ internal static class MigrationAndSeedExtensions
     {
         using IServiceScope scope = app.Services.CreateScope();
         ILogger logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("ModularMonolith.Database");
+
+        await DatabaseStartup.WaitForConnectionAsync(
+            scope.ServiceProvider.GetRequiredService<NpgsqlDataSource>(), limit: TimeSpan.FromSeconds(20));
 
         // Every module registers its schema and DbContext, so the host never names module internals.
         ModuleSchemaRegistry registry = scope.ServiceProvider.GetRequiredService<ModuleSchemaRegistry>();

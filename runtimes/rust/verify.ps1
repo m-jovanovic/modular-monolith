@@ -10,14 +10,15 @@ $RustRoot = (Resolve-Path $PSScriptRoot).Path
 $rootHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($RustRoot)))
 $targetVolume = "modular-monolith-rust-target-" + $rootHash.Substring(0, 16).ToLowerInvariant()
 $CovIgnoreRegex = '(architecture-tests|[/\\]tests[/\\]|[/\\]main\.rs$)'
-$MinLineCoverage = 90
+$MinLineCoverage = 95
+$RmqImage = "rabbitmq:4.4-alpine"
 
 function Wait-ForPostgres {
     param(
         [string]$ContainerName
     )
     for ($i = 0; $i -lt 45; $i++) {
-        docker exec $ContainerName pg_isready -U modular_monolith -d modular_monolith_test 2>&1 | Out-Null
+        docker exec $ContainerName pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith_test 2>&1 | Out-Null
         if ($LASTEXITCODE -eq 0) {
             return
         }
@@ -26,11 +27,27 @@ function Wait-ForPostgres {
     throw "Timed out waiting for ephemeral PostgreSQL container '$ContainerName' to become ready."
 }
 
+function Wait-ForRabbitMq {
+    param(
+        [string]$ContainerName
+    )
+    for ($i = 0; $i -lt 150; $i++) {
+        # Not `docker exec rabbitmq-diagnostics`: before the broker is up it creates an Erlang cookie the broker cannot read.
+        if ((docker logs $ContainerName 2>&1 | Out-String) -match "Server startup complete") {
+            return
+        }
+        Start-Sleep -Seconds 1
+    }
+    throw "Timed out waiting for ephemeral RabbitMQ container '$ContainerName' to become ready."
+}
+
 if (Get-Command cargo -ErrorAction SilentlyContinue) {
     Push-Location $RustRoot
     $PgContainer = $null
     $PrevDbUrl = $env:APP_TEST_DATABASE_URL
     $SetTempDbUrl = $false
+    $RmqContainer = $null
+    $PrevRmqUrl = $env:APP_TEST_RABBITMQ_URL
     try {
         Write-Host "==> [Rust] Running cargo clippy --workspace --all-targets -- -D warnings..."
         cargo clippy --workspace --all-targets -- -D warnings
@@ -52,7 +69,8 @@ if (Get-Command cargo -ErrorAction SilentlyContinue) {
                     -e POSTGRES_USER=modular_monolith `
                     -e POSTGRES_PASSWORD=modular_monolith_test_pw `
                     -e POSTGRES_DB=modular_monolith_test `
-                    postgres:18-alpine | Out-Null
+                    postgres:18-alpine `
+                    postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=1000 | Out-Null
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
                 Wait-ForPostgres -ContainerName $PgContainer
@@ -60,6 +78,17 @@ if (Get-Command cargo -ErrorAction SilentlyContinue) {
                 $HostPort = ($PortMapping -split ':')[-1]
                 $env:APP_TEST_DATABASE_URL = "postgres://modular_monolith:modular_monolith_test_pw@127.0.0.1:${HostPort}/modular_monolith_test"
                 $SetTempDbUrl = $true
+            }
+
+            if ([string]::IsNullOrWhiteSpace($env:APP_TEST_RABBITMQ_URL)) {
+                $RmqContainer = "modular-monolith-rust-test-rmq-" + [guid]::NewGuid().ToString("N").Substring(0, 8)
+                Write-Host "==> [Rust] Starting ephemeral $RmqImage container ($RmqContainer)..."
+                docker run -d --rm --name $RmqContainer -p 127.0.0.1::5672 $RmqImage | Out-Null
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+                Wait-ForRabbitMq -ContainerName $RmqContainer
+                $RmqPort = ((docker port $RmqContainer 5672/tcp | Select-Object -First 1).Trim() -split ':')[-1]
+                $env:APP_TEST_RABBITMQ_URL = "amqp://guest:guest@127.0.0.1:${RmqPort}/"
             }
 
             $InstalledComponents = rustup component list --installed 2>&1 | Out-String
@@ -76,7 +105,8 @@ if (Get-Command cargo -ErrorAction SilentlyContinue) {
             }
 
             Write-Host "==> [Rust] Running cargo llvm-cov --workspace (threshold >= ${MinLineCoverage}% lines)..."
-            cargo llvm-cov --workspace --ignore-filename-regex $CovIgnoreRegex --fail-under-lines $MinLineCoverage
+            $env:RUST_TEST_THREADS = "16"
+            cargo llvm-cov --workspace --ignore-filename-regex $CovIgnoreRegex --fail-under-lines $MinLineCoverage -- --include-ignored
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
     }
@@ -91,6 +121,10 @@ if (Get-Command cargo -ErrorAction SilentlyContinue) {
         }
         if ($PgContainer) {
             docker rm -f $PgContainer 2>&1 | Out-Null
+        }
+        if ($RmqContainer) {
+            $env:APP_TEST_RABBITMQ_URL = $PrevRmqUrl
+            docker rm -f $RmqContainer 2>&1 | Out-Null
         }
         Pop-Location
     }
@@ -112,17 +146,30 @@ else {
     else {
         $Suffix = [guid]::NewGuid().ToString("N").Substring(0, 8)
         $PgContainer = $null
+        $RmqContainer = $null
         $NetName = $null
         try {
-            $DockerNetArgs = @()
+            $DockerNetArgs = @("--add-host=host.docker.internal:host-gateway")
             $DockerEnvArgs = @()
-            if ([string]::IsNullOrWhiteSpace($env:APP_TEST_DATABASE_URL)) {
+            if ([string]::IsNullOrWhiteSpace($env:APP_TEST_DATABASE_URL) -or [string]::IsNullOrWhiteSpace($env:APP_TEST_RABBITMQ_URL)) {
                 $NetName = "modular-monolith-rust-test-net-$Suffix"
-                $PgContainer = "modular-monolith-rust-test-pg-$Suffix"
-                Write-Host "==> [Rust] Starting ephemeral postgres:18-alpine container ($PgContainer)..."
                 docker network create $NetName | Out-Null
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
+                $DockerNetArgs += @("--network", $NetName)
+            }
+            if ([string]::IsNullOrWhiteSpace($env:APP_TEST_RABBITMQ_URL)) {
+                $RmqContainer = "modular-monolith-rust-test-rmq-$Suffix"
+                Write-Host "==> [Rust] Starting ephemeral $RmqImage container ($RmqContainer)..."
+                docker run -d --rm --name $RmqContainer --network $NetName --network-alias rabbitmq $RmqImage | Out-Null
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                $DockerEnvArgs += @("-e", "APP_TEST_RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/")
+            }
+            else {
+                $DockerEnvArgs += @("-e", "APP_TEST_RABBITMQ_URL=$($env:APP_TEST_RABBITMQ_URL)")
+            }
+            if ([string]::IsNullOrWhiteSpace($env:APP_TEST_DATABASE_URL)) {
+                $PgContainer = "modular-monolith-rust-test-pg-$Suffix"
+                Write-Host "==> [Rust] Starting ephemeral postgres:18-alpine container ($PgContainer)..."
                 docker run -d --rm `
                     --name $PgContainer `
                     --network $NetName `
@@ -130,16 +177,18 @@ else {
                     -e POSTGRES_USER=modular_monolith `
                     -e POSTGRES_PASSWORD=modular_monolith_test_pw `
                     -e POSTGRES_DB=modular_monolith_test `
-                    postgres:18-alpine | Out-Null
+                    postgres:18-alpine `
+                    postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=1000 | Out-Null
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
                 Wait-ForPostgres -ContainerName $PgContainer
-                $DockerNetArgs = @("--network", $NetName)
-                $DockerEnvArgs = @("-e", "APP_TEST_DATABASE_URL=postgres://modular_monolith:modular_monolith_test_pw@postgres:5432/modular_monolith_test")
+                $DockerEnvArgs += @("-e", "APP_TEST_DATABASE_URL=postgres://modular_monolith:modular_monolith_test_pw@postgres:5432/modular_monolith_test")
             }
             else {
-                $DockerNetArgs = @("--add-host=host.docker.internal:host-gateway")
-                $DockerEnvArgs = @("-e", "APP_TEST_DATABASE_URL=$($env:APP_TEST_DATABASE_URL)")
+                $DockerEnvArgs += @("-e", "APP_TEST_DATABASE_URL=$($env:APP_TEST_DATABASE_URL)")
+            }
+            if ($RmqContainer) {
+                Wait-ForRabbitMq -ContainerName $RmqContainer
             }
 
             $ContainerCmd = @'
@@ -159,7 +208,7 @@ fi
 echo "==> [Rust] Running cargo clippy --workspace --all-targets -- -D warnings..."
 cargo clippy --workspace --all-targets -- -D warnings
 echo "==> [Rust] Running cargo llvm-cov --workspace (threshold >= ${MIN_LINE_COVERAGE}% lines)..."
-cargo llvm-cov --workspace --ignore-filename-regex '(architecture-tests|/tests/|/main\.rs$)' --fail-under-lines "$MIN_LINE_COVERAGE"
+RUST_TEST_THREADS=16 cargo llvm-cov --workspace --ignore-filename-regex '(architecture-tests|/tests/|/main\.rs$)' --fail-under-lines "$MIN_LINE_COVERAGE" -- --include-ignored
 '@
             $ContainerCmd = $ContainerCmd.Replace("`r`n", "`n")
 
@@ -182,6 +231,9 @@ cargo llvm-cov --workspace --ignore-filename-regex '(architecture-tests|/tests/|
             if ($PgContainer) {
                 docker rm -f $PgContainer 2>&1 | Out-Null
             }
+            if ($RmqContainer) {
+                docker rm -f $RmqContainer 2>&1 | Out-Null
+            }
             if ($NetName) {
                 docker network rm $NetName 2>&1 | Out-Null
             }
@@ -193,5 +245,5 @@ if ($Fast) {
     Write-Host "==> [Rust] Fast gate passed: clippy (-D warnings), unit tests, and architecture guardrails."
 }
 else {
-    Write-Host "==> [Rust] Full gate passed: clippy (-D warnings), unit + PostgreSQL integration tests, architecture guardrails, and >= ${MinLineCoverage}% line coverage."
+    Write-Host "==> [Rust] Full gate passed: clippy (-D warnings), unit + PostgreSQL + RabbitMQ integration tests, architecture guardrails, and >= ${MinLineCoverage}% line coverage."
 }

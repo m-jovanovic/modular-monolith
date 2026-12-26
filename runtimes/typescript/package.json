@@ -5,7 +5,7 @@
   "description": "Modular Monolith — TypeScript (Node 26 + Hono + PostgreSQL 18) Runtime",
   "type": "module",
   "engines": {
-    "node": ">=24.0.0"
+    "node": ">=24.7.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -19,7 +19,7 @@
   "dependencies": {
     "@hono/node-server": "^2.1.13",
     "amqplib": "^2.4.4",
-    "hono": "^5.0.3",
+    "hono": "^5.0.5",
     "jose": "^6.3.1",
     "pg": "^8.23.1"
   },

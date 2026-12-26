@@ -51,28 +51,8 @@ class OrderResponse:
     items: list[OrderItemResponse]
 
 
-def map_order_head(h: dict[str, object], items: list[OrderItemResponse]) -> OrderResponse:
-    return OrderResponse(
-        id=h["id"],  # type: ignore[arg-type]
-        order_number=str(h["order_number"]),
-        customer_id=h["customer_id"],  # type: ignore[arg-type]
-        customer_name=str(h["customer_name"]),
-        customer_email=str(h["customer_email"]),
-        shipping_street=str(h["shipping_street"]),
-        shipping_city=str(h["shipping_city"]),
-        shipping_country=str(h["shipping_country"]),
-        shipping_postal_code=str(h["shipping_postal_code"]),
-        currency=str(h["currency"]),
-        total_amount=Decimal(str(h["total_amount"])),
-        status=str(h["status"]),
-        carrier=str(h["carrier"]) if h["carrier"] is not None else None,
-        tracking_code=str(h["tracking_code"]) if h["tracking_code"] is not None else None,
-        rejection_reason=str(h["rejection_reason"]) if h["rejection_reason"] is not None else None,
-        cancellation_reason=str(h["cancellation_reason"]) if h["cancellation_reason"] is not None else None,
-        created_at_utc=h["created_at_utc"],  # type: ignore[arg-type]
-        updated_at_utc=h["updated_at_utc"],  # type: ignore[arg-type]
-        items=items,
-    )
+def map_order_head(h: dict[str, Any], items: list[OrderItemResponse]) -> OrderResponse:
+    return OrderResponse(**h, items=items)
 
 
 class GetOrderByIdQueryHandler:
@@ -126,18 +106,7 @@ class GetOrderByIdQueryHandler:
         if not head_rows:
             return Result.failure(OrderErrors.not_found(order_id))
         head = head_rows[0]
-        items = [
-            OrderItemResponse(
-                id=r["id"],
-                product_id=r["product_id"],
-                sku=str(r["sku"]),
-                product_name=str(r["product_name"]),
-                quantity=int(r["quantity"]),
-                unit_price=Decimal(str(r["unit_price"])),
-                line_total=Decimal(str(r["line_total"])),
-            )
-            for r in item_rows
-        ]
+        items = [OrderItemResponse(**r) for r in item_rows]
         return Result.success(map_order_head(head, items))
 
 

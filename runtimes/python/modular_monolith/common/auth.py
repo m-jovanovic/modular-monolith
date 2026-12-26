@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import secrets
 import threading
 import time
 import urllib.request
@@ -13,9 +12,8 @@ from uuid import UUID, uuid4
 
 import jwt
 from argon2 import PasswordHasher as Argon2LibraryHasher
-from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+from argon2.exceptions import VerificationError
 from argon2.low_level import Type as Argon2Type
-from argon2.low_level import hash_secret as argon2_hash_secret
 
 logger = logging.getLogger("modular_monolith.auth")
 
@@ -62,26 +60,10 @@ class Argon2idPasswordHasher:
         )
 
     def hash_password(self, password: str, salt: bytes | None = None) -> str:
-        salt_bytes = secrets.token_bytes(self.SALT_SIZE) if salt is None else salt
-        encoded = argon2_hash_secret(
-            secret=password.encode("utf-8"),
-            salt=salt_bytes,
-            time_cost=self.TIME_COST,
-            memory_cost=self.MEMORY_KIB,
-            parallelism=self.PARALLELISM,
-            hash_len=self.HASH_SIZE,
-            type=Argon2Type.ID,
-            version=19,
-        )
-        return encoded.decode("ascii")
+        return self._argon2.hash(password, salt=salt)
 
     def verify_password(self, password: str, password_hash: str) -> bool:
-        if not password_hash:
-            return False
-        return self._verify_argon2id_phc(password, password_hash)
-
-    def _verify_argon2id_phc(self, password: str, phc_hash: str) -> bool:
-        parts = phc_hash.split("$")
+        parts = password_hash.split("$")
         if len(parts) != 6 or parts[1] != "argon2id" or parts[2] != "v=19":
             return False
         params: dict[str, int] = {}
@@ -98,8 +80,8 @@ class Argon2idPasswordHasher:
         if not (8 <= m <= 524_288 and 1 <= t <= 32 and 1 <= p <= 16):
             return False
         try:
-            return bool(self._argon2.verify(phc_hash, password))
-        except (VerifyMismatchError, VerificationError, InvalidHashError, ValueError):
+            return self._argon2.verify(password_hash, password)
+        except (VerificationError, ValueError):
             return False
 
 
@@ -154,22 +136,15 @@ class Hs512JwtProvider:
 
     def verify_token(self, token: str) -> dict[str, Any] | None:
         try:
-            decoded = jwt.decode(
+            return jwt.decode(
                 token,
                 self._secret_bytes,
                 algorithms=["HS512"],
                 issuer=self._issuer,
                 audience=self._audience,
                 leeway=30,
-                options={
-                    "require": ["exp", "iss", "aud", "sub"],
-                    "verify_exp": True,
-                    "verify_nbf": True,
-                    "verify_iss": True,
-                    "verify_aud": True,
-                },
+                options={"require": ["exp", "iss", "aud", "sub"]},
             )
-            return decoded if isinstance(decoded, dict) else None
         except Exception:
             return None
 
@@ -233,22 +208,15 @@ class OidcJwtVerifier:
                 return None
             signing_key = jwks_client.get_signing_key_from_jwt(token)
 
-            decoded = jwt.decode(
+            return jwt.decode(
                 token,
                 signing_key.key,
                 algorithms=[alg],
                 issuer=issuer,
                 audience=self._audience,
                 leeway=30,
-                options={
-                    "require": ["exp", "iss", "aud", "sub"],
-                    "verify_exp": True,
-                    "verify_nbf": True,
-                    "verify_iss": True,
-                    "verify_aud": True,
-                },
+                options={"require": ["exp", "iss", "aud", "sub"]},
             )
-            return decoded if isinstance(decoded, dict) else None
         except jwt.PyJWKClientConnectionError as exc:
             logger.warning("OIDC token not verified: the JWKS endpoint is unreachable (%s).", type(exc).__name__)
             return None

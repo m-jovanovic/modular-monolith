@@ -9,7 +9,7 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
-use modular_monolith_common::database::where_clause;
+use modular_monolith_common::database::{run_table_scan, where_clause};
 use modular_monolith_common::domain::iso_utc;
 use modular_monolith_common::domain::iso_utc_opt;
 use modular_monolith_common::domain::AppError;
@@ -22,7 +22,6 @@ use modular_monolith_common::web::AuthOutcome;
 use serde::Deserialize;
 use serde::Serialize;
 use sqlx::{AssertSqlSafe, PgPool, Row};
-use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -115,10 +114,15 @@ impl GetShipmentsHandler {
         pool: &PgPool,
         status: Option<&str>,
         owner: Option<uuid::Uuid>,
+        search: Option<&str>,
         page: Option<i32>,
         page_size: Option<i32>,
     ) -> AppResult<PagedList<ShipmentResponse>> {
         let clean_status = status.map(str::trim).filter(|s| !s.is_empty());
+        let search = search
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{s}%"));
         let (page, page_size, offset) = normalize_paging(page, page_size);
         let mut filters = Vec::new();
         if clean_status.is_some() {
@@ -127,102 +131,96 @@ impl GetShipmentsHandler {
         if owner.is_some() {
             filters.push("s.customer_id = $2");
         }
+        if search.is_some() {
+            filters.push(
+                "(s.order_number || ' ' || s.shipment_number || ' ' || s.recipient_name) COLLATE pg_c_utf8 ILIKE $5",
+            );
+        }
         let filter = where_clause(&filters);
+        // No index serves a search, so it reads every row that the other filters leave. It does that
+        // once, for the count and the page together. A page query of its own would walk the rows newest
+        // first until the page is full, which is much slower than a parallel scan when few rows match.
+        let (found_ids, lateral, paged) = if search.is_some() {
+            (
+                ", array_agg(s.id ORDER BY s.created_at_utc DESC, s.id DESC) AS ids",
+                "LATERAL",
+                "WHERE s.id = ANY(ARRAY(SELECT unnest(t.ids) LIMIT $3 OFFSET $4))".to_string(),
+            )
+        } else {
+            (
+                "",
+                "",
+                format!("{filter} ORDER BY s.created_at_utc DESC, s.id DESC LIMIT $3 OFFSET $4"),
+            )
+        };
 
-        // The count, the page and its lines run on one connection: three statements in a row from the
-        // pool would queue for a connection three times.
-        let mut conn = pool
-            .acquire()
-            .await
-            .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
-        let count_sql = format!(
-            r#"SELECT COUNT(*)
-            FROM shipments.shipments s
-            {filter}"#
+        // The count, the page and each shipment's lines in one statement: one round trip, one snapshot.
+        // A page past the end still returns the single count row, with NULL shipment columns.
+        let sql = format!(
+            concat!(
+                r#"SELECT t.total_count, p.*, i.*
+            FROM (
+                SELECT COUNT(*)::int AS total_count {found_ids}
+                FROM shipments.shipments s
+                {filter}
+            ) t
+            LEFT JOIN {lateral} (
+                SELECT
+                    s.id,
+                    s.shipment_number,
+                    s.order_id,
+                    s.order_number,
+                    s.recipient_name,
+                    s.shipping_street,
+                    s.shipping_city,
+                    s.shipping_country,
+                    s.shipping_postal_code,
+                    s.status,
+                    s.carrier,
+                    s.tracking_code,
+                    s.created_at_utc,
+                    s.dispatched_at_utc,
+                    s.delivered_at_utc
+                FROM shipments.shipments s
+                {paged}
+            ) p ON true
+            "#,
+                shipment_items_lateral!("p.id"),
+                r#"
+            ORDER BY p.created_at_utc DESC, p.id DESC"#
+            ),
+            filter = filter,
+            found_ids = found_ids,
+            lateral = lateral,
+            paged = paged
         );
-        let total_count: i64 = sqlx::query_scalar(AssertSqlSafe(count_sql))
-            .bind(clean_status)
-            .bind(owner)
-            .fetch_one(&mut *conn)
-            .await
-            .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
-        let total_count = i32::try_from(total_count).unwrap_or(i32::MAX);
-        let page_sql = format!(
-            r#"SELECT
-                s.id,
-                s.shipment_number,
-                s.order_id,
-                s.order_number,
-                s.recipient_name,
-                s.shipping_street,
-                s.shipping_city,
-                s.shipping_country,
-                s.shipping_postal_code,
-                s.status,
-                s.carrier,
-                s.tracking_code,
-                s.created_at_utc,
-                s.dispatched_at_utc,
-                s.delivered_at_utc
-            FROM shipments.shipments s
-            {filter}
-            ORDER BY s.created_at_utc DESC, s.id DESC
-            LIMIT $3 OFFSET $4"#
-        );
-        let heads = sqlx::query(AssertSqlSafe(page_sql))
-            .bind(clean_status)
-            .bind(owner)
-            .bind(i64::from(page_size))
-            .bind(offset)
-            .fetch_all(&mut *conn)
-            .await
-            .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
-
-        if heads.is_empty() {
-            return Ok(PagedList::new(Vec::new(), page, page_size, total_count));
+        let whole_table = search.is_some() && owner.is_none();
+        let read = {
+            let pool = pool.clone();
+            let status = clean_status.map(str::to_owned);
+            async move {
+                sqlx::query(AssertSqlSafe(sql))
+                    .bind(status)
+                    .bind(owner)
+                    .bind(i64::from(page_size))
+                    .bind(offset)
+                    .bind(search)
+                    .fetch_all(&pool)
+                    .await
+            }
+        };
+        let rows = if whole_table {
+            run_table_scan(read).await
+        } else {
+            read.await
         }
-
-        let shipment_ids: Vec<Uuid> = heads.iter().map(|h| h.get("id")).collect();
-        let item_rows = sqlx::query(
-            r#"SELECT
-                si.shipment_id,
-                si.id,
-                si.product_id,
-                si.sku,
-                si.product_name,
-                si.quantity
-            FROM shipments.shipment_items si
-            WHERE si.shipment_id = ANY($1)
-            ORDER BY si.sku ASC"#,
-        )
-        .bind(&shipment_ids)
-        .fetch_all(&mut *conn)
-        .await
         .map_err(|e| AppError::failure("Shipments.QueryError", e.to_string()))?;
-        drop(conn);
 
-        let mut items_by_shipment: HashMap<Uuid, Vec<ShipmentItemResponse>> = HashMap::new();
-        for r in item_rows {
-            let parent_id: Uuid = r.get("shipment_id");
-            items_by_shipment
-                .entry(parent_id)
-                .or_default()
-                .push(ShipmentItemResponse {
-                    id: r.get("id"),
-                    product_id: r.get("product_id"),
-                    sku: r.get("sku"),
-                    product_name: r.get("product_name"),
-                    quantity: r.get("quantity"),
-                });
-        }
-
-        let shipments = heads
+        let total_count: i32 = rows.first().map_or(0, |r| r.get("total_count"));
+        let shipments = rows
             .iter()
-            .map(|h| {
-                let id: Uuid = h.get("id");
-                let items = items_by_shipment.remove(&id).unwrap_or_default();
-                map_shipment_response(h, items)
-            })
+            .filter(|r| r.get::<Option<Uuid>, _>("id").is_some())
+            .map(|r| map_shipment_response(r, shipment_items_from_row(r)))
             .collect();
         Ok(PagedList::new(shipments, page, page_size, total_count))
     }
@@ -232,6 +230,7 @@ impl GetShipmentsHandler {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ShipmentsQueryParams {
     status: Option<String>,
+    search: Option<String>,
     page: Option<i32>,
     page_size: Option<i32>,
 }
@@ -250,6 +249,7 @@ pub(crate) async fn get_shipments(
         &module.pool,
         params.status.as_deref(),
         owner,
+        params.search.as_deref(),
         params.page,
         params.page_size,
     )

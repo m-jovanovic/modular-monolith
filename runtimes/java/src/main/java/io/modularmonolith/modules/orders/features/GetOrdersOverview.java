@@ -15,7 +15,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The GetOrdersOverview use case: its request types, handler, endpoint and event handlers. */
 public final class GetOrdersOverview {
     private GetOrdersOverview() {
     }
@@ -72,7 +71,7 @@ public final class GetOrdersOverview {
         @GetMapping("/api/orders/overview")
         @RequirePermission("orders:read")
         public ResponseEntity<Object> overview(HttpServletRequest req) {
-        IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
+            IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
             return ApiResults.ok(getOverviewHandler.handle(new GetOrdersOverviewQuery(
                     caller.permissions().contains("orders:manage") ? null : caller.userId())));
         }

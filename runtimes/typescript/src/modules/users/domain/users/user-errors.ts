@@ -8,10 +8,10 @@ export const UserErrors = {
     "Users.EmailAlreadyInUse",
     "The specified email address is already registered.",
   ),
-  /** Somebody registered the configured email with another password. */
+  /** The configured email belongs to an account with another password, or to a deactivated one. */
   firstAdminEmailTaken: Errors.conflict(
     "Users.FirstAdminEmailTaken",
-    "The first administrator's email is already registered with a different password.",
+    "The first administrator's email is already registered with a different password or is deactivated.",
   ),
   invalidCredentials: Errors.problem("Users.InvalidCredentials", "Invalid email or password."),
   /** The change would leave nobody who can manage users. */

@@ -41,12 +41,12 @@ Also works with `npm create modular-monolith@latest`, `pnpm create modular-monol
 | Flag | Values | Description |
 | :--- | :--- | :--- |
 | `-r, --runtime <lang>` | `dotnet`, `rust`, `go`, `typescript`, `python`, `java`, `kotlin` | Promotes ONLY the chosen runtime to the project root. |
-| `-m, --mode <mode>` | `reference` *(default)*, `skeleton` | `reference` includes all 5 commerce modules; `skeleton` strips down to `Users` + Common Kernel + `DOMAIN_BRIEF.md` for greenfield apps. |
+| `-m, --mode <mode>` | `reference` *(default)*, `skeleton` | `reference` includes all 5 modules (`Users` and four commerce modules); `skeleton` strips down to `Users` + Common Kernel + `DOMAIN_BRIEF.md` for greenfield apps. |
 | `--skeleton` | — | Shorthand for `--mode skeleton`. |
 | `--auth <mode>` | `local-jwt` *(default)*, `oidc` | Configures built-in `Argon2id` + `HS512` JWT or external OIDC IdP. |
 | `--oidc-provider <idp>` | `keycloak` *(local Docker)*, `clerk`, `auth0`, `entra`, `cognito`, `workos`, `supabase`, `zitadel` | When using `--auth oidc`: `keycloak` wires a ready-to-run local Docker Keycloak container + `modular-monolith` realm; all other providers generate pre-filled manual `.env.example` templates. |
-| `--event-bus <bus>` | `in-memory` *(default)*, `rabbitmq` | `in-memory` routes integration events through bounded in-process channels. `rabbitmq` adds a RabbitMQ 4.2 container and uses a durable topic exchange with one queue and dead-letter queue per subscription. Either way the outbox (`FOR UPDATE SKIP LOCKED`) and the inbox guarantee at-least-once, idempotent delivery. Switch later with `EVENTBUS_TRANSPORT`. |
-| `--ui` / `--no-ui` | — | Include or omit the React 19 + TailwindCSS v4 operations console. |
+| `--event-bus <bus>` | `in-memory` *(default)*, `rabbitmq` | `in-memory` routes integration events through bounded in-process channels. `rabbitmq` adds a RabbitMQ 4.4 container and uses a durable topic exchange with one queue and dead-letter queue per subscription. Either way the outbox (`FOR UPDATE SKIP LOCKED`) and the inbox guarantee at-least-once, idempotent delivery. Switch later with `EVENTBUS_TRANSPORT`. |
+| `--ui` / `--no-ui` | — | Include or omit the React 19 + TailwindCSS v4 operations console (`reference` mode only). |
 | `-y, --yes` | — | Skip interactive prompts and accept defaults. |
 
 ## Check module boundaries in any repository
@@ -106,7 +106,7 @@ The SQL rules cover source literals and standalone SQL files under a module. To 
 }
 ~~~
 
-The checker reads imports, `using` directives, qualified names and string literals with a small lexer per language. It does not resolve types, so it cannot see a dependency that only arrives through reflection, dependency injection or a generated file. Keep each runtime's native architecture tests for the deeper rules (layer purity, lock order and so on).
+The checker reads imports, `using` directives, qualified names and string literals with a small lexer per language. It does not resolve types, so it cannot see a dependency that only arrives through reflection, dependency injection or a generated file. It reads a query that is concatenated from several strings as one, but it can't follow a table name that is held in a variable. Keep each runtime's native architecture tests for the deeper rules (layer purity, lock order and so on).
 
 ## Field Guide & Architecture Docs
 

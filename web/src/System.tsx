@@ -7,17 +7,20 @@ import {
   type Order,
   type ReadinessReport
 } from './api';
-import { ActionForm, Badge, Empty, Title, type ScreenProps } from './ui';
+import { ActionForm, Badge, Empty, LoadError, Title, type ScreenProps } from './ui';
+import { onePage, useList } from './workspace';
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export default function System({
   token,
-  data,
+  version,
   can,
   done,
   seeded
 }: ScreenProps & { seeded: boolean }) {
+  const categories = useList('categories', version, () => onePage(api.getCategories()));
+  const category = categories.loaded?.rows[0];
   const [arch, setArch] = useState<ArchitectureSnapshot>();
   const [deadLetters, setDeadLetters] = useState<DeadLetterItem[]>([]);
   const [failedEvents, setFailedEvents] = useState<FailedOutboxMessage[]>([]);
@@ -65,6 +68,7 @@ export default function System({
           Refresh diagnostics
         </button>
       </Title>
+      <LoadError lists={[categories]} />
       {error && (
         <p role="alert" className="error">
           {error}
@@ -202,7 +206,7 @@ export default function System({
           )}
         </section>
       )}
-      {seeded && can('catalog:modify') && can('inventory:modify') && can('orders:create') && data.categories.length > 0 && (
+      {seeded && can('catalog:modify') && can('inventory:modify') && can('orders:create') && category && (
         <details className="panel diagnostic-lab">
           <summary>Concurrent checkout test</summary>
           <ActionForm
@@ -212,7 +216,7 @@ export default function System({
               const sku = 'RACE-' + crypto.randomUUID().slice(0, 8).toUpperCase();
               const { productId } = await api.createProduct(
                 {
-                  categoryId: data.categories[0].id,
+                  categoryId: category.id,
                   sku,
                   name: 'Allocation test ' + sku,
                   description: 'Single-unit reservation check',

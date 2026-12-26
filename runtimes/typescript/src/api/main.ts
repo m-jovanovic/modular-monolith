@@ -1,8 +1,9 @@
 import cluster from "node:cluster";
-import { serve, type ServerType } from "@hono/node-server";
+import { serve } from "@hono/node-server";
 import { loadAppConfig } from "../common/config.js";
 import { bootstrapModularMonolithApp } from "./app.js";
 import { logger } from "../common/logger.js";
+import { closeServer } from "./shutdown.js";
 
 /**
  * With Server__Workers > 1 the primary forks that many workers, as Node services run in production (one
@@ -15,44 +16,25 @@ function runPrimary(workers: number): void {
     cluster.fork();
   }
   let shuttingDown = false;
-  cluster.on("exit", (worker, code) => {
-    if (!shuttingDown) {
-      logger.error(`Worker ${worker.process.pid} exited with code ${code}; stopping the runtime`);
-      shuttingDown = true;
-      for (const other of Object.values(cluster.workers ?? {})) {
-        other?.kill("SIGTERM");
-      }
-      process.exitCode = 1;
-    }
-  });
   const stop = (): void => {
     shuttingDown = true;
     for (const worker of Object.values(cluster.workers ?? {})) {
       worker?.kill("SIGTERM");
     }
   };
+  cluster.on("exit", (worker, code) => {
+    if (!shuttingDown) {
+      logger.error(`Worker ${worker.process.pid} exited with code ${code}; stopping the runtime`);
+      stop();
+      process.exitCode = 1;
+    }
+  });
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
 }
 
 /** How long in-flight requests get to finish on shutdown before their connections are dropped. */
 const SHUTDOWN_DRAIN_MS = 10_000;
-
-/** Stops accepting connections and waits for in-flight requests, for at most `deadlineMs`. */
-function closeServer(server: ServerType, deadlineMs: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      if ("closeAllConnections" in server) {
-        server.closeAllConnections();
-      }
-      resolve();
-    }, deadlineMs);
-    server.close(() => {
-      clearTimeout(timer);
-      resolve();
-    });
-  });
-}
 
 async function main(): Promise<void> {
   const config = loadAppConfig(process.env);

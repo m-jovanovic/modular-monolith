@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -12,7 +11,7 @@ from aio_pika.abc import AbstractChannel, AbstractIncomingMessage, AbstractRobus
 from modular_monolith.common.event_bus.dispatcher import SubscriptionDispatcher
 from modular_monolith.common.event_bus.events import IntegrationEvent, build_topic_name
 from modular_monolith.common.event_bus.subscriptions import Subscription, Subscriptions
-from modular_monolith.common.serialization import encode
+from modular_monolith.common.serialization import encode, from_json, to_json
 from modular_monolith.common.telemetry import trace_span
 
 logger = logging.getLogger("modular_monolith.event_bus.rabbitmq")
@@ -67,7 +66,7 @@ class RabbitMqEventBus:
                     raise
                 logger.warning("RabbitMQ is unreachable; retrying in 2s: %s", exc)
                 await asyncio.sleep(2)
-        channel = await self._connection.channel(publisher_confirms=True)
+        channel = await self._connection.channel(publisher_confirms=True, on_return_raises=True)
         self._publish_channel = channel
         # Publish only after every subscription queue exists, so no event is routed to nowhere.
         self._exchange = await channel.declare_exchange(
@@ -126,15 +125,16 @@ class RabbitMqEventBus:
             },
         ) as span:
             message = aio_pika.Message(
-                body=json.dumps(encode(integration_event)).encode("utf-8"),
+                body=to_json(encode(integration_event)).encode("utf-8"),
                 message_id=str(integration_event.id),
                 type=topic_name,
                 content_type="application/json",
                 delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
                 headers={"traceparent": span.to_traceparent()},
             )
-            # Publisher confirms: this returns once the broker has persisted the message.
-            await self._exchange.publish(message, routing_key=topic_name)
+            await self._exchange.publish(
+                message, routing_key=topic_name, mandatory=bool(self._subscriptions.for_topic(topic_name))
+            )
 
     async def pending_count(self, subscription_name: str) -> int:
         """The subscription queue's ready messages plus the ones this process holds unacked."""
@@ -219,7 +219,7 @@ class RabbitMqEventBus:
 
     async def _handle(self, sub: Subscription, message: AbstractIncomingMessage) -> bool:
         try:
-            data: Any = json.loads(message.body.decode("utf-8"))
+            data: Any = from_json(message.body)
             event = sub.decode(data)
         except Exception as exc:
             logger.error("Subscription %s received an unreadable message; dead-lettered: %s", sub.name, exc)

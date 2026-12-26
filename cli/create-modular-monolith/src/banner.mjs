@@ -7,8 +7,6 @@ export const RUNTIMES = [
     stack: ".NET 11 (C# 15) · ASP.NET Core Minimal API · EF Core 11 + Dapper",
     channel: "System.Threading.Channels",
     guardrail: "NetArchTest + Roslyn/SonarAnalyzer (0 warnings)",
-    verifyCmd: "./verify.ps1",
-    verifySh: "./verify.sh",
   },
   {
     id: "rust",
@@ -16,8 +14,6 @@ export const RUNTIMES = [
     stack: "Multi-Crate Cargo Workspace · Axum 0.8 · SQLx Postgres",
     channel: "tokio::sync::mpsc::channel",
     guardrail: "crates/architecture-tests + cargo clippy -D warnings",
-    verifyCmd: "./verify.ps1",
-    verifySh: "./verify.sh",
   },
   {
     id: "go",
@@ -25,8 +21,6 @@ export const RUNTIMES = [
     stack: "Go 1.27 · internal/modules/* · net/http ServeMux · jackc/pgx v5",
     channel: "Buffered chan Envelope",
     guardrail: "go/ast boundary & SQL scanner + go vet",
-    verifyCmd: "./verify.ps1",
-    verifySh: "./verify.sh",
   },
   {
     id: "typescript",
@@ -34,8 +28,6 @@ export const RUNTIMES = [
     stack: "Node 26 LTS · TypeScript 7 · Hono · pg Pool",
     channel: "BoundedAsyncChannel<Envelope>",
     guardrail: "ts.createSourceFile AST/SQL scanner + tsc --strict",
-    verifyCmd: "./verify.ps1",
-    verifySh: "./verify.sh",
   },
   {
     id: "python",
@@ -43,8 +35,6 @@ export const RUNTIMES = [
     stack: "Python 3.15 · FastAPI + Uvicorn · psycopg v3 AsyncConnectionPool",
     channel: "asyncio.Queue(maxsize)",
     guardrail: "Python ast import/SQL scanner + ruff check",
-    verifyCmd: "./verify.ps1",
-    verifySh: "./verify.sh",
   },
   {
     id: "java",
@@ -52,8 +42,6 @@ export const RUNTIMES = [
     stack: "Java 27 · Spring Boot 4.2 · Virtual Threads · JdbcTemplate",
     channel: "LinkedBlockingQueue<Envelope>",
     guardrail: "ArchUnit + SQL scanner + javac -Werror",
-    verifyCmd: "./verify.ps1",
-    verifySh: "./verify.sh",
   },
   {
     id: "kotlin",
@@ -61,8 +49,6 @@ export const RUNTIMES = [
     stack: "Kotlin 2.5 · Ktor 3 · Coroutines · HikariCP + plain SQL",
     channel: "Channel<Envelope>",
     guardrail: "Konsist + SQL scanner + allWarningsAsErrors",
-    verifyCmd: "./verify.ps1",
-    verifySh: "./verify.sh",
   },
 ];
 
@@ -77,7 +63,6 @@ export const OIDC_PROVIDERS = [
     localDocker: true,
     authority: "http://localhost:8081/realms/modular-monolith",
     audience: "modular-monolith-api",
-    requireHttps: false,
   },
   {
     id: "clerk",
@@ -87,7 +72,6 @@ export const OIDC_PROVIDERS = [
     localDocker: false,
     authority: "https://<your-clerk-frontend-api>.clerk.accounts.dev",
     audience: "modular-monolith-api",
-    requireHttps: true,
   },
   {
     id: "auth0",
@@ -97,7 +81,6 @@ export const OIDC_PROVIDERS = [
     localDocker: false,
     authority: "https://<your-tenant>.us.auth0.com/",
     audience: "https://api.example.com",
-    requireHttps: true,
   },
   {
     id: "entra",
@@ -107,7 +90,6 @@ export const OIDC_PROVIDERS = [
     localDocker: false,
     authority: "https://login.microsoftonline.com/<tenant-id>/v2.0",
     audience: "api://<client-id>",
-    requireHttps: true,
   },
   {
     id: "cognito",
@@ -117,7 +99,6 @@ export const OIDC_PROVIDERS = [
     localDocker: false,
     authority: "https://cognito-idp.<region>.amazonaws.com/<user-pool-id>",
     audience: "<app-client-id>",
-    requireHttps: true,
   },
   {
     id: "workos",
@@ -127,7 +108,6 @@ export const OIDC_PROVIDERS = [
     localDocker: false,
     authority: "https://<your-authkit-domain>.authkit.app",
     audience: "<workos-client-id>",
-    requireHttps: true,
   },
   {
     id: "supabase",
@@ -137,7 +117,6 @@ export const OIDC_PROVIDERS = [
     localDocker: false,
     authority: "https://<project-ref>.supabase.co/auth/v1",
     audience: "authenticated",
-    requireHttps: true,
   },
   {
     id: "zitadel",
@@ -147,7 +126,6 @@ export const OIDC_PROVIDERS = [
     localDocker: false,
     authority: "https://<your-instance>.zitadel.cloud",
     audience: "<project-client-id>",
-    requireHttps: true,
   },
 ];
 
@@ -208,7 +186,6 @@ export function createPalette(enabled) {
       sage: id,
       mint: id,
       cream: id,
-      cyan: id,
       green: id,
     };
   }
@@ -220,7 +197,6 @@ export function createPalette(enabled) {
     sage: wrap("\x1b[38;5;151m"),
     mint: wrap("\x1b[38;5;115m"),
     cream: wrap("\x1b[1;97m"),
-    cyan: wrap("\x1b[36m"),
     green: wrap("\x1b[32m"),
   };
 }
@@ -236,7 +212,6 @@ const WORDMARK = [
 
 const TAGLINE = "SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA · KOTLIN";
 
-// One definition of the art: the plain lines are the coloured ones rendered without colour.
 function bannerLines(c) {
   return [
     `     ${c.cream("▄▄█▄▄")}       ${c.cream(WORDMARK[0])}`,
@@ -248,8 +223,6 @@ function bannerLines(c) {
     `                 ${c.mint(TAGLINE)}`,
   ];
 }
-
-export const PLAIN_ASCII_LINES = bannerLines(createPalette(false));
 
 export function renderBanner({ color = supportsColor() } = {}) {
   return `\n${bannerLines(createPalette(color)).join("\n")}\n`;

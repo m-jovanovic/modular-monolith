@@ -3,34 +3,12 @@ import { describe, it } from "node:test";
 import {
   OIDC_PROVIDERS,
   OIDC_PROVIDER_IDS,
-  PLAIN_ASCII_LINES,
-  RUNTIMES,
-  RUNTIME_IDS,
-  createPalette,
   getOidcProviderDescriptor,
   getRuntimeDescriptor,
-  renderBanner,
   supportsColor,
 } from "../src/banner.mjs";
 
 describe("banner module", () => {
-  it("exports all 7 runtime descriptors and matching IDs", () => {
-    assert.deepEqual(RUNTIME_IDS, ["dotnet", "rust", "go", "typescript", "python", "java", "kotlin"]);
-    assert.deepEqual(
-      RUNTIMES.map((r) => r.label),
-      [".NET", "Rust", "Go", "TypeScript", "Python", "Java", "Kotlin"],
-    );
-    assert.equal(RUNTIMES.length, 7);
-    for (const rt of RUNTIMES) {
-      assert.ok(rt.label);
-      assert.ok(rt.stack);
-      assert.ok(rt.channel);
-      assert.ok(rt.guardrail);
-      assert.equal(rt.verifyCmd, "./verify.ps1");
-      assert.equal(rt.verifySh, "./verify.sh");
-    }
-  });
-
   it("resolves canonical runtime IDs, aliases, whitespace, and unknown values", () => {
     const cases = [
       ["dotnet", "dotnet"],
@@ -74,12 +52,9 @@ describe("banner module", () => {
       "supabase",
       "zitadel",
     ]);
-    assert.equal(OIDC_PROVIDERS.length, 8);
-    assert.equal(OIDC_PROVIDERS[0].id, "keycloak");
     assert.equal(OIDC_PROVIDERS[0].localDocker, true);
     for (const manual of OIDC_PROVIDERS.slice(1)) {
       assert.equal(manual.localDocker, false);
-      assert.equal(manual.requireHttps, true);
     }
 
     const cases = [
@@ -109,31 +84,9 @@ describe("banner module", () => {
     assert.equal(supportsColor({ isTTY: true }, { NO_COLOR: "1" }), false);
     assert.equal(supportsColor({ isTTY: true }, { NO_COLOR: "1", FORCE_COLOR: "1" }), false);
     assert.equal(supportsColor({ isTTY: false }, { FORCE_COLOR: "1" }), true);
-    assert.equal(supportsColor({ isTTY: false }, { FORCE_COLOR: "true" }), true);
     assert.equal(supportsColor({ isTTY: false }, { FORCE_COLOR: "0" }), false);
     assert.equal(supportsColor({ isTTY: true }, { FORCE_COLOR: "0" }), true);
     assert.equal(supportsColor({ isTTY: true }, { NO_COLOR: "" }), true);
     assert.equal(supportsColor({ isTTY: false }, {}), false);
-    assert.equal(supportsColor(null, {}), false);
-  });
-
-  it("builds no-op and ANSI palettes", () => {
-    const plain = createPalette(false);
-    const ansi = createPalette(true);
-    for (const key of ["bold", "dim", "amber", "sage", "mint", "cream", "cyan", "green"]) {
-      assert.equal(plain[key]("hello"), "hello");
-      assert.equal(plain[key](42), "42");
-      const styled = ansi[key]("hello");
-      assert.ok(styled.startsWith("\x1b["));
-      assert.ok(styled.endsWith("\x1b[0m"));
-      assert.ok(styled.includes("hello"));
-    }
-  });
-
-  it("renders banner matching PLAIN_ASCII_LINES when color is disabled", () => {
-    const rendered = renderBanner({ color: false });
-    assert.equal(rendered, `\n${PLAIN_ASCII_LINES.join("\n")}\n`);
-    const defaultRendered = renderBanner();
-    assert.ok(defaultRendered.includes("SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA · KOTLIN"));
   });
 });

@@ -1,4 +1,5 @@
 import { Money } from "../common/domain/index.js";
+import type { Result } from "../common/domain/index.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -10,9 +11,9 @@ import type { EventBusDiagnostics } from "../common/event-bus/diagnostics.js";
 import type { IEventBus } from "../common/event-bus/events.js";
 import { fixedWindowRateLimit } from "../common/web/rate-limit.js";
 import { Argon2idPasswordHasher } from "../common/auth/crypto.js";
-import { createPgPool, DATABASE_POOL_SIZE, type PgPool, DbQueryExecutor, requireConnectionsPerModule, verifyZeroPublicSchemaTables } from "../common/database.js";
+import { createPgPool, DATABASE_POOL_SIZE, type PgPool, DbQueryExecutor, requireConnectionsPerModule, verifyZeroPublicSchemaTables, waitForDatabase } from "../common/database.js";
 import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString, readSubject } from "../common/auth/jwt.js";
-import { InMemoryCacheService } from "../common/auth/cache.js";
+import { InMemoryCacheService, permissionCacheKey } from "../common/auth/cache.js";
 import { systemClock } from "../common/kernel.js";
 import { effectiveOutboxWorkers, type ModuleOutboxProcessor, OutboxActivityTracker } from "../common/outbox/outbox.js";
 import { ModuleSchemaRegistry } from "../common/migration.js";
@@ -78,7 +79,8 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
   const { bus: eventBus, subscriptions, diagnostics } = createEventBus(config.eventBus);
   const outboxOptions = { ...config.outbox, dispatchConcurrency: config.eventBus.consumerConcurrency };
   const authRateLimit = fixedWindowRateLimit({
-    permitLimit: config.rateLimiting.authPermitLimit,
+    // Each worker process counts on its own, so it gets its share of the limit.
+    permitLimit: Math.max(1, Math.floor(config.rateLimiting.authPermitLimit / config.workers)),
     windowSeconds: config.rateLimiting.authWindowSeconds,
     clientKey: (c) => {
       try {
@@ -157,14 +159,10 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
     shipmentsModule.outboxProcessor,
   ];
 
-  try {
-    requireConnectionsPerModule(poolMax, outboxProcessors.length, config.workers);
-  } catch (err) {
-    await pool.end();
-    throw err;
-  }
+  requireConnectionsPerModule(poolMax, outboxProcessors.length, config.workers);
 
   if (config.applyMigrationsOnStartup) {
+    await waitForDatabase(pool);
     await migrateUsersModule(pool);
     await migrateCatalogModule(pool);
     await migrateInventoryModule(pool);
@@ -187,13 +185,22 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
 
   if (config.seedDemoData) {
     inventoryModule.enableDemoOpeningStock();
-    await seedDemoWorkspace({
-      usersModule,
-      catalogModule,
-      outboxProcessors,
-      diagnostics,
-      outboxActivityTracker,
-    });
+    // Processes that start together seed one after the other, so the second finds the workspace complete.
+    const lock = await pool.connect();
+    try {
+      await lock.query("BEGIN");
+      await lock.query("SELECT pg_advisory_xact_lock(hashtextextended('modular-monolith:demo-seed', 0))");
+      await seedDemoWorkspace({
+        usersModule,
+        catalogModule,
+        outboxProcessors,
+        diagnostics,
+        outboxActivityTracker,
+      });
+    } finally {
+      await lock.query("COMMIT");
+      lock.release();
+    }
   }
 
   if (!config.isOidcMode && config.firstAdmin.email !== "") {
@@ -203,6 +210,11 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
   const app = new Hono<AppHttpEnv>();
 
   app.onError((err, c) => {
+    // A client that went away is not a fault: nobody reads this response, and .NET answers it with a 499 too.
+    const { aborted, reason } = c.req.raw.signal;
+    if (aborted && (err === reason || err.cause === reason)) {
+      return new Response(null, { status: 499 });
+    }
     logger.error(`Unhandled exception on ${c.req.method} ${c.req.path}`, {
       "exception.message": err instanceof Error ? err.message : String(err),
       "exception.stacktrace": err instanceof Error ? (err.stack ?? "") : "",
@@ -270,6 +282,7 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
         }
       },
       incomingTraceParent,
+      () => (c.res.status >= 500 ? (c.error?.message ?? `HTTP ${c.res.status}`) : undefined),
     );
   });
 
@@ -280,14 +293,12 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
   app.use("*", async (c, next) => {
     const authHeader = c.req.header("authorization") ?? c.req.header("Authorization");
     if (!authHeader) {
-      c.set("authError", "missing");
       await next();
       return;
     }
 
     const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
     if (!match || !match[1]) {
-      c.set("authError", "invalid");
       await next();
       return;
     }
@@ -298,7 +309,6 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
       : await jwtProvider.verifyToken(token);
 
     if (!verifiedClaims) {
-      c.set("authError", "invalid");
       await next();
       return;
     }
@@ -309,7 +319,6 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
       : readClaimString(verifiedClaims, "nameid") ?? readClaimString(verifiedClaims, "sub");
 
     if (!identityId) {
-      c.set("authError", "invalid");
       await next();
       return;
     }
@@ -395,7 +404,15 @@ async function resolvePrincipalPermissions(params: {
     return result.isFailure ? null : result.value;
   };
   if (!params.cacheService) return load();
-  return params.cacheService.getOrLoad(`auth:permissions:${params.identityId}`, PERMISSION_CACHE_TTL_MS, load);
+  return params.cacheService.getOrLoad(permissionCacheKey(params.identityId), PERMISSION_CACHE_TTL_MS, load);
+}
+
+/** The value of a finished seeding step. A step that failed stops the start with its reason. */
+function requireSeeded<T>(step: string, result: Result<T>): T {
+  if (result.isFailure) {
+    throw new Error(`Seeding ${step} failed: ${result.error.code}: ${result.error.description}`);
+  }
+  return result.value;
 }
 
 async function seedDemoWorkspace(params: {
@@ -406,110 +423,101 @@ async function seedDemoWorkspace(params: {
   outboxActivityTracker: OutboxActivityTracker;
 }): Promise<void> {
   for (const persona of DEMO_PERSONAS) {
-    await params.usersModule.seedUserWithRole(
-      {
-        email: persona.email,
-        password: persona.password,
-        firstName: persona.firstName,
-        lastName: persona.lastName,
-      },
-      persona.role,
-    );
+    const { email, password, firstName, lastName, role } = persona;
+    const account = await params.usersModule.seedUserWithRole({ email, password, firstName, lastName }, role);
+    // The demo accounts are there already on every start but the first.
+    if (account.isSuccess || account.error.code !== "Users.EmailAlreadyInUse") {
+      requireSeeded(`the account ${email}`, account);
+    }
   }
 
-  const existingCats = await params.catalogModule.getCategoriesHandler.handle({});
+  const existingCats = await params.catalogModule.getCategoriesHandler.handle();
   if (!existingCats.isSuccess || existingCats.value.length === 0) {
-    const computeCat = await params.catalogModule.createCategoryHandler.handle({
+    const computeCategoryId = requireSeeded("the compute category", await params.catalogModule.createCategoryHandler.handle({
       slug: "compute-nodes",
       name: "Compute & Rack Nodes",
       description: "High-density rack servers and AI inference blade units.",
-    });
+    }));
 
-    const networkCat = await params.catalogModule.createCategoryHandler.handle({
+    const networkCategoryId = requireSeeded("the network category", await params.catalogModule.createCategoryHandler.handle({
       slug: "optical-networking",
       name: "Optical Networking",
       description: "Top-of-rack switches, transceivers, and low-latency interconnects.",
-    });
+    }));
 
-    const edgeCat = await params.catalogModule.createCategoryHandler.handle({
+    const edgeCategoryId = requireSeeded("the edge category", await params.catalogModule.createCategoryHandler.handle({
       slug: "industrial-edge",
       name: "Industrial Edge Gateways",
       description: "Ruggedized telemetry gateways and DIN-rail sensor controllers.",
-    });
+    }));
 
-    if (computeCat.isSuccess) {
-      await params.catalogModule.createProductHandler.handle({
-        categoryId: computeCat.value,
-        sku: "SRV-BLADE-X2",
-        name: "Rackmount Blade Server X2 (64-Core)",
-        description: "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
-        unitPrice: Money.of("4250.0"),
-        currency: "USD",
-        weightGrams: 14800,
-        publishImmediately: true,
-      });
+    requireSeeded("product SRV-BLADE-X2", await params.catalogModule.createProductHandler.handle({
+      categoryId: computeCategoryId,
+      sku: "SRV-BLADE-X2",
+      name: "Rackmount Blade Server X2 (64-Core)",
+      description: "Dual-socket 2U rackmount compute node with redundant NVMe bays.",
+      unitPrice: Money.of("4250.0"),
+      currency: "USD",
+      weightGrams: 14800,
+      publishImmediately: true,
+    }));
 
-      await params.catalogModule.createProductHandler.handle({
-        categoryId: computeCat.value,
-        sku: "GPU-MOD-H200",
-        name: "Tensor Accelerator Module 141GB",
-        description:
-          "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation.",
-        unitPrice: Money.of("8900.0"),
-        currency: "USD",
-        weightGrams: 3200,
-        publishImmediately: true,
-      });
-    }
+    requireSeeded("product GPU-MOD-H200", await params.catalogModule.createProductHandler.handle({
+      categoryId: computeCategoryId,
+      sku: "GPU-MOD-H200",
+      name: "Tensor Accelerator Module 141GB",
+      description:
+        "High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation.",
+      unitPrice: Money.of("8900.0"),
+      currency: "USD",
+      weightGrams: 3200,
+      publishImmediately: true,
+    }));
 
-    if (networkCat.isSuccess) {
-      await params.catalogModule.createProductHandler.handle({
-        categoryId: networkCat.value,
-        sku: "SW-TOR-400G",
-        name: "32-Port 400GbE Top-of-Rack Switch",
-        description: "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs.",
-        unitPrice: Money.of("6100.0"),
-        currency: "USD",
-        weightGrams: 9400,
-        publishImmediately: true,
-      });
+    requireSeeded("product SW-TOR-400G", await params.catalogModule.createProductHandler.handle({
+      categoryId: networkCategoryId,
+      sku: "SW-TOR-400G",
+      name: "32-Port 400GbE Top-of-Rack Switch",
+      description: "Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs.",
+      unitPrice: Money.of("6100.0"),
+      currency: "USD",
+      weightGrams: 9400,
+      publishImmediately: true,
+    }));
 
-      await params.catalogModule.createProductHandler.handle({
-        categoryId: networkCat.value,
-        sku: "OPT-QSFP-DD",
-        name: "400G QSFP-DD Optical Transceiver",
-        description: "Single-mode 2km optical transceiver module for data center fabrics.",
-        unitPrice: Money.of("390.0"),
-        currency: "USD",
-        weightGrams: 180,
-        publishImmediately: true,
-      });
-    }
+    requireSeeded("product OPT-QSFP-DD", await params.catalogModule.createProductHandler.handle({
+      categoryId: networkCategoryId,
+      sku: "OPT-QSFP-DD",
+      name: "400G QSFP-DD Optical Transceiver",
+      description: "Single-mode 2km optical transceiver module for data center fabrics.",
+      unitPrice: Money.of("390.0"),
+      currency: "USD",
+      weightGrams: 180,
+      publishImmediately: true,
+    }));
 
-    if (edgeCat.isSuccess) {
-      await params.catalogModule.createProductHandler.handle({
-        categoryId: edgeCat.value,
-        sku: "EDG-GW-PRO",
-        name: "Rugged Industrial Telemetry Gateway",
-        description: "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA.",
-        unitPrice: Money.of("1150.0"),
-        currency: "USD",
-        weightGrams: 2100,
-        publishImmediately: true,
-      });
+    requireSeeded("product EDG-GW-PRO", await params.catalogModule.createProductHandler.handle({
+      categoryId: edgeCategoryId,
+      sku: "EDG-GW-PRO",
+      name: "Rugged Industrial Telemetry Gateway",
+      description: "IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA.",
+      unitPrice: Money.of("1150.0"),
+      currency: "USD",
+      weightGrams: 2100,
+      publishImmediately: true,
+    }));
 
-      await params.catalogModule.createProductHandler.handle({
-        categoryId: edgeCat.value,
-        sku: "EDG-NPU-MINI",
-        name: "Compact Vision Edge Unit (Draft)",
-        description:
-          "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off.",
-        unitPrice: Money.of("780.0"),
-        currency: "USD",
-        weightGrams: 950,
-        publishImmediately: false,
-      });
-    }
+    requireSeeded("product EDG-NPU-MINI", await params.catalogModule.createProductHandler.handle({
+      categoryId: edgeCategoryId,
+      sku: "EDG-NPU-MINI",
+      name: "Compact Vision Edge Unit (Draft)",
+      description:
+        "Next-generation DIN-rail optical inspection unit awaiting final QA sign-off.",
+      unitPrice: Money.of("780.0"),
+      currency: "USD",
+      weightGrams: 950,
+      publishImmediately: false,
+    }));
   }
 
   // Drain initial outbox + EventBus messages so orders.customers and inventory.stock_items are ready immediately

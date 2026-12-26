@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -48,7 +49,7 @@ internal sealed class RegisterUserCommandHandler(
         // Argon2id takes tens of milliseconds of CPU: the connection goes back to the pool until the insert.
         await db.Session.ReleaseConnectionAsync();
 
-        string passwordHash = PasswordHasher.Hash(command.Password);
+        string passwordHash = await PasswordHasher.HashAsync(command.Password, cancellationToken);
         Result<User> createResult = User.Create(
             normalizedEmail,
             command.FirstName,
@@ -80,10 +81,10 @@ internal sealed class RegisterUserCommandValidator : AbstractValidator<RegisterU
 {
     public RegisterUserCommandValidator()
     {
-        RuleFor(c => c.Email).NotEmpty().MaximumLength(256).EmailAddress();
-        RuleFor(c => c.Password).NotEmpty().MinimumLength(8).MaximumLength(128);
-        RuleFor(c => c.FirstName).NotEmpty().MaximumLength(100);
-        RuleFor(c => c.LastName).NotEmpty().MaximumLength(100);
+        RuleFor(c => c.Email).NotEmpty().MaxCodePoints(256).EmailAddress();
+        RuleFor(c => c.Password).NotEmpty().MinCodePoints(8).MaxCodePoints(128);
+        RuleFor(c => c.FirstName).NotEmpty().MaxCodePoints(100);
+        RuleFor(c => c.LastName).NotEmpty().MaxCodePoints(100);
     }
 }
 
@@ -121,7 +122,7 @@ internal static class RegisterUserEndpoint
         .WithTags(Tags.Users);
     }
 
-    internal sealed record Request(string Email, string Password, string FirstName, string LastName);
+    internal sealed record Request(string Email, [property: JsonConverter(typeof(PasswordTextConverter))] string Password, string FirstName, string LastName);
 }
 
 internal sealed class UserRegisteredDomainEventHandler(

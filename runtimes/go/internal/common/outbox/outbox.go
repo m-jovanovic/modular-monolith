@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -27,13 +27,29 @@ const (
 	batchSize      = 25
 	typeVersion    = ".v1"
 	maxErrorLength = 1900
+	minRetryDelay  = time.Second
+)
+
+// A worker waits this long for a message, and then leaves it to finish on its own, so one slow subscriber does not
+// hold up the module's other events. While any message is left, something is slow and the wait is short.
+const (
+	patience      = time.Second
+	shortPatience = 25 * time.Millisecond
+	// maxLeft bounds the messages that finish on their own, per module. At the limit the workers wait again.
+	maxLeft = 1000
+	// No other process claims a left message during its lease, which is renewed until the message is finished. If the
+	// process dies, the message is dispatched again when the lease ends. A normal stop gives the leases back.
+	lease          = 5 * time.Second
+	leaseInterval  = time.Second
+	releaseTimeout = 2 * time.Second
 )
 
 // Options bound how often a failing message is retried, how long processed messages are kept and how
 // many workers dispatch one module's outbox.
 type Options struct {
 	MaxAttempts int
-	RetryDelay  time.Duration
+	// RetryDelay is the longest wait between two attempts, see nextAttempt.
+	RetryDelay time.Duration
 	// RetentionDays deletes processed outbox rows and inbox records older than this; zero or less keeps them.
 	RetentionDays int
 	// Workers is the number of outbox workers per module; below 1 means 1.
@@ -141,7 +157,7 @@ func On[E any](name string, handle func(ctx context.Context, evt E) error) Handl
 }
 
 type queries struct {
-	claim, consumers, complete, markFailed, listFailed, retry, purgeOutbox, purgeInbox string
+	claim, consumers, complete, lease, markFailed, listFailed, retry, purgeOutbox, purgeInbox string
 }
 
 // purgeSQL deletes one batch of expired processed messages and their consumer rows, returning the count.
@@ -170,7 +186,7 @@ func queriesFor(schema string) queries {
 			common.QualifiedTable(schema, "inbox_message_consumers"),
 			"inbox_message_id"),
 		// Several instances can poll together: SKIP LOCKED hands each one a disjoint batch.
-		claim: `SELECT id, type, content, trace_parent, attempt_count
+		claim: `SELECT id, type, content, trace_parent, occurred_on_utc, attempt_count
 			FROM ` + messages + `
 			WHERE processed_on_utc IS NULL
 			  AND attempt_count < $2
@@ -188,8 +204,15 @@ func queriesFor(schema string) queries {
 			UPDATE ` + messages + `
 			SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL
 			WHERE id = ANY($3::uuid[])`,
+		// Skips a message that a batch or its own outcome is writing at this moment: both set what comes next.
+		lease: `UPDATE ` + messages + `
+			SET next_attempt_on_utc = clock_timestamp() + $2::interval
+			WHERE id IN (
+				SELECT id FROM ` + messages + `
+				WHERE id = ANY($1::uuid[]) AND processed_on_utc IS NULL
+				FOR UPDATE SKIP LOCKED)`,
 		markFailed: `UPDATE ` + messages + `
-			SET attempt_count = attempt_count + 1, error = $2, next_attempt_on_utc = now() + $3::interval
+			SET attempt_count = $2, error = $3, next_attempt_on_utc = clock_timestamp() + $4::interval
 			WHERE id = $1`,
 		listFailed: `SELECT id, type, occurred_on_utc, attempt_count, next_attempt_on_utc, coalesce(error, '')
 			FROM ` + messages + `
@@ -204,7 +227,7 @@ func queriesFor(schema string) queries {
 }
 
 // Processor dispatches one module's outbox messages to its domain event handlers. Each message is
-// retried up to MaxAttempts times, RetryDelay apart; after that it stays in the table as a dead letter.
+// retried until it reaches MaxAttempts (see nextAttempt); after that it stays in the table as a dead letter.
 type Processor struct {
 	module   string
 	pool     *pgxpool.Pool
@@ -214,8 +237,10 @@ type Processor struct {
 	tracer   *common.Telemetry
 	opts     Options
 	workers  int
-	busy     atomic.Int64
 	running  sync.WaitGroup
+
+	leftMu sync.Mutex
+	left   map[uuid.UUID]struct{} // the messages that finish on their own
 
 	nextPurge time.Time
 }
@@ -230,17 +255,15 @@ func NewProcessor(module, schema string, pool *pgxpool.Pool, signal *Signal, han
 		tracer:   tracer,
 		opts:     opts,
 		workers:  max(1, opts.Workers),
+		left:     make(map[uuid.UUID]struct{}),
 	}
-}
-
-func (p *Processor) IsBusy() bool {
-	return p.busy.Load() > 0
 }
 
 // Start runs the module's outbox workers. The first one drains pending messages on boot, then on every
 // commit signal and every two seconds, and purges expired messages. The others have no timer: they wait
 // for the signal only, so an idle module still polls the database once every two seconds.
 func (p *Processor) Start(ctx context.Context) {
+	p.running.Go(func() { p.renewLeases(ctx) })
 	p.running.Go(func() {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
@@ -276,9 +299,17 @@ func (p *Processor) Start(ctx context.Context) {
 	}
 }
 
-// Wait blocks until every worker started by Start has returned after its context was cancelled.
+// Wait blocks until every worker started by Start has returned after its context was cancelled. Then it gives back
+// the leases, so another process can dispatch the messages that were still being handled at once.
 func (p *Processor) Wait() {
 	p.running.Wait()
+	if left := p.leftIDs(); len(left) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
+		defer cancel()
+		if _, err := p.pool.Exec(ctx, p.sql.lease, left, time.Duration(0)); err != nil {
+			slog.Warn("giving back the leases of slow outbox messages failed", "module", p.module, "error", err)
+		}
+	}
 }
 
 func (p *Processor) drain(ctx context.Context) {
@@ -310,8 +341,6 @@ func (p *Processor) PurgeExpired(ctx context.Context) (int, error) {
 
 // ProcessPending dispatches batches until no message is due.
 func (p *Processor) ProcessPending(ctx context.Context) error {
-	p.busy.Add(1)
-	defer p.busy.Add(-1)
 	for {
 		more, err := p.processBatch(ctx)
 		if err != nil || !more {
@@ -325,6 +354,7 @@ type message struct {
 	eventType   string
 	content     []byte
 	traceParent *string
+	occurredOn  time.Time
 	attempts    int
 }
 
@@ -342,7 +372,7 @@ func (p *Processor) processBatch(ctx context.Context) (bool, error) {
 	}
 	batch, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (message, error) {
 		var m message
-		err := row.Scan(&m.id, &m.eventType, &m.content, &m.traceParent, &m.attempts)
+		err := row.Scan(&m.id, &m.eventType, &m.content, &m.traceParent, &m.occurredOn, &m.attempts)
 		return m, err
 	})
 	if err != nil {
@@ -359,6 +389,10 @@ func (p *Processor) processBatch(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	outcomes := p.dispatchAll(ctx, batch, done)
+	// Shutting down: nothing can be saved, so the handlers it interrupted are not failures.
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	failed, err := p.complete(ctx, tx, batch, outcomes)
 	if err != nil {
 		return false, err
@@ -403,6 +437,7 @@ func (p *Processor) handledBefore(ctx context.Context, tx pgx.Tx, batch []messag
 type outcome struct {
 	handlers []string
 	err      error
+	left     bool // still being handled: the message writes its own outcome later
 }
 
 // dispatchAll starts the messages in claim order with at most DispatchConcurrency of them in flight, so
@@ -415,21 +450,142 @@ func (p *Processor) dispatchAll(ctx context.Context, batch []message, done map[u
 		slots <- struct{}{}
 		inFlight.Go(func() {
 			defer func() { <-slots }()
-			outcomes[i] = p.dispatch(ctx, msg, done[msg.id])
+			outcomes[i] = p.dispatchOrLeave(ctx, msg, done[msg.id])
 		})
 	}
 	inFlight.Wait()
 	return outcomes
 }
 
+// dispatchOrLeave dispatches one message and waits for it, but not longer than its patience. A message that takes
+// longer keeps running and writes its own outcome. With a DispatchConcurrency of 1 the messages are handled
+// in order, so the next one always waits.
+func (p *Processor) dispatchOrLeave(ctx context.Context, msg message, done []string) outcome {
+	if p.isLeft(msg.id) {
+		// Its lease ended because it could not be renewed, but this process still handles it.
+		return outcome{left: true}
+	}
+	if p.opts.DispatchConcurrency <= 1 {
+		return p.dispatch(ctx, msg, done)
+	}
+	result := make(chan outcome, 1)
+	go func() { result <- p.dispatch(ctx, msg, done) }()
+
+	wait := patience
+	if p.HasSlowMessages() {
+		wait = shortPatience
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case finished := <-result:
+		return finished
+	case <-timer.C:
+	}
+	if !p.leave(ctx, msg) {
+		return <-result
+	}
+	p.running.Go(func() { p.finishLeft(ctx, msg, result) })
+	return outcome{left: true}
+}
+
+// leave reports whether there is room for one more message that finishes on its own.
+func (p *Processor) leave(ctx context.Context, msg message) bool {
+	p.leftMu.Lock()
+	defer p.leftMu.Unlock()
+	if len(p.left) >= maxLeft {
+		return false
+	}
+	if len(p.left) == 0 {
+		slog.WarnContext(ctx, "outbox message is slow; the outbox continues without waiting for it",
+			"module", p.module, "messageId", msg.id, "type", msg.eventType)
+	}
+	p.left[msg.id] = struct{}{}
+	return true
+}
+
+func (p *Processor) isLeft(id uuid.UUID) bool {
+	p.leftMu.Lock()
+	defer p.leftMu.Unlock()
+	_, ok := p.left[id]
+	return ok
+}
+
+// HasSlowMessages reports whether any handler is still working beyond its batch.
+func (p *Processor) HasSlowMessages() bool {
+	p.leftMu.Lock()
+	defer p.leftMu.Unlock()
+	return len(p.left) > 0
+}
+
+func (p *Processor) leftIDs() []uuid.UUID {
+	p.leftMu.Lock()
+	defer p.leftMu.Unlock()
+	return slices.Collect(maps.Keys(p.left))
+}
+
+// finishLeft waits for a message that no batch waits for and writes its outcome. If the write fails, the message is
+// dispatched again when its lease ends. When ctx ends first, the message stays in left and Wait gives its lease back.
+func (p *Processor) finishLeft(ctx context.Context, msg message, result <-chan outcome) {
+	var finished outcome
+	select {
+	case <-ctx.Done():
+		return
+	case finished = <-result:
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	// The batch that claimed the message may still hold its row. The update waits for that commit.
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		_, err := p.complete(ctx, tx, []message{msg}, []outcome{finished})
+		return err
+	})
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "writing the outcome of a slow outbox message failed",
+			"module", p.module, "messageId", msg.id, "error", err)
+	}
+	p.leftMu.Lock()
+	defer p.leftMu.Unlock()
+	delete(p.left, msg.id)
+}
+
+// renewLeases keeps other processes from claiming the messages that finish on their own, with one statement for all
+// of them.
+func (p *Processor) renewLeases(ctx context.Context) {
+	ticker := time.NewTicker(leaseInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		left := p.leftIDs()
+		if len(left) == 0 {
+			continue
+		}
+		if _, err := p.pool.Exec(ctx, p.sql.lease, left, lease); err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "renewing the leases of slow outbox messages failed", "module", p.module, "error", err)
+		}
+	}
+}
+
 // complete writes back what the batch did. It commits or rolls back as one transaction, so everything that
 // succeeded is written once at the end instead of after every message. It returns how many messages failed.
 func (p *Processor) complete(ctx context.Context, tx pgx.Tx, batch []message, outcomes []outcome) (int, error) {
-	var processed, handledIDs []uuid.UUID
+	var processed, handledIDs, left []uuid.UUID
 	var handlerNames []string
 	writes := &pgx.Batch{}
 	failed := 0
 	for i, msg := range batch {
+		if outcomes[i].left {
+			left = append(left, msg.id)
+			continue
+		}
 		for _, name := range outcomes[i].handlers {
 			handledIDs = append(handledIDs, msg.id)
 			handlerNames = append(handlerNames, name)
@@ -437,11 +593,12 @@ func (p *Processor) complete(ctx context.Context, tx pgx.Tx, batch []message, ou
 		if err := outcomes[i].err; err != nil {
 			failed++
 			p.tracer.Metrics().Add(common.MetricOutboxFailed, 1, map[string]string{"context": p.module})
-			if msg.attempts+1 >= p.opts.MaxAttempts {
+			attempts, retryIn := nextAttempt(msg.attempts, time.Since(msg.occurredOn), p.opts.RetryDelay)
+			if attempts >= p.opts.MaxAttempts {
 				p.tracer.Metrics().Add(common.MetricOutboxParked, 1, map[string]string{"context": p.module})
 			}
-			p.logFailure(ctx, msg, err)
-			writes.Queue(p.sql.markFailed, msg.id, truncate(err.Error()), p.opts.RetryDelay)
+			p.logFailure(ctx, msg, attempts, retryIn, err)
+			writes.Queue(p.sql.markFailed, msg.id, attempts, truncate(err.Error()), retryIn)
 			continue
 		}
 		processed = append(processed, msg.id)
@@ -451,6 +608,9 @@ func (p *Processor) complete(ctx context.Context, tx pgx.Tx, batch []message, ou
 	}
 	if len(processed) > 0 || len(handledIDs) > 0 {
 		writes.Queue(p.sql.complete, handledIDs, handlerNames, processed)
+	}
+	if len(left) > 0 {
+		writes.Queue(p.sql.lease, left, lease)
 	}
 	if writes.Len() == 0 {
 		return 0, nil
@@ -509,15 +669,24 @@ func dispatchRecovering(ctx context.Context, h Handler, raw []byte) (err error) 
 	return h.Dispatch(ctx, raw)
 }
 
-func (p *Processor) logFailure(ctx context.Context, msg message, err error) {
-	attempt := msg.attempts + 1
-	if attempt >= p.opts.MaxAttempts {
+// nextAttempt returns the attempt count of a message that failed again and how long it waits for the next attempt.
+// A young message waits a quarter of its age, so it is handled soon after a short outage. The quick
+// retries count only once per retryDelay of its age, so it is parked as late as if every wait were a full retryDelay.
+func nextAttempt(attempts int, age, retryDelay time.Duration) (int, time.Duration) {
+	if delay := max(minRetryDelay, age/4); delay < retryDelay {
+		return max(1, attempts, 1+int(age/retryDelay)), delay
+	}
+	return attempts + 1, retryDelay
+}
+
+func (p *Processor) logFailure(ctx context.Context, msg message, attempts int, retryIn time.Duration, err error) {
+	if attempts >= p.opts.MaxAttempts {
 		slog.ErrorContext(ctx, "outbox message exhausted its attempts and stays parked",
-			"module", p.module, "messageId", msg.id, "type", msg.eventType, "attempts", attempt, "error", err)
+			"module", p.module, "messageId", msg.id, "type", msg.eventType, "attempts", attempts, "error", err)
 		return
 	}
 	slog.WarnContext(ctx, "outbox message failed; retrying later",
-		"module", p.module, "messageId", msg.id, "type", msg.eventType, "attempt", attempt, "retryIn", p.opts.RetryDelay, "error", err)
+		"module", p.module, "messageId", msg.id, "type", msg.eventType, "attempt", attempts, "retryIn", retryIn, "error", err)
 }
 
 // truncate cuts s to at most maxErrorLength bytes without splitting a UTF-8 sequence, and replaces any

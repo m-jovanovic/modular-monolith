@@ -75,6 +75,9 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
 
         public ConcurrentQueue<int> Consumed { get; } = new();
 
+        /// <summary>Runs before a message is relayed, with its sequence and how often it was dispatched.</summary>
+        public Func<int, int, Task> BeforeRelay { get; init; } = (_, _) => Task.CompletedTask;
+
         public int MaxDispatching => Volatile.Read(ref _maxDispatching);
 
         public Task AllConsumed => _allConsumed.Task.WaitAsync(TestTimeout);
@@ -94,7 +97,8 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
             InterlockedMax(ref _maxDispatching, dispatching);
             try
             {
-                Dispatched.AddOrUpdate(sequence, 1, (_, count) => count + 1);
+                int call = Dispatched.AddOrUpdate(sequence, 1, (_, count) => count + 1);
+                await BeforeRelay(sequence, call);
                 if (dispatching > 1)
                 {
                     _overlap.TrySetResult();
@@ -286,11 +290,115 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SlowMessages_DoNotHoldUpTheOutbox_AndFinishOnTheirOwn()
+    {
+        const int messages = 60;
+        const int slow = 2; // They take every slot of the only worker.
+        const int failing = 1;
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Probe probe = new(messages, requireOverlap: false)
+        {
+            BeforeRelay = async (sequence, call) =>
+            {
+                if (sequence < slow && call == 1)
+                {
+                    await release.Task;
+                    if (sequence == failing)
+                    {
+                        throw new InvalidOperationException("Slow and failing.");
+                    }
+                }
+            }
+        };
+        using IHost host = await StartHostAsync(probe, outboxWorkers: 1, consumerConcurrency: slow);
+
+        try
+        {
+            await EmitAsync(host, messages);
+            await using NpgsqlConnection connection = await host.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
+            using CancellationTokenSource timeout = new(TestTimeout);
+            while (await connection.ExecuteScalarAsync<int>(
+                "SELECT COUNT(*) FROM relay.outbox_messages WHERE processed_on_utc IS NOT NULL") < messages - slow)
+            {
+                await Task.Delay(20, timeout.Token);
+            }
+
+            // They are not done and have not failed, and no other worker claims them meanwhile.
+            Assert.Equal(slow, await connection.ExecuteScalarAsync<int>(
+                """
+                SELECT COUNT(*) FROM relay.outbox_messages
+                WHERE processed_on_utc IS NULL AND attempt_count = 0 AND next_attempt_on_utc > now() + interval '2 seconds'
+                """));
+            Assert.True(host.Services.GetRequiredService<OutboxActivityTracker>().IsBusy);
+
+            release.SetResult();
+            await WaitForEmptyOutboxAsync(host);
+            Assert.All(probe.Dispatched, message => Assert.Equal(message.Key == failing ? 2 : 1, message.Value));
+            Assert.Equal(Enumerable.Range(0, messages), probe.Consumed.Order());
+            Assert.Equal(1, await connection.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM relay.outbox_messages WHERE attempt_count = 1"));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task OnlyAStoppedProcess_GivesUpASlowMessage()
+    {
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Probe firstProbe = new(1, requireOverlap: false) { BeforeRelay = (_, _) => release.Task };
+        Probe secondProbe = new(1, requireOverlap: false);
+        using IHost first = await StartHostAsync(firstProbe, outboxWorkers: 1, consumerConcurrency: 2);
+        IHost? second = null;
+
+        try
+        {
+            await EmitAsync(first, 1);
+            await using NpgsqlConnection connection = await first.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
+            using CancellationTokenSource timeout = new(TestTimeout);
+            while (await connection.ExecuteScalarAsync<int>(
+                "SELECT COUNT(*) FROM relay.outbox_messages WHERE next_attempt_on_utc > now() + interval '2 seconds'") == 0)
+            {
+                await Task.Delay(20, timeout.Token);
+            }
+
+            // The poll finds the message due before the lease is renewed, but the process still handles it.
+            await connection.ExecuteAsync("UPDATE relay.outbox_messages SET next_attempt_on_utc = now()");
+            first.Services.GetRequiredService<OutboxWakeupSignal<RelayDbContext>>().Pulse();
+            await Task.Delay(200, timeout.Token);
+            second = await StartHostAsync(secondProbe, outboxWorkers: 1, consumerConcurrency: 2);
+
+            // Longer than the first lease, so it must have been renewed.
+            await Task.Delay(TimeSpan.FromSeconds(6), CancellationToken.None);
+            Assert.Equal(1, Assert.Single(firstProbe.Dispatched).Value);
+            Assert.Empty(secondProbe.Dispatched);
+
+            await first.StopAsync();
+            await WaitForEmptyOutboxAsync(second);
+            Assert.Equal(1, Assert.Single(firstProbe.Dispatched).Value);
+            Assert.Equal(1, Assert.Single(secondProbe.Dispatched).Value);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await first.StopAsync();
+            if (second is not null)
+            {
+                await second.StopAsync();
+                second.Dispose();
+            }
+        }
+    }
+
+    [Fact]
     public async Task OneWorkerAndOneConsumer_HandleMessagesInOutboxOrder()
     {
         // More than two batches of 25, so the order also holds from one batch to the next.
         const int messages = 60;
-        Probe probe = new(messages, requireOverlap: false);
+        // The first takes longer than a worker's patience: the others still wait.
+        Probe probe = new(messages, requireOverlap: false) { BeforeRelay = (sequence, _) => Task.Delay(sequence == 0 ? 1200 : 0) };
         using IHost host = await StartHostAsync(probe, outboxWorkers: 1, consumerConcurrency: 1);
 
         try

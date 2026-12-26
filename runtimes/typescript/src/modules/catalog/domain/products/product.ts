@@ -99,7 +99,7 @@ export class Product extends Entity {
   }
 
   public static rehydrate(props: ProductProps): Product {
-    return new Product({ ...props });
+    return new Product(props);
   }
 
   public publish(utcNow: Date): Result<void> {
@@ -123,7 +123,7 @@ export class Product extends Entity {
       productId: this.props.id,
       sku: this.props.sku,
       name: this.props.name,
-      unitPrice: this.props.unitPrice.toNumber(),
+      unitPrice: this.props.unitPrice,
       currency: this.props.currency,
     } satisfies ProductPublishedDomainEvent);
 
@@ -153,13 +153,12 @@ export class Product extends Entity {
       return Result.fail(CatalogErrors.priceTooLarge);
     }
 
-    const rounded = newUnitPrice;
-    if (this.props.unitPrice.equals(rounded)) {
+    if (this.props.unitPrice.equals(newUnitPrice)) {
       return Result.ok();
     }
 
     const previousUnitPrice = this.props.unitPrice;
-    this.props.unitPrice = rounded;
+    this.props.unitPrice = newUnitPrice;
     this.props.updatedAtUtc = utcNow;
 
     if (this.props.status === "Active") {
@@ -169,8 +168,8 @@ export class Product extends Entity {
         occurredOnUtc: utcNow,
         productId: this.props.id,
         sku: this.props.sku,
-        previousUnitPrice: previousUnitPrice.toNumber(),
-        newUnitPrice: rounded.toNumber(),
+        previousUnitPrice: previousUnitPrice,
+        newUnitPrice: newUnitPrice,
         currency: this.props.currency,
       } satisfies ProductPriceUpdatedDomainEvent);
     }

@@ -49,7 +49,7 @@ $PrevRabbitUrl = $env:APP_TEST_RABBITMQ_URL
 function Wait-ForPostgresReady([string]$ContainerName) {
     Write-Host "==> Waiting for PostgreSQL container '$ContainerName' to become ready..."
     for ($i = 0; $i -lt 60; $i++) {
-        docker exec $ContainerName pg_isready -U modular_monolith -d modular_monolith_test *> $null
+        docker exec $ContainerName pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith_test *> $null
         if ($LASTEXITCODE -eq 0) {
             return
         }
@@ -83,7 +83,7 @@ try {
     if ($StartRabbit) {
         $RabbitContainer = "modular-monolith-go-rmq-$RunId"
         $Binding = if ($HasLocalGo) { "-p", "127.0.0.1::5672" } else { "--network", $DockerNet }
-        docker run -d --name $RabbitContainer @Binding rabbitmq:4.2-alpine *> $null
+        docker run -d --name $RabbitContainer @Binding rabbitmq:4.4-alpine *> $null
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
     if ($StartPostgres) {
@@ -93,7 +93,8 @@ try {
             -e POSTGRES_USER=modular_monolith `
             -e POSTGRES_PASSWORD=modular_monolith_test_password `
             -e POSTGRES_DB=modular_monolith_test `
-            postgres:18-alpine *> $null
+            postgres:18-alpine `
+            postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=1000 *> $null
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
         Wait-ForPostgresReady $PgContainer
@@ -114,7 +115,7 @@ try {
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             Write-Host "==> Running local go test with coverage (unit + PostgreSQL + RabbitMQ integration)..."
-            go test -count=1 "-coverprofile=$CoverageFile" -coverpkg=./internal/... ./...
+            go test -count=1 -parallel 12 "-coverprofile=$CoverageFile" -coverpkg=./internal/... ./...
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             $CoverOutput = go tool cover "-func=$CoverageFile"
@@ -135,7 +136,10 @@ try {
         }
     } else {
         Write-Host "==> Local 'go' toolchain not found; running full verification with coverage inside golang:1.27-alpine..."
-        $DockerArgs = @("run", "--rm")
+        # A database or broker on this machine is reached as host.docker.internal; the ephemeral ones share a network.
+        $DockerArgs = @("run", "--rm", "--add-host=host.docker.internal:host-gateway")
+        $env:APP_TEST_DATABASE_URL = $env:APP_TEST_DATABASE_URL -replace "127\.0\.0\.1|localhost", "host.docker.internal"
+        $env:APP_TEST_RABBITMQ_URL = $env:APP_TEST_RABBITMQ_URL -replace "127\.0\.0\.1|localhost", "host.docker.internal"
         if ($DockerNet) {
             $DockerArgs += @("--network", $DockerNet)
         }
@@ -143,7 +147,7 @@ try {
         $ContainerCmd = @'
 set -eu
 go vet ./...
-go test -count=1 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
+go test -count=1 -parallel 12 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
 go tool cover -func=/tmp/coverage.out
 TOTAL=$(go tool cover -func=/tmp/coverage.out | awk '/^total:/ { gsub(/%/, "", $NF); print $NF }')
 echo "==> Go total statement coverage: ${TOTAL}%"
@@ -156,6 +160,7 @@ awk -v t="$TOTAL" -v min="$MIN_COVERAGE" 'BEGIN { exit (t + 0 < min + 0) ? 1 : 0
         $DockerArgs += @(
             "-e", "APP_TEST_DATABASE_URL",
             "-e", "APP_TEST_RABBITMQ_URL",
+            "-e", "APP_TEST_EVENT_BUS",
             "-e", "MIN_COVERAGE=$MinCoverage",
             "-v", "${GoRoot}:/workspace/runtimes/go",
             "-v", "modular-monolith-go-cache:/go/pkg/mod",

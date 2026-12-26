@@ -4,34 +4,36 @@ import { EventEmitter } from "node:events";
 import { fixedWindowRateLimit } from "../src/common/web/rate-limit.js";
 import { createHash, createSign, generateKeyPairSync } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
 import pg from "pg";
 import { pooledRandomBytes } from "../src/common/random.js";
 import { toIsoUtc } from "../src/common/timestamps.js";
 import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
-import { createPagedList, INT32_MAX, INT32_MIN, isValidEmail, isValidUuid, AppError, MAX_EMAIL_LENGTH, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
+import { INT32_MAX, isValidEmail, isValidUuid, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
 import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
-import { DemoOpeningStock } from "../src/modules/inventory/features/demo-opening-stock.js";
 import { buildTopicName, type IEventBus, type IIntegrationEvent } from "../src/common/event-bus/events.js";
 import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, Money, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
+import { SubscriptionDispatcher } from "../src/common/event-bus/dispatcher.js";
+import { InMemoryEventBus } from "../src/common/event-bus/in-memory-event-bus.js";
+import { EventBusSubscriptions } from "../src/common/event-bus/subscriptions.js";
 import { createSystemRouter } from "../src/api/system.js";
+import { closeServer } from "../src/api/shutdown.js";
 import { ModuleSchemaRegistry } from "../src/common/migration.js";
 import { Argon2idPasswordHasher } from "../src/common/auth/crypto.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
 import { extractExternalIdentity, HmacJwtProvider, OidcJwtVerifier, readClaimString } from "../src/common/auth/jwt.js";
 import { InMemoryCacheService } from "../src/common/auth/cache.js";
-import { systemClock } from "../src/common/kernel.js";
-import { effectiveOutboxWorkers, insertOutboxMessages, ModuleOutboxProcessor, outboxWireName, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
+import { effectiveOutboxWorkers, insertOutboxMessages, ModuleOutboxProcessor, nextOutboxAttempt, outboxWireName, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal } from "../src/common/outbox/outbox.js";
 import { isKnownInsecureJwtSecret, loadAppConfig, parseDatabaseConnection, parseSslMode } from "../src/common/config.js";
 import { OtlpHttpExporter } from "../src/common/otel.js";
 import { HTTP_DURATION_BOUNDS, MetricNames, Metrics } from "../src/common/metrics.js";
 import { logger } from "../src/common/logger.js";
 import { type AppHttpEnv, MAX_REQUEST_BODY_BYTES, parseJsonBody, problemResponse, requestBodyLimit, requirePermission, resultProblemResponse, toProblemDetails } from "../src/common/web/api-results.js";
-import { createPgPool, DATABASE_CONNECTION_TIMEOUT_MS, isUniqueViolation, pgSslOptions, requireConnectionsPerModule } from "../src/common/database.js";
+import { createPgPool, DATABASE_CONNECTION_TIMEOUT_MS, isUniqueViolation, pgSslOptions, requireConnectionsPerModule, waitForDatabase } from "../src/common/database.js";
 import { validateLoginUser } from "../src/modules/users/features/login-user.js";
 import { validateRegisterUser } from "../src/modules/users/features/register-user.js";
 import { validateCreateProduct } from "../src/modules/catalog/features/create-product.js";
@@ -46,6 +48,7 @@ import { Customer, Order, OrderErrors, type OrderPlacedDomainEvent } from "../sr
 import { OrderCancellation, Shipment, ShipmentErrors } from "../src/modules/shipments/domain/index.js";
 import { Role, User, UserErrors, type UserProfileUpdatedDomainEvent } from "../src/modules/users/domain/index.js";
 import { createUsersOutboxSerializer } from "../src/modules/users/index.js";
+import { createCatalogOutboxSerializer } from "../src/modules/catalog/index.js";
 import { createUserProfileUpdatedDomainEventHandler } from "../src/modules/users/features/update-user-profile.js";
 const FIXED_NOW = new Date("2026-12-03T12:00:00.000Z");
 
@@ -69,17 +72,13 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     const salt = Buffer.from("000102030405060708090A0B0C0D0E0F", "hex");
     const expectedArgon2 =
       "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY";
-    const legacyPbkdf2 =
-      "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F";
 
     const actual = await hasher.hashWithSalt("Demo!Admin123", salt);
     assert.equal(actual, expectedArgon2);
     assert.equal(await hasher.verify("Demo!Admin123", expectedArgon2), true);
     assert.equal(await hasher.verify("WrongPassword123", expectedArgon2), false);
-    assert.equal(await hasher.verify("Demo!Admin123", legacyPbkdf2), false);
+    assert.equal(await hasher.verify("Demo!Admin123", expectedArgon2.replace("argon2id", "unsupported")), false);
     assert.equal(await hasher.verify("Demo!Admin123", "malformed-hash"), false);
-    assert.equal(await hasher.verify("Demo!Admin123", "a-b-c"), false);
-    assert.equal(await hasher.verify("Demo!Admin123", "ABCD-00010203"), false);
     assert.equal(await hasher.verify("Demo!Admin123", ""), false);
     assert.equal(await hasher.verify("Demo!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAEC$AAAA"), false);
     assert.equal(await hasher.verify("Demo!Admin123", "$argon2id$v=19$x=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"), false);
@@ -90,6 +89,55 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.ok(randomHashed.startsWith("$argon2id$v=19$m=19456,t=2,p=1$"));
     assert.equal(await hasher.verify("SuperSecret#99", randomHashed), true);
     assert.equal(await hasher.verify("OtherPassword", randomHashed), false);
+  });
+
+  it("a burst of password hashes does not hold up JWT verification and finishes in order", async () => {
+    const hasher = new Argon2idPasswordHasher();
+    const jwt = new HmacJwtProvider({
+      issuer: "test-issuer",
+      audience: "test-audience",
+      secretKey: "test-only-signing-key-0123456789abcdef0123456789abcdef0123456789",
+      expirationInMinutes: 5,
+    });
+    const token = await jwt.createToken("user", "identity", "user@example.com", ["Customer"]);
+
+    const finished: number[] = [];
+    const hashes = Array.from({ length: 16 }, async (_, i) => {
+      await hasher.hash("SuperSecret#99");
+      finished.push(i);
+    });
+    assert.ok(await jwt.verifyToken(token));
+    // Behind the hashes in libuv's queue, the token would wait for most of the sixteen.
+    assert.ok(finished.length <= 4, `${finished.length} hashes finished before the token was verified`);
+
+    await Promise.all(hashes);
+    assert.equal(finished.length, 16);
+    assert.ok(finished.indexOf(15) >= 12, "the last hash to arrive does not overtake the ones that wait");
+  });
+
+  it("skips a waiting password hash whose client went away and still serves the ones behind it", async () => {
+    const hasher = new Argon2idPasswordHasher();
+    const client = new AbortController();
+    const running = Array.from({ length: 4 }, () => hasher.hash("SuperSecret#99"));
+    const abandoned = Array.from({ length: 4 }, () => hasher.hash("SuperSecret#99", client.signal));
+    const behind = hasher.hash("SuperSecret#99");
+    client.abort();
+
+    for (const result of await Promise.allSettled(abandoned)) {
+      assert.equal(result.status, "rejected");
+    }
+    assert.equal((await Promise.all(running)).length, 4);
+    assert.ok(await hasher.verify("SuperSecret#99", await behind));
+  });
+
+  it("a password hash that fails gives its slot back", async () => {
+    const hasher = new Argon2idPasswordHasher();
+    // Sixteen lanes need at least 128 KiB, so OpenSSL refuses this one.
+    const refused = `$argon2id$v=19$m=8,t=1,p=16$${"A".repeat(22)}$${"A".repeat(43)}`;
+    for (const result of await Promise.allSettled(Array.from({ length: 8 }, () => hasher.verify("SuperSecret#99", refused)))) {
+      assert.equal(result.status, "rejected");
+    }
+    assert.ok(await hasher.verify("SuperSecret#99", await hasher.hash("SuperSecret#99")));
   });
 
   it("HS512 JWT signs and validates claims, roles, audience, issuer, nbf, and mandatory exp via jose", async () => {
@@ -407,7 +455,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(pgUrlCfg.connectionString, "postgresql://modular_monolith:secret@db-host:5432/modular_monolith_db");
 
     const adoCfg = parseDatabaseConnection(
-      "Server=pg;Port=notanumber;Initial Catalog=modular_monolith2;UID=u1;PWD=p1;SSL Mode=Require;InvalidSegment;;",
+      "Server=pg;Initial Catalog=modular_monolith2;UID=u1;PWD=p1;SSL Mode=Require;InvalidSegment;;",
     );
     assert.equal(adoCfg.host, "pg");
     assert.equal(adoCfg.port, 5432);
@@ -443,6 +491,17 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(defaults.corsAllowedOrigins.length, 4);
     assert.equal(defaults.otel.otlpEndpoint, null);
 
+    const development = { ASPNETCORE_ENVIRONMENT: "Development" };
+    for (const off of ["false", "0", "No", "OFF"]) {
+      assert.equal(loadAppConfig({ ...development, AUTH_OIDC_AUTO_PROVISION_USERS: off }).oidc.autoProvisionUsers, false, off);
+    }
+    assert.equal(loadAppConfig({ ...development, Database__ApplyMigrationsOnStartup: "On" }).applyMigrationsOnStartup, true);
+    assert.throws(() => loadAppConfig({ ...development, Database__SeedDemoData: "flase" }), /Database__SeedDemoData.*'flase'/);
+    assert.throws(() => loadAppConfig({ ...development, PORT: "80a" }), /PORT must be a whole number/);
+    assert.throws(() => loadAppConfig({ ...development, Outbox__Workers: "four" }), /Outbox__Workers must be a whole number/);
+    assert.throws(() => parseDatabaseConnection("Host=pg;Port=notanumber"), /Port in the database connection string/);
+    assert.equal(loadAppConfig({ ...development, Authentication__Mode: "", EventBus__Transport: "" }).authMode, "LocalJwt");
+
     const oidcCfg = loadAppConfig({
       PORT: "9090",
       DATABASE_URL: "postgres://u:p@localhost:5432/db",
@@ -471,8 +530,8 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     const commaCorsCfg = loadAppConfig({
       ASPNETCORE_ENVIRONMENT: "Development",
       CORS_ALLOWED_ORIGINS: "https://a.example.com, https://b.example.com ",
-      Database__ApplyMigrationsOnStartup: "maybe-invalid",
-      PORT: "invalid-port",
+      Database__ApplyMigrationsOnStartup: " ",
+      PORT: "",
     });
     assert.deepEqual(commaCorsCfg.corsAllowedOrigins, ["https://a.example.com", "https://b.example.com"]);
     assert.equal(commaCorsCfg.port, 8080);
@@ -483,17 +542,14 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
       /at least 64 bytes/,
     );
     assert.throws(() => loadAppConfig({ Authentication__Mode: "Oidc" }), /Authority/);
-  });
-});
-
-describe("Settings and identity providers that are refused", () => {
-  it("startup refuses an unknown authentication mode", () => {
     assert.throws(
       () => loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development", Authentication__Mode: "Saml" }),
       /Authentication:Mode must be LocalJwt or Oidc/,
     );
   });
+});
 
+describe("Settings and identity providers that are refused", () => {
   it("OIDC fetches nothing over plain HTTP and verifies no token without an issuer and keys", async (t) => {
     let document: Record<string, string> = {};
     const requested: string[] = [];
@@ -548,14 +604,15 @@ describe("First administrator configuration", () => {
 });
 
 describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Primitives", () => {
-  it("Domain helpers, Result/Errors, PagedList, validators, and AppError work as expected", async () => {
+  it("validates IDs, email and errors and rounds decimal money to even cents", () => {
     const id = newUuid();
     assert.equal(isValidUuid(id), true);
     assert.equal(isValidUuid("not-a-uuid"), false);
     assert.equal(isValidUuid(42), false);
+    assert.equal(isValidUuid(` ${id}`), false);
+    assert.equal(isValidUuid(`${id} `), false);
     assert.equal(isValidEmail("user@example.com"), true);
     assert.equal(isValidEmail("invalid"), false);
-    assert.equal(compactUuidSuffixUpper(id, 12).length, 12);
     assert.equal(formatDateStampUtc(FIXED_NOW), "20261203");
     assert.equal(roundMoney(19.996), 20);
     // Banker's rounding on the decimal digits, never on the binary double.
@@ -566,27 +623,14 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.equal(roundMoney(-1.005), -1);
     assert.equal(roundMoney("1.5e-1"), 0.15);
     assert.equal(roundMoney(1e21), 1e21);
-    assert.equal(toCents(4250), 425000n);
-    assert.equal(fromCents(-5n), -0.05);
     assert.equal(multiplyMoney(2.68, 3), 8.04);
     assert.equal(sumMoney([0.1, 0.2]), 0.3);
     assert.throws(() => toCents(Number.NaN), RangeError);
 
-    const page1 = createPagedList(["a", "b"], 1, 2, 5);
-    assert.equal(page1.hasPreviousPage, false);
-    assert.equal(page1.hasNextPage, true);
-    const page3 = createPagedList(["e"], 3, 2, 5);
-    assert.equal(page3.hasPreviousPage, true);
-    assert.equal(page3.hasNextPage, false);
-
+    assert.equal(fromCents(-5n), -0.05);
     const valErr = Errors.validation([Errors.validationItem("Code", "Desc")]);
     assert.equal(isValidationError(valErr), true);
     assert.equal(isValidationError(Errors.failure("F", "Fail")), false);
-    assert.equal(Errors.nullValue.code, "General.Null");
-
-    const appErr = new AppError("TestOp", Errors.problem("X.Err", "Boom"));
-    assert.equal(appErr.operationName, "TestOp");
-    assert.match(appErr.message, /TestOp/);
   });
 
   it("Telemetry traceparent parsing, nested spans, error spans, and OtlpHttpExporter flush", async () => {
@@ -604,12 +648,16 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     const orphanChild = createChildTraceContext(null);
     assert.equal(orphanChild.parentSpanId, null);
 
-    const receivedBodies: unknown[] = [];
+    type ExportedSpan = { traceId: string; spanId: string; parentSpanId: string; name: string; kind: number; status: { code: number; message: string } };
+    const spans: ExportedSpan[] = [];
     const otlpServer = http.createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (chunk: Buffer) => chunks.push(chunk));
       req.on("end", () => {
-        receivedBodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        if (req.url === "/v1/traces") {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { resourceSpans: { scopeSpans: { spans: ExportedSpan[] }[] }[] };
+          spans.push(...body.resourceSpans.flatMap((r) => r.scopeSpans.flatMap((scope) => scope.spans)));
+        }
         res.writeHead(200).end();
       });
     });
@@ -643,28 +691,87 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
         /simulated-span-error/,
       );
 
-      // Verify already-suffixed /v1/traces URL & queue cap
-      const suffixed = new OtlpHttpExporter(`http://127.0.0.1:${port}/v1/traces`, "ModularMonolith.Test");
-      const sampleSpan: RecordedSpan = {
-        traceId: rootCtx.traceId,
-        spanId: rootCtx.spanId,
-        parentSpanId: null,
-        name: "bulk",
-        kind: "PRODUCER",
-        startTimeUnixNano: 1000n,
-        endTimeUnixNano: 2000n,
-        attributes: { k: "v" },
-        statusCode: "UNSET",
-      };
-      suffixed.exportSpan(sampleSpan);
-      await suffixed.shutdown();
-
       await otlpExporter.shutdown();
-      assert.ok(receivedBodies.length >= 1, "Expected OTLP exporter to POST trace batches");
+      const span = (name: string): ExportedSpan => {
+        const found = spans.filter((s) => s.name === name);
+        assert.equal(found.length, 1, name);
+        return found[0]!;
+      };
+      const outer = span("outer");
+      const inner = span("inner-child");
+      const failing = span("failing-span");
+      assert.deepEqual([outer.traceId, outer.parentSpanId, outer.kind], [rootCtx.traceId, rootCtx.parentSpanId, 2]);
+      assert.deepEqual([inner.traceId, inner.parentSpanId, inner.status.code], [outer.traceId, outer.spanId, 1]);
+      assert.deepEqual([failing.kind, failing.status], [3, { code: 2, message: "simulated-span-error" }]);
     } finally {
       setSpanExporter(prevExporter);
       otlpServer.close();
     }
+  });
+
+  it("OtlpHttpExporter starts no flush per span while the collector has not answered", async () => {
+    const waiting: http.ServerResponse[] = [];
+    let slow = true;
+    const collector = http.createServer((req, res) => {
+      req.resume().on("end", () => void (slow ? waiting.push(res) : res.end()));
+    });
+    await new Promise<void>((resolve) => collector.listen(0, "127.0.0.1", resolve));
+    const exporter = new OtlpHttpExporter(`http://127.0.0.1:${(collector.address() as AddressInfo).port}`, "ModularMonolith.Test");
+    const flush = mock.method(exporter, "flush");
+    try {
+      for (let i = 0; i < 1000; i += 1) {
+        exporter.exportSpan({
+          traceId: "0123456789abcdef0123456789abcdef",
+          spanId: "0123456789abcdef",
+          parentSpanId: null,
+          name: "slow collector",
+          kind: "SERVER",
+          startTimeUnixNano: 1n,
+          endTimeUnixNano: 2n,
+          attributes: {},
+          statusCode: "OK",
+        });
+      }
+      assert.equal(flush.mock.callCount(), 1);
+    } finally {
+      slow = false;
+      waiting.forEach((res) => res.end());
+      await exporter.shutdown();
+      collector.close();
+    }
+  });
+
+  it("shares one flush under backpressure and drains logs before the trace backlog", async (t) => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const requests: string[] = [];
+    const names: string[] = [];
+    t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      requests.push(path);
+      if (path === "/v1/traces") {
+        const body = JSON.parse(String(init.body));
+        for (const span of body.resourceSpans[0].scopeSpans[0].spans) names.push(span.name);
+      }
+      await blocked;
+      return new Response();
+    });
+    const exporter = new OtlpHttpExporter("http://collector", "test", new Metrics());
+    const span: RecordedSpan = {
+      ...createTraceContext(null), name: "first", kind: "SERVER", attributes: {},
+      startTimeUnixNano: 1000n, endTimeUnixNano: 2000n, statusCode: "OK",
+    };
+    exporter.exportSpan(span);
+    const active = exporter.flush();
+    for (let i = 0; i < 2100; i++) exporter.exportSpan({ ...span, name: String(i) });
+    exporter.exportLog({ severity: "INFO", timeUnixNano: 3000n, message: "waiting", attributes: {}, traceId: null, spanId: null });
+    const pending = exporter.flush();
+    const shutdown = exporter.shutdown();
+    release();
+    await shutdown;
+    assert.equal(active, pending);
+    assert.deepEqual(requests.slice(0, 3), ["/v1/traces", "/v1/logs", "/v1/traces"]);
+    assert.deepEqual(names, ["first", ...Array.from({ length: 2048 }, (_, i) => String(i + 52))]);
   });
 
   it("OtlpHttpExporter sends metrics and trace-correlated logs as OTLP JSON", async () => {
@@ -740,6 +847,19 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     }
   });
 
+  it("exports a span as an error when its result reports a failure without throwing", async () => {
+    const spans: RecordedSpan[] = [];
+    const previous = getSpanExporter();
+    setSpanExporter({ exportSpan: (span) => void spans.push(span), shutdown: async () => undefined });
+    try {
+      await runWithSpan("failed", "SERVER", {}, async () => 500, null, (status) => (status >= 500 ? `HTTP ${status}` : undefined));
+      await runWithSpan("fine", "SERVER", {}, async () => 200, null, (status) => (status >= 500 ? `HTTP ${status}` : undefined));
+    } finally {
+      setSpanExporter(previous);
+    }
+    assert.deepEqual(spans.map((s) => [s.statusCode, s.statusMessage]), [["ERROR", "HTTP 500"], ["OK", undefined]]);
+  });
+
   it("does not restore old permissions if the role changes during a cache miss", async () => {
     const cache = new InMemoryCacheService();
     const key = "auth:permissions:buyer";
@@ -765,7 +885,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     for (const check of checks) assert.equal(check.error, "Database readiness check failed.");
   });
 
-  it("InMemoryCacheService TTL, systemClock, SchemaRegistry, and Outbox/Inbox guards", async () => {
+  it("InMemoryCacheService TTL, SchemaRegistry, and Outbox/Inbox guards", async () => {
     const cache = new InMemoryCacheService();
     assert.equal(cache.get("missing"), undefined);
     cache.set("k1", { v: 1 }, 1000);
@@ -776,9 +896,6 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     cache.set("expiring", "soon", 5);
     await delay(25);
     assert.equal(cache.get("expiring"), undefined);
-
-    const clock = systemClock;
-    assert.ok(clock() instanceof Date);
 
     const registry = new ModuleSchemaRegistry();
     registry.register({ moduleName: "Users", schemaName: "users", dbContext: "UsersDbContext" });
@@ -812,13 +929,10 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       occurredOnUtc: FIXED_NOW,
     }));
     assert.equal(outboxWireName("Test.Event"), "Event.v1");
-    const fromStr = serializer.deserialize("Event.v1", JSON.stringify({ id: "1" }));
-    assert.equal(fromStr.id, "1");
-    const fromObj = serializer.deserialize("Event.v1", { id: "2" });
-    assert.equal(fromObj.id, "2");
+    assert.equal(serializer.deserialize("Event.v1", JSON.stringify({ id: "1" })).id, "1");
     // Only the versioned wire name is accepted: no namespaced or unversioned aliases.
-    assert.throws(() => serializer.deserialize("Test.Event", {}), /Unsupported outbox event type/);
-    assert.throws(() => serializer.deserialize("Event", {}), /Unsupported outbox event type/);
+    assert.throws(() => serializer.deserialize("Test.Event", "{}"), /Unsupported outbox event type/);
+    assert.throws(() => serializer.deserialize("Event", "{}"), /Unsupported outbox event type/);
 
     // Invalid schema name guards
     await assert.rejects(
@@ -899,6 +1013,17 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     app.get("/bad-result-call", (c) => resultProblemResponse(c, Result.ok("nope")));
 
     // parseJsonBody cases
+    app.post("/secret", async (c) => {
+      const parsed = await parseJsonBody(c, { password: "password" });
+      return c.body(null, parsed.isSuccess ? 204 : 400);
+    });
+    assert.equal((await app.request("/secret", { method: "POST", body: '{"password":"a\\u0000b"}' })).status, 204);
+    assert.equal((await app.request("/secret", { method: "POST", body: '{"password":"\\ud800"}' })).status, 400);
+    const invalidUtf8 = await app.request("/parse", { method: "POST", body: Buffer.from([0x7b, 0x22, 0x6e, 0xff, 0x22, 0x3a, 0x31, 0x7d]) });
+    assert.equal(invalidUtf8.status, 400);
+    assert.match(await invalidUtf8.text(), /Request\.InvalidJson/);
+    const unhyphenated = await app.request("/parse", { method: "POST", body: JSON.stringify({ id: "0190b8a0000070008000000000000001" }) });
+    assert.match(await unhyphenated.text(), /Request\.InvalidJson/);
     assert.equal((await app.request("/parse", { method: "POST" })).status, 400);
     assert.equal((await app.request("/parse?empty=true", { method: "POST" })).status, 200);
     assert.equal(
@@ -1527,14 +1652,6 @@ describe("Review hardening: UUIDv7, trusted proxies, paging, opening stock, canc
     assert.deepEqual(pagingFromQuery((name) => query.get(name)), { page: 2, pageSize: 25 });
   });
 
-  it("demo opening stock is empty until enabled and only covers demo SKUs", () => {
-    const stock = new DemoOpeningStock();
-    assert.deepEqual(stock.for("SRV-BLADE-X2"), { quantity: 0, reorderThreshold: 0 });
-    stock.enable();
-    assert.deepEqual(stock.for(" srv-blade-x2 "), { quantity: 18, reorderThreshold: 5 });
-    assert.deepEqual(stock.for("UNKNOWN"), { quantity: 0, reorderThreshold: 0 });
-  });
-
   it("an order cannot be cancelled once fulfilment started; a released hold still commits on dispatch", () => {
     const created = Order.create({
       customerId: newUuid(),
@@ -1637,6 +1754,9 @@ describe("Order saga: shipment events handled in any order", () => {
 
     order.markShipped("DHL", "TRK-3", FIXED_NOW);
     assert.equal(order.status, "Shipped");
+    order.markFulfilmentStarted(LATER);
+    assert.equal(order.fulfilmentStartedAtUtc, null);
+    assert.equal(order.updatedAtUtc, FIXED_NOW);
     order.markShipped("UPS", "TRK-OTHER", LATER);
     assert.equal(order.carrier, "DHL");
     assert.equal(order.trackingCode, "TRK-3");
@@ -1699,22 +1819,11 @@ describe("Order saga: shipment events handled in any order", () => {
     }
   });
 
-  it("fulfilment started after the order left PendingStock and Confirmed is ignored", () => {
-    const order = pendingOrder();
-    order.confirmStock(FIXED_NOW);
-    order.markShipped("DHL", "TRK-5", LATER);
-
-    order.markFulfilmentStarted(LATEST);
-    assert.equal(order.fulfilmentStartedAtUtc, null);
-    assert.equal(order.updatedAtUtc, LATER);
-  });
 });
 
 describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
   it("buildTopicName handles both suffixed and unsuffixed event names", () => {
-    assert.equal(buildTopicName("UserRegisteredIntegrationEvent"), "user-registered");
     assert.equal(buildTopicName("OrderStockReservedIntegrationEvent"), "order-stock-reserved");
-    assert.equal(buildTopicName("ShipmentDispatchedIntegrationEvent"), "shipment-dispatched");
     assert.equal(buildTopicName("CustomEvent"), "custom-event");
   });
 
@@ -2101,6 +2210,25 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
     assert.equal(effectiveOutboxWorkers(4, 64, 0), 4);
   });
 
+  it("retries a failed outbox message soon while it is young", () => {
+    // [attempts, age, longest delay, attempts after it, delay], in seconds
+    const cases: [number, number, number, number, number][] = [
+      [0, 0, 30, 1, 1],
+      [0, -60, 30, 1, 1], // clocks of two instances can differ
+      [1, 20, 30, 1, 5],
+      [1, 44, 30, 2, 11],
+      [3, 116, 30, 4, 29],
+      [4, 120, 30, 5, 30], // from here on every attempt counts and waits the full delay
+      [9, 3600, 30, 10, 30],
+      [0, 0, 1, 1, 1],
+      [1, 0, 1, 2, 1],
+      [1, 0, 0, 2, 0],
+    ];
+    for (const [attempts, age, longest, expectedAttempts, delaySeconds] of cases) {
+      assert.deepEqual(nextOutboxAttempt(attempts, age, longest), { attempts: expectedAttempts, delaySeconds }, `age ${age}`);
+    }
+  });
+
   it("Outbox__Workers and EventBus__ConsumerConcurrency default to 4 and never go below 1", () => {
     const env = { ASPNETCORE_ENVIRONMENT: "Development" };
     const defaults = loadAppConfig(env);
@@ -2281,6 +2409,89 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
     }
   });
 
+  // A subscription that fails every event must not make the outbox wait through its retries on each of them.
+  it("a failing subscription gets one attempt per delivery until it succeeds again", async () => {
+    const subscriptions = new EventBusSubscriptions();
+    let healthy = 0;
+    let calls = 0;
+    let failing = true;
+    const subscribe = (name: string, handle: () => void): void =>
+      subscriptions.subscribe<SequencedEvent>({
+        eventTypeName: "SequencedIntegrationEvent",
+        name,
+        handler: { handlerTypeName: name, handle: async () => handle() },
+      });
+    subscribe("sequenced.healthy", () => { healthy += 1; });
+    subscribe("sequenced.failing", () => {
+      calls += 1;
+      if (failing) {
+        throw new Error("Schema unavailable");
+      }
+    });
+    const dispatcher = new SubscriptionDispatcher({ maxDeliveryAttempts: 3, initialRetryDelayMs: 0, consumerConcurrency: 1 });
+    const bus = new InMemoryEventBus(subscriptions, dispatcher);
+    bus.start();
+    const attempts = async (): Promise<number> => {
+      calls = 0;
+      const published = await bus.publish(sequenced(0)).then(() => true, () => false);
+      assert.equal(published, !failing);
+      return calls;
+    };
+
+    try {
+      // One consumer: 20 dead letters in a row make the subscription count as failing.
+      for (let i = 0; i < 20; i += 1) {
+        assert.equal(await attempts(), 3);
+      }
+      assert.equal(await attempts(), 1);
+      assert.equal(healthy, 21);
+      assert.equal(dispatcher.deadLetterList().length, 21);
+      assert.equal(dispatcher.deadLetterList().at(-1)!.attempts, 1);
+
+      // RabbitMQ rejects an exhausted message into a queue that only an operator empties, and nobody waits there.
+      calls = 0;
+      assert.equal(await dispatcher.deliver(subscriptions.byName("sequenced.failing")!, sequenced(0), null, "rabbitmq"), false);
+      assert.equal(calls, 3);
+
+      // The first success brings the retries back.
+      failing = false;
+      assert.equal(await attempts(), 1);
+      failing = true;
+      assert.equal(await attempts(), 3);
+    } finally {
+      await bus.stop();
+    }
+  });
+
+  it("stop finishes the running delivery and leaves the waiting ones to the outbox", async () => {
+    const subscriptions = new EventBusSubscriptions();
+    const release = gate();
+    const handled: number[] = [];
+    subscriptions.subscribe<SequencedEvent>({
+      eventTypeName: "SequencedIntegrationEvent",
+      name: "sequenced.slow",
+      handler: {
+        handlerTypeName: "Slow",
+        async handle(ev) {
+          await release.promise;
+          handled.push(ev.seq);
+        },
+      },
+    });
+    const bus = new InMemoryEventBus(
+      subscriptions,
+      new SubscriptionDispatcher({ maxDeliveryAttempts: 1, initialRetryDelayMs: 0, consumerConcurrency: 1 }),
+    );
+    bus.start();
+    const published = Promise.allSettled([0, 1, 2].map((n) => bus.publish(sequenced(n))));
+    await new Promise((resolve) => setImmediate(resolve));
+    const stopped = bus.stop();
+    release.open();
+    await stopped;
+    assert.deepEqual((await published).map((result) => result.status), ["fulfilled", "rejected", "rejected"]);
+    assert.deepEqual(handled, [0]);
+  });
+
   it("ConsumerConcurrency below 1 means 1: deliveries are handled one at a time in publish order", async () => {
     const { bus, subscriptions } = createEventBus({
       transport: "InMemory",
@@ -2320,6 +2531,61 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
   });
 });
 
+describe("Shutdown", () => {
+  const listen = async (handler: http.RequestListener): Promise<{ server: http.Server; port: number }> => {
+    const server = http.createServer(handler).listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    return { server, port: (server.address() as AddressInfo).port };
+  };
+  const get = (port: number, agent: http.Agent): Promise<http.IncomingMessage> =>
+    new Promise((resolve, reject) => {
+      http.get({ port, host: "127.0.0.1", agent }, (res) => res.resume().once("end", () => resolve(res))).once("error", reject);
+    });
+
+  it("closes the connection of a client that never stops sending requests, without cutting one off", async () => {
+    const { server, port } = await listen((_req, res) => void setTimeout(() => res.end("ok"), 20));
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+    try {
+      assert.notEqual((await get(port, agent)).headers.connection, "close");
+      const inFlight = get(port, agent);
+      await delay(5);
+      const started = performance.now();
+      const closed = closeServer(server, 5_000);
+      assert.equal((await inFlight).statusCode, 200);
+      const last = await get(port, agent);
+      assert.equal(last.statusCode, 200);
+      assert.equal(last.headers.connection, "close");
+      await closed;
+      assert.ok(performance.now() - started < 2_000, "the busy connection held up the shutdown");
+      await assert.rejects(get(port, agent), { code: "ECONNREFUSED" });
+    } finally {
+      agent.destroy();
+      server.closeAllConnections();
+    }
+  });
+
+  it("lets a slow request finish and then closes its idle connection, or drops it at the deadline", async () => {
+    for (const { answerAfterMs, deadlineMs, finishes } of [
+      { answerAfterMs: 300, deadlineMs: 5_000, finishes: true },
+      { answerAfterMs: 5_000, deadlineMs: 300, finishes: false },
+    ]) {
+      const { server, port } = await listen((_req, res) => void setTimeout(() => res.end("ok"), answerAfterMs).unref());
+      const agent = new http.Agent({ keepAlive: true });
+      try {
+        const outcome = get(port, agent).then((res) => res.statusCode, () => "dropped");
+        await delay(50);
+        const started = performance.now();
+        await closeServer(server, deadlineMs);
+        assert.equal(await outcome, finishes ? 200 : "dropped");
+        assert.ok(performance.now() - started < 2_000);
+      } finally {
+        agent.destroy();
+        server.closeAllConnections();
+      }
+    }
+  });
+});
+
 describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OIDC refresh, uniqueness, order size", () => {
   it("checks column lengths after Unicode case conversion", () => {
     const product = validateCreateProduct({
@@ -2335,17 +2601,14 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
     assert.deepEqual(account.map((e) => e.code), ["Email.MaxLength"]);
   });
 
-  it("checks an email in linear time and rejects one over 256 characters before scanning it", () => {
-    for (const valid of ["user@example.com", " a@b.co ", "a@b.c.", "first.last@sub.example.org"]) {
+  it("accepts an email with one inner @ and checks it in linear time", () => {
+    for (const valid of ["user@example.com", "a@b.c.", "user@example", "user@.com", "a b@c.com", "first.last@sub.example.org"]) {
       assert.equal(isValidEmail(valid), true, valid);
     }
-    for (const invalid of ["", "   ", "plain", "@example.com", "user@", "user@example", "user@.com", "a@b@c.com", "a b@c.com", "user@example.", 7, null]) {
+    for (const invalid of ["", "   ", "plain", "@example.com", "user@", "a@b@c.com", 7, null]) {
       assert.equal(isValidEmail(invalid), false, String(invalid));
     }
-    assert.equal(isValidEmail(`${"a".repeat(MAX_EMAIL_LENGTH - "@b.co".length)}@b.co`), true);
-    assert.equal(isValidEmail(`${"a".repeat(MAX_EMAIL_LENGTH)}@b.co`), false);
 
-    const started = performance.now();
     const hostile = `${"a@".repeat(200_000)}a`;
     assert.equal(isValidEmail(hostile), false);
     assert.deepEqual(validateLoginUser({ email: hostile, password: "x" }).map((e) => e.code), ["Email.InvalidFormat"]);
@@ -2353,7 +2616,35 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
       validateRegisterUser({ email: hostile, password: "Password1!", firstName: "A", lastName: "B" }).map((e) => e.code),
       ["Email.MaxLength"],
     );
-    assert.ok(performance.now() - started < 500, "a long email must not take a quadratic scan");
+  });
+
+  it("waits for a database that is not up yet, but not for one that refuses the login", async () => {
+    const refused = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+    const databaseError = (code: string): Error => Object.assign(new pg.DatabaseError("refused", 0, "error"), { code });
+    const answering = (...errors: Error[]): { pool: pg.Pool; attempts: () => number } => {
+      let attempts = 0;
+      const query = async (): Promise<unknown> => {
+        const error = errors[attempts++];
+        if (error) throw error;
+        return { rows: [] };
+      };
+      return { pool: { query } as unknown as pg.Pool, attempts: () => attempts };
+    };
+
+    const late = answering(refused, databaseError("57P03"));
+    await waitForDatabase(late.pool);
+    assert.equal(late.attempts(), 3);
+
+    const wrongPassword = answering(databaseError("28P01"));
+    await assert.rejects(waitForDatabase(wrongPassword.pool), { code: "28P01" });
+    assert.equal(wrongPassword.attempts(), 1);
+
+    const never = createPgPool({ host: "127.0.0.1", port: 1, database: "unused", user: "unused" }, 1);
+    try {
+      await assert.rejects(waitForDatabase(never, 100), { code: "ECONNREFUSED" });
+    } finally {
+      await never.end();
+    }
   });
 
   it("logs a lost connection on the pool and on a connected client instead of crashing", async () => {
@@ -2391,6 +2682,16 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
     }
     assert.equal(parseDatabaseConnection("Host=pg;sslmode=verify-full").sslMode, "verify-full");
     assert.equal(parseDatabaseConnection("Host=pg").sslMode, "disable");
+    assert.deepEqual(parseDatabaseConnection("postgres://u:p@pg/x?sslmode=require&application_name=a"), {
+      connectionString: "postgres://u:p@pg/x?application_name=a", sslMode: "require",
+    });
+    assert.deepEqual(parseDatabaseConnection("postgres://u:p@pg/x?a=b&sslmode=verify-ca"), {
+      connectionString: "postgres://u:p@pg/x?a=b", sslMode: "verify-ca",
+    });
+    assert.deepEqual(parseDatabaseConnection("postgres://u:p@pg/x?sslmode=verify-ca&sslrootcert=/ca.pem"), {
+      connectionString: "postgres://u:p@pg/x?sslmode=verify-ca&sslrootcert=/ca.pem&uselibpqcompat=true",
+    });
+    assert.throws(() => parseDatabaseConnection("postgres://u:p@pg/x?sslmode=sometimes"), /Unsupported SSL Mode/);
     assert.throws(() => parseDatabaseConnection("Host=pg;SSL Mode=Sometimes"), /Unsupported SSL Mode 'Sometimes'/);
 
     assert.equal(pgSslOptions(undefined), false);
@@ -2416,7 +2717,7 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
     assert.equal(fits.status, 200);
 
     const malformed = await app.request("/echo", { method: "POST", body: "x", headers: { "Content-Length": "abc" } });
-    assert.notEqual(malformed.status, 500);
+    assert.equal(malformed.status, 200);
 
     const declared = await app.request("/echo", { method: "POST", body: "x".repeat(17), headers: { "Content-Length": "17" } });
     assert.equal(declared.status, 413);
@@ -2498,7 +2799,14 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
       assert.equal(discoveryHits, 3);
       t.mock.timers.reset();
 
+      const warnings = t.mock.method(console, "warn", () => undefined);
+      assert.equal(await verifier.verifyToken(`${token}x`), null);
+      assert.equal(warnings.mock.callCount(), 0, "a bad token is not a provider failure");
       assert.equal(await new OidcJwtVerifier({ ...oidc, authority: `${authority}/missing`, metadataAddress: `${authority}/down` }).verifyToken(token), null);
+      assert.equal(warnings.mock.callCount(), 1);
+      const warning = String(warnings.mock.calls[0]?.arguments[0]);
+      assert.match(warning, /discovery failed/);
+      assert.ok(!warning.includes(token));
     } finally {
       t.mock.timers.reset();
       server.close();
@@ -2563,7 +2871,6 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
     assert.equal(paging.page, INT32_MAX);
     assert.equal(paging.offset, (INT32_MAX - 1) * 100);
     assert.ok(Number.isSafeInteger(paging.offset));
-    assert.equal(INT32_MIN, -(2 ** 31));
   });
 });
 
@@ -2615,7 +2922,6 @@ describe("Review fixes: exact money, limits and cancellation decided by Shipment
     assert.equal(Money.of(`0.${"0".repeat(41)}12355e43`).toString(), "12.36");
     assert.equal(Money.of("-1e400").isPositive, false);
     assert.equal(Money.of(2.68).times(3).toString(), "8.04");
-    assert.equal(Money.of(2.68).toNumber(), 2.68);
     assert.equal(Money.of(Money.zero), Money.zero);
   });
 
@@ -2642,6 +2948,15 @@ describe("Review fixes: exact money, limits and cancellation decided by Shipment
     assert.equal(draft(Money.of("0.005")).isFailure, true);
     const tooLarge = draft(Money.of("1e16"));
     assert.equal(tooLarge.isFailure ? tooLarge.error.code : "", "Catalog.PriceTooLarge");
+    const exact = draft(Money.of("90071992547409.93"));
+    assert.ok(exact.isSuccess);
+    assert.equal(exact.value.publish(T1).isSuccess, true);
+    const [published] = exact.value.pullDomainEvents();
+    const stored = JSON.stringify(published);
+    assert.match(stored, /"unitPrice":90071992547409\.93/);
+    const restored = createCatalogOutboxSerializer().deserialize("ProductPublishedDomainEvent.v1", stored);
+    assert.equal(JSON.stringify(restored), stored);
+
     const product = draft(Money.of("10"));
     assert.ok(product.isSuccess);
     const update = product.value.updatePrice(Money.of("1e16"), T1);

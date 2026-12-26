@@ -61,7 +61,7 @@ public final class RabbitMqEventBus implements IEventBus {
     }
 
     private final List<Consumer> consumers = new ArrayList<>();
-    private final ConcurrentLinkedQueue<Channel> idlePublishChannels = new ConcurrentLinkedQueue<>();
+    private final ConcurrentLinkedQueue<Publisher> idlePublishers = new ConcurrentLinkedQueue<>();
     private volatile Connection connection;
     private Thread connector;
 
@@ -135,8 +135,7 @@ public final class RabbitMqEventBus implements IEventBus {
 
         Channel publish = conn.createChannel();
         declareTopology(publish);
-        publish.confirmSelect();
-        idlePublishChannels.offer(publish);
+        idlePublishers.offer(new Publisher(publish));
 
         for (Subscription subscription : subscriptions.freeze()) {
             Channel channel = conn.createChannel();
@@ -228,14 +227,14 @@ public final class RabbitMqEventBus implements IEventBus {
                     .headers(headers)
                     .build();
             byte[] body = mapper.writeValueAsString(event).getBytes(StandardCharsets.UTF_8);
-            Channel channel = borrowPublishChannel();
+            boolean mandatory = !subscriptions.forTopic(topic).isEmpty();
+            Publisher publisher = borrowPublisher();
             try {
-                channel.basicPublish(options.exchange(), topic, true, properties, body);
-                channel.waitForConfirmsOrDie(CONNECT_WAIT_MS);
-                idlePublishChannels.offer(channel);
+                publisher.publish(options.exchange(), topic, mandatory, properties, body);
+                idlePublishers.offer(publisher);
             } catch (IOException | TimeoutException | InterruptedException | RuntimeException ex) {
                 // Its confirm state is unknown now, so the next publisher must not reuse it.
-                channel.abort();
+                publisher.channel.abort();
                 throw ex;
             }
         } catch (IOException | TimeoutException ex) {
@@ -246,8 +245,8 @@ public final class RabbitMqEventBus implements IEventBus {
         }
     }
 
-    private Channel borrowPublishChannel() throws IOException {
-        Channel idle = idlePublishChannels.poll();
+    private Publisher borrowPublisher() throws IOException {
+        Publisher idle = idlePublishers.poll();
         if (idle != null) {
             return idle;
         }
@@ -255,9 +254,29 @@ public final class RabbitMqEventBus implements IEventBus {
         if (conn == null) {
             throw new IOException("RabbitMQ is not connected.");
         }
-        Channel channel = conn.createChannel();
-        channel.confirmSelect();
-        return channel;
+        return new Publisher(conn.createChannel());
+    }
+
+    /** One outstanding publish per channel. A failed publisher is discarded. */
+    private static final class Publisher {
+        private final Channel channel;
+        private volatile String returned;
+
+        Publisher(Channel channel) throws IOException {
+            this.channel = channel;
+            channel.confirmSelect();
+            channel.addReturnListener(message -> returned = message.getReplyText());
+        }
+
+        void publish(String exchange, String key, boolean mandatory, AMQP.BasicProperties properties, byte[] body)
+                throws IOException, InterruptedException, TimeoutException {
+            channel.basicPublish(exchange, key, mandatory, properties, body);
+            // RabbitMQ sends basic.return before the confirm, even when that confirm is an ack.
+            channel.waitForConfirmsOrDie(CONNECT_WAIT_MS);
+            if (returned != null) {
+                throw new IOException("RabbitMQ returned the message for " + key + ": " + returned);
+            }
+        }
     }
 
     private void awaitConnection() {
@@ -313,10 +332,10 @@ public final class RabbitMqEventBus implements IEventBus {
         try {
             Channel channel = conn.createChannel();
             try {
-                channel.confirmSelect();
+                Publisher publisher = new Publisher(channel);
                 String source = deadLetterQueue(subscriptionName);
                 int depth = channel.queueDeclarePassive(source).getMessageCount();
-                // A copy published to a missing queue would be confirmed and lost.
+                // Fail before reading the first message if the destination is already missing.
                 channel.queueDeclarePassive(subscriptionName);
                 // Only what is there now: a message that fails again comes back to this queue.
                 while (moved < depth) {
@@ -324,8 +343,8 @@ public final class RabbitMqEventBus implements IEventBus {
                     if (message == null) {
                         break;
                     }
-                    channel.basicPublish("", subscriptionName, copyOf(message.getProps()), message.getBody());
-                    channel.waitForConfirmsOrDie(CONNECT_WAIT_MS);
+                    // The queue can disappear after the passive check. Require a route for every copy.
+                    publisher.publish("", subscriptionName, true, copyOf(message.getProps()), message.getBody());
                     channel.basicAck(message.getEnvelope().getDeliveryTag(), false);
                     moved++;
                 }
@@ -389,7 +408,7 @@ public final class RabbitMqEventBus implements IEventBus {
     private void closeQuietly() {
         Connection conn = connection;
         connection = null;
-        idlePublishChannels.clear();
+        idlePublishers.clear();
         synchronized (consumers) {
             consumers.clear();
         }

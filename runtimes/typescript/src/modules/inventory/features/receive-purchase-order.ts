@@ -43,13 +43,13 @@ export class ReceivePurchaseOrderCommandHandler {
         return previous === command.quantity ? Result.ok() : Result.fail(PurchaseOrderErrors.duplicateReference);
       }
 
-      const now = this.deps.clock();
-      const updated = receivePurchaseOrder(order, command.quantity, now);
-      if (updated.isFailure) return updated;
       const items = await tx.getByProductIdsForUpdate([order.productId]);
       const item = items.get(order.productId);
       if (!item) return Result.fail(InventoryErrors.stockItemNotFound(order.productId));
       if (item.isDiscontinued) return Result.fail(PurchaseOrderErrors.discontinued);
+      const now = this.deps.clock();
+      const updated = receivePurchaseOrder(order, command.quantity, now);
+      if (updated.isFailure) return updated;
       const movement = item.restock(command.quantity, reference, now);
       if (movement.isFailure) return movement;
 

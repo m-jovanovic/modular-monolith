@@ -95,7 +95,7 @@ def trace_span(
     try:
         yield ctx
     except Exception as exc:
-        err_msg = str(exc)
+        err_msg = str(exc) or type(exc).__name__
         raise
     finally:
         end_ns = time.time_ns()
@@ -264,8 +264,6 @@ class OtlpHttpExporter:
             )
 
     async def _post(self, path: str, payload: dict[str, Any]) -> None:
-        if self._base_url is None:
-            return
         body = json.dumps(payload).encode("utf-8")
         url = f"{self._base_url}{path}"
 
@@ -285,10 +283,7 @@ _T = TypeVar("_T")
 def _drain(queue: deque[_T]) -> list[_T]:
     items: list[_T] = []
     while queue:
-        try:
-            items.append(queue.popleft())
-        except IndexError:
-            break
+        items.append(queue.popleft())
     return items
 
 

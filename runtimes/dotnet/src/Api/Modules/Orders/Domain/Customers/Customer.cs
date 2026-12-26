@@ -45,10 +45,4 @@ public sealed class Customer : Entity
             CreatedAtUtc = createdAtUtc,
             ProfileUpdatedAtUtc = profileUpdatedAtUtc
         };
-
-    public void UpdateName(string firstName, string lastName)
-    {
-        FirstName = firstName.Trim();
-        LastName = lastName.Trim();
-    }
 }

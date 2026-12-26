@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Response
 from fastapi.responses import JSONResponse
-from pydantic import ConfigDict, StrictInt, StrictStr
+from pydantic import StrictInt, StrictStr
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
@@ -85,14 +85,13 @@ class PlaceOrderCommandHandler:
 
         # A retried request with the same key gets the order the first attempt placed.
         key = command.idempotency_key.strip() if command.idempotency_key and command.idempotency_key.strip() else None
-        if key is not None:
-            existing = await self._db.find_order_id_by_idempotency_key(command.customer_id, key)
-            if existing is not None:
-                return Result.success(existing)
+        known_customer, replayed_order_id = await self._db.get_customer_and_replayed_order(command.customer_id, key)
+        if replayed_order_id is not None:
+            return Result.success(replayed_order_id)
 
         try:
             async with self._db.transaction_scope():
-                return await self._place(command, key)
+                return await self._place(command, key, known_customer)
         except Exception as exc:
             if key is None or not is_idempotency_key_conflict(exc):
                 raise
@@ -102,9 +101,11 @@ class PlaceOrderCommandHandler:
                 raise
             return Result.success(existing)
 
-    async def _place(self, command: PlaceOrderCommand, idempotency_key: str | None) -> Result[UUID]:
+    async def _place(
+        self, command: PlaceOrderCommand, idempotency_key: str | None, known_customer: Customer | None
+    ) -> Result[UUID]:
         now = self._clock()
-        customer = await self._db.get_customer(command.customer_id)
+        customer = known_customer
         if customer is None:
             if not command.fallback_email or not command.fallback_email.strip():
                 return Result.failure(OrderErrors.customer_not_found(command.customer_id))
@@ -198,18 +199,17 @@ class OrderPlacedDomainEventHandler:
                 shipping_country=ev.shipping_country,
                 shipping_postal_code=ev.shipping_postal_code,
                 items=items,
+                recipient_name=ev.recipient_name,
             )
         )
 
 
 class OrderLineItemInput(RequestModel):
-    model_config = ConfigDict(populate_by_name=True)
     productId: UUID = EMPTY_UUID
     quantity: StrictInt = 0
 
 
 class PlaceOrderRequest(RequestModel):
-    model_config = ConfigDict(populate_by_name=True)
     recipientName: StrictStr | None = None
     shippingStreet: str = ""
     shippingCity: str = ""

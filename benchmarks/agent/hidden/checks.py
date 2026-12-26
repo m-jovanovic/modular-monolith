@@ -1,14 +1,11 @@
 """Hidden black-box acceptance checks for the agent benchmark.
 
 The same HTTP checks score all seven runtimes. The isolated runner also injects duplicate deliveries and a restart. A regression smoke test of the existing order saga runs for every task.
-
-    python3 checks.py <task> <base-url>   ->  prints one JSON object {check: {"pass": bool, "detail": str}}
 """
 from __future__ import annotations
 
 import json
 import subprocess
-import sys
 import time
 import traceback
 import urllib.error
@@ -44,7 +41,7 @@ def expect(cond, msg):
         raise CheckFailed(msg)
 
 
-def call(method, path, body=None, who=None, raw_query=False):
+def call(method, path, body=None, who=None):
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(BASE + path, data=data, method=method)
     req.add_header("Content-Type", "application/json")
@@ -528,8 +525,3 @@ def run(task, box=None):
                 results[name] = {"pass": False, "detail": f"{type(e).__name__}: {e}"[:300] + " | " + traceback.format_exc(limit=1)[-200:],
                                  "seconds": round(time.time() - t, 2)}
     return results
-
-
-if __name__ == "__main__":
-    BASE = sys.argv[2].rstrip("/")
-    print(json.dumps(run(sys.argv[1]), indent=2))

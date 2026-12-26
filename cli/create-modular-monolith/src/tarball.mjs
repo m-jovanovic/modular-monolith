@@ -88,29 +88,25 @@ export function fetchBuffer(url, maxRedirects = 5, { maxBytes = MAX_ARCHIVE_BYTE
   });
 }
 
+/** Reads a NUL-terminated header field. */
 function readTarString(buf, start, length) {
-  let end = start;
-  const max = start + length;
-  while (end < max && buf[end] !== 0) {
-    end++;
-  }
-  return buf.subarray(start, end).toString("utf8");
+  return buf.toString("utf8", start, start + length).split("\0")[0];
 }
 
+/** Reads `<length> <key>=<value>\n` records. The length counts bytes, so the buffer is cut before it is decoded. */
 function parsePaxRecords(buf) {
-  const text = buf.toString("utf8");
   const attrs = {};
   let idx = 0;
-  while (idx < text.length) {
-    const spaceIdx = text.indexOf(" ", idx);
+  while (idx < buf.length) {
+    const spaceIdx = buf.indexOf(" ", idx);
     if (spaceIdx === -1) {
       break;
     }
-    const recordLen = Number.parseInt(text.slice(idx, spaceIdx), 10);
+    const recordLen = Number.parseInt(buf.toString("utf8", idx, spaceIdx), 10);
     if (!Number.isFinite(recordLen) || recordLen <= 0) {
       break;
     }
-    const record = text.slice(spaceIdx + 1, idx + recordLen - 1);
+    const record = buf.toString("utf8", spaceIdx + 1, idx + recordLen - 1);
     const eqIdx = record.indexOf("=");
     if (eqIdx !== -1) {
       attrs[record.slice(0, eqIdx)] = record.slice(eqIdx + 1);
@@ -127,20 +123,12 @@ export function extractTarGzBuffer(gzipBuffer, destDir, { stripComponents = 1 } 
 
   let offset = 0;
   let paxHeader = {};
-  let gnuLongPath = null;
 
   while (offset + 512 <= tarBuffer.length) {
     const header = tarBuffer.subarray(offset, offset + 512);
     offset += 512;
 
-    let allZero = true;
-    for (let i = 0; i < 512; i++) {
-      if (header[i] !== 0) {
-        allZero = false;
-        break;
-      }
-    }
-    if (allZero) {
+    if (header.every((byte) => byte === 0)) {
       continue;
     }
 
@@ -161,18 +149,11 @@ export function extractTarGzBuffer(gzipBuffer, destDir, { stripComponents = 1 } 
       paxHeader = parsePaxRecords(payload);
       continue;
     }
-    if (typeFlag === "L") {
-      gnuLongPath = payload.toString("utf8").replace(/\0+$/, "");
-      continue;
-    }
-
-    let fullEntryPath =
+    const fullEntryPath =
       paxHeader.path ??
-      gnuLongPath ??
       (prefix ? `${prefix.replace(/\/+$/, "")}/${name}` : name);
 
     paxHeader = {};
-    gnuLongPath = null;
 
     const segments = fullEntryPath
       .replace(/\\/g, "/")
@@ -206,19 +187,19 @@ export function extractTarGzBuffer(gzipBuffer, destDir, { stripComponents = 1 } 
   }
 }
 
-export function copyCleanDirectory(srcDir, dstDir, { extraSkip = new Set() } = {}) {
+export function copyCleanDirectory(srcDir, dstDir) {
   if (!fs.existsSync(srcDir)) {
     return;
   }
   fs.mkdirSync(dstDir, { recursive: true });
   for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-    if (SKIP_DIRS.has(entry.name) || extraSkip.has(entry.name)) {
+    if (SKIP_DIRS.has(entry.name)) {
       continue;
     }
     const srcPath = path.join(srcDir, entry.name);
     const dstPath = path.join(dstDir, entry.name);
     if (entry.isDirectory()) {
-      copyCleanDirectory(srcPath, dstPath, { extraSkip });
+      copyCleanDirectory(srcPath, dstPath);
     } else if (entry.isFile()) {
       fs.copyFileSync(srcPath, dstPath);
     }

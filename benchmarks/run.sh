@@ -24,10 +24,11 @@ WARMUP=30s
 LABEL="$(hostname -s 2>/dev/null || hostname)"
 SKIP_BUILD=0
 PUBLISH=0
+WAIT=0
 COOLDOWN=10
 WEIGHTS=""
 SUSTAINED=0
-COMPILE=1
+COMPILE=""
 COMPILE_RUNS=3
 SUSTAINED_DURATION=120s
 SUSTAINED_PROBE=30s
@@ -41,6 +42,8 @@ SIGNIN_VUS=32
 SIGNIN_DURATION=30s
 K6_HOST=""
 API_ADDRESS=""
+# Outbox workers per module and consumers per subscription, in total for a runtime (see saga_concurrency).
+SAGA_CONCURRENCY=4
 export BENCH_API_CPUS="${BENCH_API_CPUS:-2}"
 export BENCH_DB_CPUS="${BENCH_DB_CPUS:-2}"
 export BENCH_API_MEMORY="${BENCH_API_MEMORY:-2g}"
@@ -57,7 +60,7 @@ usage() {
 
 Options:
   --runtimes LIST     comma-separated runtimes (default: $RUNTIMES)
-  --rate N            steady phase arrival rate, requests/s (default: $RATE)
+  --rate N            steady phase arrival rate, user actions/s (default: $RATE)
   --vus N             capacity phase virtual users (default: $VUS)
   --repeats N         measure every runtime N times, in rounds that rotate the order; the median is reported (default: $REPEATS)
   --signin-vus N      virtual users of the sign-in phase (default: $SIGNIN_VUS)
@@ -70,7 +73,9 @@ Options:
   --sustained-dropped PCT share of requests k6 may fail to start on time, in percent (default: $SUSTAINED_DROPPED_PCT)
   --sustained-drain S     seconds the saga backlog may take to clear after the hold (default: $SUSTAINED_DRAIN)
   --sustained             also search for the rate the runtime holds (off by default; 9 minutes or more per runtime)
-  --no-compile        skip the compile times (benchmarks/compile.sh; a few minutes per runtime, most for Rust)
+  --compile           measure the compile times too (benchmarks/compile.sh; a few minutes per runtime, most for Rust);
+                      --publish does this by itself
+  --no-compile        skip the compile times, also with --publish
   --compile-runs N    builds per compile time, the median is reported (default: $COMPILE_RUNS)
   --label NAME        machine label in the results (default: hostname)
   --api-cpus N        CPU quota of the runtime container (default: $BENCH_API_CPUS)
@@ -84,6 +89,7 @@ Options:
   --api-address ADDR  address the k6 machine uses to reach this one (required with --k6-host)
   --skip-build        reuse existing mm-bench/<runtime>:local images
   --weights JSON      override action weights for an experiment, e.g. '{"login":0,"register":0}'
+  --wait              when another run is using this machine, start after it ends instead of stopping with an error
   --publish           copy the run's results.json to benchmarks/results/latest.json
 EOF
 }
@@ -104,6 +110,7 @@ while [ $# -gt 0 ]; do
     --sustained-dropped) SUSTAINED_DROPPED_PCT="$2"; shift 2 ;;
     --sustained-drain) SUSTAINED_DRAIN="$2"; shift 2 ;;
     --sustained) SUSTAINED=1; shift ;;
+    --compile) COMPILE=1; shift ;;
     --no-compile) COMPILE=0; shift ;;
     --compile-runs) COMPILE_RUNS="$2"; shift 2 ;;
     --label) LABEL="$2"; shift 2 ;;
@@ -115,6 +122,7 @@ while [ $# -gt 0 ]; do
     --k6-cpuset) BENCH_K6_CPUSET="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     --publish) PUBLISH=1; shift ;;
+    --wait) WAIT=1; shift ;;
     --cooldown) COOLDOWN="$2"; shift 2 ;;
     --weights) WEIGHTS="$2"; shift 2 ;;
     --k6-host) K6_HOST="$2"; shift 2 ;;
@@ -128,6 +136,9 @@ for tool in docker curl jq; do
   command -v "$tool" >/dev/null 2>&1 || { echo "missing required tool: $tool" >&2; exit 1; }
 done
 
+# Compile times change only with the code or the toolchain, so a run that is not published leaves them out.
+COMPILE="${COMPILE:-$PUBLISH}"
+
 # Runtimes that run one process per core (TypeScript, Python) start one worker per API core, as they would in
 # production. The others are multi-threaded and ignore it. The 64 database connections are split across workers.
 API_WORKERS="${BENCH_API_CPUS%%.*}"
@@ -136,6 +147,33 @@ export BENCH_API_WORKERS="${BENCH_API_WORKERS:-$(( API_WORKERS > 0 ? API_WORKERS
 if [ -n "$K6_HOST" ] && [ -z "$API_ADDRESS" ]; then
   echo "--k6-host needs --api-address (this machine's address as the k6 machine sees it)" >&2; exit 2
 fi
+
+# One run at a time per machine: a second one would skew both results, and its cleanup would delete the first one's
+# database. The lock is outside the checkout, because every worktree and user shares the machine.
+LOCK_DIR="${BENCH_LOCK_DIR:-/tmp/mm-bench.lock}"
+acquire_lock() {
+  local owner waited=0
+  until mkdir "$LOCK_DIR" 2>/dev/null; do
+    owner="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    # ps and not kill -0, which also fails for a live process of another user.
+    if [ -n "$owner" ] && ! ps -p "$owner" >/dev/null 2>&1; then
+      echo "the benchmark run that held $LOCK_DIR (pid $owner) is gone; check that its containers are too, then remove the directory" >&2
+      exit 1
+    fi
+    if [ "$WAIT" -eq 0 ]; then
+      echo "another benchmark run is using this machine: $(cat "$LOCK_DIR/run" 2>/dev/null || echo "$LOCK_DIR")" >&2
+      echo "start this one with --wait to begin when it ends" >&2
+      exit 1
+    fi
+    [ "$waited" -eq 1 ] || echo "waiting for the benchmark run that is using this machine: $(cat "$LOCK_DIR/run" 2>/dev/null || true)" >&2
+    waited=1
+    sleep 15
+  done
+  trap 'rm -rf "$LOCK_DIR"' EXIT
+  echo "$$" > "$LOCK_DIR/pid"
+  echo "pid $$, started $(date -u +%Y-%m-%dT%H:%M:%SZ) from $REPO_ROOT, runtimes $RUNTIMES" > "$LOCK_DIR/run"
+}
+acquire_lock
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 RUN_DIR="$BENCH_DIR/results/runs/$STAMP-$LABEL"
@@ -201,8 +239,10 @@ start_sampler() {
 }
 
 stop_sampler() {
+  [ -n "$SAMPLER_PID" ] || return 0
   kill "$SAMPLER_PID" 2>/dev/null || true
   wait "$SAMPLER_PID" 2>/dev/null || true
+  SAMPLER_PID=""
 }
 
 # CPU (average and peak cores) and memory (average and peak MiB) for one container over a sample file.
@@ -279,7 +319,7 @@ run_k6() {
   # shellcheck disable=SC2029  # expanded locally on purpose
   ssh "$K6_HOST" "cd $REMOTE_DIR && docker run --rm --user \$(id -u) -v \"\$PWD/k6:/bench/k6:ro\" -v \"\$PWD/$out:/bench/out\" -w /bench \
     -e BASE_URL=http://$API_ADDRESS:8080 -e K6_NO_USAGE_REPORT=true grafana/k6:$BENCH_K6_VERSION run --quiet$args k6/$script"
-  scp -q "$K6_HOST:$REMOTE_DIR/$out/*.json" "$SCRATCH/" 2>/dev/null || true
+  scp -q "$K6_HOST:$REMOTE_DIR/$out/*.json" "$SCRATCH/"
 }
 
 # Measures one phase into $out/$phase.json. The arrival rate and the duration default to the run's profile.
@@ -310,13 +350,16 @@ measure_phase() {
     rm -f "$out/api-$phase.log"
   fi
   log "  $phase: async backlog of $backlog_rows rows drained in ${drain}s"
-  jq -n \
+  jq -ne --arg phase "$phase" \
     --slurpfile k6 "$out/k6-$phase.json" \
     --argjson api "$(summarize_samples "$samples" api)" \
     --argjson db "$(summarize_samples "$samples" db)" \
     --argjson before "$before" --argjson after "$after" \
     --argjson drain "$drain" --argjson backlogRows "$backlog_rows" '
     ($k6[0]) as $k
+    | if ($k6 | length) != 1 or $k.phase != $phase or ($k.durationSeconds | type) != "number"
+         or $k.durationSeconds <= 0 or ([$k.requests, $k.rps, $k.latencyMs.p99] | any(type != "number"))
+      then error("Invalid " + $phase + " summary") else . end
     | ($after | with_entries(.value = (.value - ($before[.key] // 0)))) as $d
     | $k + {
         backlogDrainSeconds: $drain,
@@ -416,7 +459,8 @@ seed_and_warm_up() {
 # The search and every hold start from the seeded data set, so no rate is measured against the rows an
 # earlier phase or a failed hold left behind.
 fresh_data_set() {
-  start_stack "$1" && seed_and_warm_up "$1"
+  start_stack "$1"
+  seed_and_warm_up "$1"
 }
 
 # Finds the highest arrival rate the runtime keeps up with and measures it into $out/sustained.json.
@@ -433,7 +477,7 @@ measure_sustained() {
   # A short probe builds less backlog than the hold does, so it gets less time to clear it.
   probe_drain="$(jq -n --argjson d "$SUSTAINED_DRAIN" '[$d, 1] | min')"
   : > "$probes"; : > "$holds"
-  fresh_data_set "$runtime" || return 1
+  fresh_data_set "$runtime"
   for i in $(seq 1 "$SUSTAINED_PROBES"); do
     rate=$(( (lo + hi) / 2 ))
     [ "$rate" -gt "$lo" ] || break
@@ -450,9 +494,9 @@ measure_sustained() {
   rate="$lo"
   while [ "$rate" -gt 0 ] && [ "$attempt" -lt "$SUSTAINED_ATTEMPTS" ]; do
     attempt=$(( attempt + 1 ))
-    fresh_data_set "$runtime" || return 1
+    fresh_data_set "$runtime"
     log "$runtime: sustained phase ($rate/s for $SUSTAINED_DURATION, attempt $attempt)"
-    measure_phase "$runtime" sustained "$out" "$rate" "$SUSTAINED_DURATION" || return 1
+    measure_phase "$runtime" sustained "$out" "$rate" "$SUSTAINED_DURATION"
     drain="$(jq .backlogDrainSeconds "$out/sustained.json")"
     missed="$(sustained_missed "$out/sustained.json" "$drain" "$SUSTAINED_DRAIN")"
     sustained_record "$out/sustained.json" "$rate" "$drain" "$(jq .backlogRowsAtEnd "$out/sustained.json")" "$missed" >> "$holds"
@@ -472,18 +516,34 @@ measure_sustained() {
     "$out/sustained.json" > "$out/sustained.json.tmp" && mv "$out/sustained.json.tmp" "$out/sustained.json"
 }
 
+# Every runtime runs 4 outbox workers per module and 4 consumers per subscription (the defaults) in total. The
+# settings count per process, so a runtime with several worker processes gets its share for each, like its share
+# of the 64 database connections. Left at 4 per process, two worker processes would run 6 outbox workers per
+# module (the pool guard caps a process with 32 connections at 3) and 8 consumers per subscription, and so finish
+# more background work during the capacity phase than the other runtimes are allowed to.
+saga_concurrency() {
+  local processes=1
+  case "$1" in typescript|python) processes="$BENCH_API_WORKERS" ;; esac
+  export BENCH_OUTBOX_WORKERS=$(( (SAGA_CONCURRENCY + processes - 1) / processes ))
+  export BENCH_CONSUMER_CONCURRENCY="$BENCH_OUTBOX_WORKERS"
+  if [ $(( SAGA_CONCURRENCY % processes )) -ne 0 ]; then
+    log "$1: WARNING: $processes worker processes cannot share $SAGA_CONCURRENCY outbox workers evenly, so it runs $(( BENCH_OUTBOX_WORKERS * processes )) in total"
+  fi
+}
+
 # One measurement of one runtime: round $2 of $REPEATS, into $RUN_DIR/<runtime>/round-<n>/result.json. The image is
 # built and the compile times are measured in the first round only.
 bench_runtime() {
   local runtime="$1" round="$2" out="$RUN_DIR/$1/round-$2" ready_ms idle_samples arch image_bytes
   mkdir -p "$out"
   export BENCH_RUNTIME="$runtime"
+  saga_concurrency "$runtime"
 
   if [ "$round" -eq 1 ] && [ "$SKIP_BUILD" -eq 0 ]; then
     log "$runtime: building image"
-    docker build -q -f "$REPO_ROOT/runtimes/$runtime/Dockerfile" -t "mm-bench/$runtime:local" "$REPO_ROOT" >/dev/null
+    docker build -q -f "$REPO_ROOT/runtimes/$runtime/Dockerfile" -t "mm-bench/$runtime:local" "$REPO_ROOT" >/dev/null || return 1
   fi
-  image_bytes="$(docker image inspect -f '{{.Size}}' "mm-bench/$runtime:local")"
+  image_bytes="$(docker image inspect -f '{{.Size}}' "mm-bench/$runtime:local")" || return 1
 
   # Compile times come first, while nothing else runs on the machine. A failure here costs only this number.
   echo null > "$out/compile.json"
@@ -496,8 +556,8 @@ bench_runtime() {
     rm -f "$out/compile-all.json"
   fi
 
-  start_database "$runtime" || return 1
-  start_stack "$runtime" || return 1
+  start_database "$runtime"
+  start_stack "$runtime"
   ready_ms="$READY_MS"
   arch="$(api_get /api/system/architecture)"
   log "$runtime: round $round of $REPEATS, ready in ${ready_ms}ms ($(echo "$arch" | jq -r .runtime))"
@@ -506,9 +566,9 @@ bench_runtime() {
   idle_samples="$out/samples-idle.ndjson"; : > "$idle_samples"
   start_sampler "$idle_samples"; sleep 5; stop_sampler
 
-  seed_and_warm_up "$runtime" || return 1
+  seed_and_warm_up "$runtime"
 
-  log "$runtime: steady phase ($RATE req/s for $DURATION)"
+  log "$runtime: steady phase ($RATE user actions/s for $DURATION)"
   measure_phase "$runtime" steady "$out"
   log "$runtime: capacity phase ($VUS VUs for $DURATION, without sign-ins)"
   measure_phase "$runtime" capacity "$out"
@@ -518,41 +578,44 @@ bench_runtime() {
   if [ "$SUSTAINED" -eq 1 ]; then
     log "$runtime: looking for the sustained rate ($SUSTAINED_PROBES probes of $SUSTAINED_PROBE)"
     rm -f "$out/sustained.json"
-    measure_sustained "$runtime" "$out" || return 1
+    measure_sustained "$runtime" "$out"
   fi
 
-  jq -n \
+  jq -ne \
     --arg id "$runtime" --argjson arch "$arch" --argjson readyMs "$ready_ms" --argjson imageBytes "$image_bytes" \
     --argjson idle "$(summarize_samples "$idle_samples" api)" \
     --slurpfile steady "$out/steady.json" --slurpfile capacity "$out/capacity.json" --slurpfile signin "$out/signin.json" \
     --slurpfile sustained "$out/sustained.json" --slurpfile compile "$out/compile.json" '
     { id: $id, runtime: $arch.runtime, startupMs: $readyMs, imageMiB: ($imageBytes / 1048576),
       idleMemoryMiB: ($idle.memoryMiBAvg // null), compile: $compile[0],
-      steady: $steady[0], capacity: $capacity[0], signin: $signin[0], sustained: $sustained[0] }' > "$out/result.json"
+      steady: $steady[0], capacity: $capacity[0], signin: $signin[0], sustained: $sustained[0] }
+    | select(.steady.phase == "steady" and .capacity.phase == "capacity" and .signin.phase == "signin")' > "$out/result.json.tmp"
+  mv "$out/result.json.tmp" "$out/result.json"
   rm -f "$out"/samples-*.ndjson "$out"/k6-*.json "$out/steady.json" "$out/capacity.json" "$out/signin.json" \
     "$out/sustained.json" "$out/probes.ndjson" "$out/holds.ndjson" "$out/compile.json"
   $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
 }
 
-# Combines the rounds of one runtime into $RUN_DIR/<runtime>/result.json. The round with the median capacity
-# throughput is reported whole, so its numbers stay consistent with each other, and repeats lists every round's headline
-# numbers to show the spread. The compile times come from the first round.
+# Combines the rounds of one runtime into $SCRATCH/<runtime>.json, its entry in results.json. The round with the
+# median capacity throughput is reported whole, so its numbers stay consistent with each other, and repeats lists
+# every round's headline numbers to show the spread. The compile times come from the first round.
 combine_rounds() {
   local runtime="$1" files
-  files="$(ls "$RUN_DIR/$runtime"/round-*/result.json 2>/dev/null || true)"
-  [ -n "$files" ] || return 1
-  # shellcheck disable=SC2086
-  jq -s '
+  files=("$RUN_DIR/$runtime"/round-*/result.json)
+  [ -e "${files[0]}" ] || return 1
+  jq -se --arg id "$runtime" --argjson rounds "${#files[@]}" '
     def spread(f): (map(f) | map(select(. != null))) as $v
       | {values: $v, min: ($v | min), max: ($v | max)};
-    (map(select(.compile != null)) | first | .compile // null) as $compile
+    select(length == $rounds and all(.id == $id and .steady.phase == "steady" and .capacity.phase == "capacity" and .signin.phase == "signin"))
+    | (map(select(.compile != null)) | first | .compile // null) as $compile
     | (sort_by(.capacity.rps // -1)) as $sorted
     | $sorted[(($sorted | length) - 1) / 2 | floor]
     + { compile: $compile,
         repeats: { count: length,
                    capacitySettledRps: spread(.capacity.settledRps), capacityRps: spread(.capacity.rps),
-                   signinRps: spread(.signin.rps), steadyP99Ms: spread(.steady.latencyMs.p99) } }' $files \
-    > "$RUN_DIR/$runtime/result.json"
+                   signinRps: spread(.signin.rps), steadyP99Ms: spread(.steady.latencyMs.p99) } }' "${files[@]}" \
+    > "$SCRATCH/$runtime.json.tmp" || return 1
+  mv "$SCRATCH/$runtime.json.tmp" "$SCRATCH/$runtime.json"
 }
 
 host_json() {
@@ -584,7 +647,7 @@ load_host_json() {
   }
 }
 
-trap 'stop_sampler 2>/dev/null || true; $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true' EXIT
+trap 'stop_sampler 2>/dev/null || true; $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$LOCK_DIR"' EXIT
 SAMPLER_PID=""
 
 log "run $STAMP on $LABEL: runtimes=$RUNTIMES rate=$RATE vus=$VUS duration=$DURATION sustained=$([ "$SUSTAINED" -eq 1 ] && echo "$SUSTAINED_DURATION" || echo off)"
@@ -602,6 +665,7 @@ fi
 # runtime is always measured first or last.
 LIST="$(echo "$RUNTIMES" | tr ',' ' ')"
 COUNT="$(echo "$LIST" | wc -w | tr -d ' ')"
+FAILED=0
 for round in $(seq 1 "$REPEATS"); do
   order=()
   i=0
@@ -610,7 +674,14 @@ for round in $(seq 1 "$REPEATS"); do
   done
   log "round $round of $REPEATS: ${order[*]}"
   for runtime in "${order[@]}"; do
-    if ! bench_runtime "$runtime" "$round"; then
+    # A function called as an if condition disables errexit throughout its call tree.
+    # Keep strict mode inside the round and collect its exit status in the parent.
+    set +e
+    (set -e; trap stop_sampler EXIT; bench_runtime "$runtime" "$round")
+    status=$?
+    set -e
+    if [ "$status" -ne 0 ]; then
+      FAILED=1
       log "$runtime: round $round FAILED, continuing with the next runtime"
       $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
     fi
@@ -619,21 +690,25 @@ for round in $(seq 1 "$REPEATS"); do
 done
 COMPLETED=""
 for runtime in $LIST; do
-  if combine_rounds "$runtime"; then COMPLETED="$COMPLETED $runtime"; else log "$runtime: no round completed"; fi
+  if combine_rounds "$runtime"; then
+    COMPLETED="$COMPLETED $runtime"
+  else
+    FAILED=1
+    log "$runtime: no valid result"
+  fi
 done
 rm -f "$SCRATCH/seed.json"
 
-result_files=""
-for runtime in $COMPLETED; do result_files="$result_files $RUN_DIR/$runtime/result.json"; done
-[ -n "$result_files" ] || { log "no runtime completed"; exit 1; }
+[ -n "$COMPLETED" ] || { log "no runtime completed"; exit 1; }
+result_files=()
+for runtime in $COMPLETED; do result_files+=("$SCRATCH/$runtime.json"); done
 
-# shellcheck disable=SC2086
 jq -s \
   --arg stamp "$STAMP" --arg commit "$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)" \
   --argjson host "$(host_json)" \
   --arg rate "$RATE" --arg vus "$VUS" --arg duration "$DURATION" --arg warmup "$WARMUP" \
   --arg apiCpus "$BENCH_API_CPUS" --arg dbCpus "$BENCH_DB_CPUS" --arg apiMem "$BENCH_API_MEMORY" --arg dbMem "$BENCH_DB_MEMORY" \
-  --arg k6 "$BENCH_K6_VERSION" --arg weights "$WEIGHTS" \
+  --arg k6 "$BENCH_K6_VERSION" --arg weights "$WEIGHTS" --arg sagaConcurrency "$SAGA_CONCURRENCY" \
   --arg repeats "$REPEATS" --arg signinVus "$SIGNIN_VUS" --arg signinDuration "$SIGNIN_DURATION" \
   --argjson sustained "$SUSTAINED" --arg sustainedDuration "$SUSTAINED_DURATION" --arg sustainedProbe "$SUSTAINED_PROBE" \
   --argjson sustainedP99 "$SUSTAINED_P99_MS" --argjson sustainedDrain "$SUSTAINED_DRAIN" --argjson sustainedDropped "$SUSTAINED_DROPPED_PCT" '
@@ -645,10 +720,12 @@ jq -s \
                repeats: ($repeats | tonumber), signinVus: ($signinVus | tonumber), signinDuration: $signinDuration,
                capacityExcludes: ["login", "register"], rankedBy: "capacity.rps",
                apiCpus: ($apiCpus | tonumber), dbCpus: ($dbCpus | tonumber), apiMemory: $apiMem, dbMemory: $dbMem,
+               outboxWorkersPerModule: ($sagaConcurrency | tonumber), consumersPerSubscription: ($sagaConcurrency | tonumber),
                k6: $k6, postgres: "18", weightOverrides: (if $weights == "" then null else ($weights | fromjson) end),
                sustained: (if $sustained == 1 then { duration: $sustainedDuration, probeDuration: $sustainedProbe,
                  p99LimitMs: $sustainedP99, droppedLimitPercent: $sustainedDropped, backlogDrainLimitSeconds: $sustainedDrain } else null end) },
-    runtimes: (. | sort_by(-(.capacity.rps // 0))) }' $result_files > "$RUN_DIR/results.json"
+    runtimes: (. | sort_by(-(.capacity.rps // 0))) }' "${result_files[@]}" > "$RUN_DIR/results.json"
+rm -f "${result_files[@]}"
 
 log "results: $RUN_DIR/results.json"
 if [ "$SUSTAINED" -eq 1 ]; then
@@ -665,6 +742,8 @@ else
 fi
 
 if [ "$PUBLISH" -eq 1 ]; then
-  cp "$RUN_DIR/results.json" "$BENCH_DIR/results/latest.json"
+  [ "$FAILED" -eq 0 ] || { log "incomplete run, leaving latest.json unchanged"; exit 1; }
+  cp "$RUN_DIR/results.json" "$SCRATCH/latest.json.tmp"
+  mv "$SCRATCH/latest.json.tmp" "$BENCH_DIR/results/latest.json"
   log "published to benchmarks/results/latest.json"
 fi

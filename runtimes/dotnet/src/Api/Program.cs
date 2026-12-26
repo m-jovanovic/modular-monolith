@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using Microsoft.OpenApi;
 using ModularMonolith.Api.Extensions;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Auth;
@@ -17,11 +18,28 @@ builder.Logging.AddAppOpenTelemetryLogging(builder.Configuration, "ModularMonoli
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
 
-builder.Services.AddOpenApi();
+// The schema generator cannot see through the converter that reads request text, so it leaves strings untyped.
+builder.Services.AddOpenApi(options => options.AddSchemaTransformer((schema, context, _) =>
+{
+    if (context.JsonTypeInfo.Type == typeof(string))
+    {
+        schema.Type = context.JsonPropertyInfo is { IsSetNullable: true } or { IsGetNullable: true }
+            ? JsonSchemaType.String | JsonSchemaType.Null
+            : JsonSchemaType.String;
+    }
+
+    return Task.CompletedTask;
+}));
 
 string[] allowedOrigins = builder.Configuration
     .GetSection("Cors:AllowedOrigins")
-    .Get<string[]>() ?? ["http://localhost:3000", "http://localhost:5173"];
+    .Get<string[]>() ??
+    [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+    ];
 
 builder.Services.AddCors(options =>
 {
@@ -31,7 +49,7 @@ builder.Services.AddCors(options =>
             .AllowAnyMethod());
 });
 
-builder.Services.AddCommonInfrastructure(builder.Configuration, "ModularMonolith.Api");
+builder.Services.AddCommonInfrastructure(builder.Configuration, "ModularMonolith.Api", builder.Environment.IsDevelopment());
 
 builder.Services.AddUsersModule(builder.Configuration);
 builder.Services.AddCatalogModule(builder.Configuration);
@@ -70,6 +88,7 @@ app.UseCors("Web");
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseRateLimiter();
+app.UseReadableQueryStrings();
 
 app.MapSystemEndpoints(exposeDemoPersonas: seedPasswordPersonas);
 app.MapUsersEndpoints();
@@ -79,10 +98,3 @@ app.MapOrdersEndpoints();
 app.MapShipmentsEndpoints();
 
 await app.RunAsync();
-
-public partial class Program
-{
-    protected Program()
-    {
-    }
-}

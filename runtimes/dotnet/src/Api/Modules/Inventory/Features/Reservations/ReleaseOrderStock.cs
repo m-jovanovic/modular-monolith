@@ -34,10 +34,7 @@ internal sealed class ReleaseOrderStockCommandHandler(
                     [.. reservation.Lines.Select(l => l.ProductId)],
                     cancellationToken);
 
-                if (!reservation.MarkReleased(utcNow))
-                {
-                    return Result.Success();
-                }
+                reservation.MarkReleased(utcNow);
 
                 List<StockMovement> movements = [];
                 foreach (StockReservationLine line in reservation.Lines)

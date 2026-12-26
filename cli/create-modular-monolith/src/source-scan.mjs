@@ -31,7 +31,9 @@ export function languageForFile(filePath) {
   return LANGUAGE_BY_EXTENSION[path.extname(filePath).toLowerCase()] ?? null;
 }
 
-const IDENT_START = /[A-Za-z_]/;
+// A `/` after one of these starts a JavaScript regular expression, not a division.
+const REGEX_PREFIX_RE = /(?:[(,=:[!&|?{;*%~^]|=>|(?<!\+)\+|(?<!-)-|\b(?:return|case|typeof|in|of|void|do|else|yield|await))$/;
+const REGEX_LITERAL_RE = /\/(?:[^\\/[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\/[a-z]*/y;
 
 /**
  * Splits source text into code (comments and strings blanked with spaces, so
@@ -49,7 +51,7 @@ export function lexSource(text, language) {
     }
   };
   const pushString = (start, end, valueStart, valueEnd) => {
-    strings.push({ value: text.slice(valueStart, valueEnd), offset: start });
+    strings.push({ value: text.slice(valueStart, valueEnd), offset: start, end });
     blank(start, end);
   };
   // Reads a quoted string with backslash escapes; returns the index after the closing quote.
@@ -113,6 +115,16 @@ export function lexSource(text, language) {
     return end === -1 ? text.length : end + terminator.length;
   };
 
+  // Reads a string fenced by three or more quotes from its first quote; returns the index after it.
+  const readRaw = (start, quoteStart) => {
+    const fence = /^"+/.exec(text.slice(quoteStart))[0];
+    const valueStart = quoteStart + fence.length;
+    const close = text.indexOf(fence, valueStart);
+    const end = close === -1 ? text.length : close + fence.length;
+    pushString(start, end, valueStart, close === -1 ? text.length : close);
+    return end;
+  };
+
   while (i < text.length) {
     const ch = text[i];
     const next = text[i + 1];
@@ -135,6 +147,17 @@ export function lexSource(text, language) {
       blank(i, end);
       i = end;
       continue;
+    }
+
+    if (language === "typescript" && ch === "/") {
+      const before = text.slice(0, i).trimEnd();
+      REGEX_LITERAL_RE.lastIndex = i;
+      const literal = (before === "" || REGEX_PREFIX_RE.test(before.slice(-10))) && REGEX_LITERAL_RE.exec(text);
+      if (literal) {
+        blank(i, i + literal[0].length);
+        i += literal[0].length;
+        continue;
+      }
     }
 
     // Python strings, with optional r/b/f/u prefixes and triple quotes.
@@ -164,13 +187,7 @@ export function lexSource(text, language) {
 
     // C# raw string literals ("""...""") and Java text blocks share a shape.
     if ((language === "csharp" || language === "java") && text.startsWith('"""', i)) {
-      let n = 3;
-      while (text[i + n] === '"') n += 1;
-      const fence = '"'.repeat(n);
-      const close = text.indexOf(fence, i + n);
-      const end = close === -1 ? text.length : close + n;
-      pushString(i, end, i + n, close === -1 ? text.length : close);
-      i = end;
+      i = readRaw(i, i);
       continue;
     }
     // Kotlin raw strings have no escapes; quotes right before the closing fence belong to the value.
@@ -194,13 +211,7 @@ export function lexSource(text, language) {
       if (m) {
         const q = i + m[0].length;
         if (text.startsWith('"""', q)) {
-          let n = 3;
-          while (text[q + n] === '"') n += 1;
-          const fence = '"'.repeat(n);
-          const close = text.indexOf(fence, q + n);
-          const end = close === -1 ? text.length : close + n;
-          pushString(i, end, q + n, close === -1 ? text.length : close);
-          i = end;
+          i = readRaw(i, q);
           continue;
         }
         const verbatim = m[0].includes("@");
@@ -239,7 +250,7 @@ export function lexSource(text, language) {
       continue;
     }
     if (ch === "'") {
-      if (language === "typescript" || language === "python") {
+      if (language === "typescript") {
         const end = readEscaped(i, "'", { multiline: false });
         pushString(i, end, i + 1, closeOf(i + 1, end));
         i = end;
@@ -259,14 +270,6 @@ export function lexSource(text, language) {
   }
 
   return { code: code.join(""), strings };
-}
-
-export function lineAt(text, offset) {
-  let line = 1;
-  for (let k = 0; k < offset && k < text.length; k++) {
-    if (text[k] === "\n") line += 1;
-  }
-  return line;
 }
 
 function makeLineLookup(text) {
@@ -349,7 +352,7 @@ export function extractReferences({ text, language, filePath }) {
     }
     for (const m of remaining.matchAll(CHAIN_RE)) {
       const segments = m[0].split(/\s*(?:\.|::)\s*/);
-      if (IDENT_START.test(segments[0])) addPath(segments, lineOf(m.index));
+      addPath(segments, lineOf(m.index));
     }
   } else if (language === "go") {
     const importBlocks = [];
@@ -402,8 +405,52 @@ export function extractReferences({ text, language, filePath }) {
     }
   }
 
-  return {
-    refs,
-    strings: strings.map((s) => ({ value: s.value, line: lineOf(s.offset) })),
-  };
+  return { refs, strings: joinStrings(strings, code, language, lineOf) };
+}
+
+// What may stand between two literals of one concatenated string: `+`, with any
+// names, member accesses and simple calls joined in, as in `"a" + COLUMNS + where() + "b"`.
+const CONCATENATION_RE = /^\s*\+\s*(?:[\w.]+(?:\([\w\s.,]*\)|\[[\w\s.]*\])*\s*\+\s*)*$/;
+
+/**
+ * Joins the literals that the source concatenates into one string, so a query
+ * split over several of them is read whole. A value that is only known at run
+ * time becomes `?`. Newlines between literals are kept, so lines still match.
+ */
+function joinStrings(strings, code, language, lineOf) {
+  const macros = language === "rust" ? concatMacros(code) : [];
+  const joined = [];
+  let previous = null;
+  let depth = 0; // Open brackets before the current literal; Python joins adjacent literals across lines inside them.
+  for (const s of strings) {
+    const gap = code.slice(previous?.end ?? 0, s.offset);
+    for (const ch of gap) {
+      if ("([{".includes(ch)) depth += 1;
+      else if (")]}".includes(ch)) depth -= 1;
+    }
+    const isJoined = previous && (
+      CONCATENATION_RE.test(gap) ||
+      (language === "python" && /^\s*$/.test(gap) && (depth > 0 || !gap.includes("\n"))) ||
+      macros.some(([start, end]) => previous.offset > start && s.offset < end)
+    );
+    if (isJoined) {
+      joined.at(-1).value += gap.replace(/[^\n]/g, "") + (/\w/.test(gap) ? "?" : "") + s.value;
+    } else {
+      joined.push({ value: s.value, line: lineOf(s.offset) });
+    }
+    previous = s;
+  }
+  return joined;
+}
+
+/** The source ranges of Rust `concat!(...)` calls, including nested parentheses. */
+function concatMacros(code) {
+  return [...code.matchAll(/\bconcat!\s*\(/g)].map((m) => {
+    let end = m.index + m[0].length;
+    for (let depth = 1; depth > 0 && end < code.length; end++) {
+      if (code[end] === "(") depth += 1;
+      else if (code[end] === ")") depth -= 1;
+    }
+    return [m.index, end];
+  });
 }

@@ -25,6 +25,7 @@ public final class GetOrders {
     public static record GetOrdersQuery(
             UUID customerId,
             String status,
+            String search,
             int page,
             int pageSize) {
     }
@@ -39,7 +40,8 @@ public final class GetOrders {
             int page = Math.max(1, q.page());
             int pageSize = Math.clamp(q.pageSize(), 1, 100);
             String status = (q.status() == null || q.status().isBlank()) ? null : q.status().trim();
-            PagedList<OrderRow> rows = readQueries.findOrders(q.customerId(), status, page, pageSize);
+            String search = (q.search() == null || q.search().isBlank()) ? null : q.search().trim();
+            PagedList<OrderRow> rows = readQueries.findOrders(q.customerId(), status, search, page, pageSize);
             List<OrderResponse> items = rows.items().stream().map(OrderResponse::fromRow).toList();
             return Result.success(PagedList.of(items, rows.page(), rows.pageSize(), rows.totalCount()));
         }
@@ -57,23 +59,16 @@ public final class GetOrders {
         @RequirePermission("orders:read")
         public ResponseEntity<Object> list(
                 HttpServletRequest req,
-                @RequestParam(required = false) String mineOnly,
+                @RequestParam(required = false) Boolean mineOnly,
                 @RequestParam(required = false) String status,
-                @RequestParam(required = false) String page,
-                @RequestParam(required = false) String pageSize) {
-        IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
+                @RequestParam(required = false) String search,
+                @RequestParam(required = false) Integer page,
+                @RequestParam(required = false) Integer pageSize) {
+            IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
             boolean canManage = caller.permissions().contains("orders:manage");
-            UUID filterCustomer = (Boolean.parseBoolean(mineOnly) || !canManage) ? caller.userId() : null;
+            UUID filterCustomer = (Boolean.TRUE.equals(mineOnly) || !canManage) ? caller.userId() : null;
             return ApiResults.ok(getOrdersHandler.handle(new GetOrdersQuery(
-                    filterCustomer, status, parseIntOrDefault(page, 1), parseIntOrDefault(pageSize, 25))));
-        }
-
-        private static int parseIntOrDefault(String val, int fallback) {
-            try {
-                return val == null ? fallback : Integer.parseInt(val.trim());
-            } catch (NumberFormatException ex) {
-                return fallback;
-            }
+                    filterCustomer, status, search, page != null ? page : 1, pageSize != null ? pageSize : 25)));
         }
     }
 }

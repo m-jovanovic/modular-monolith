@@ -9,13 +9,8 @@ public sealed class ModuleSchemaRegistry
 {
     private readonly List<RegisteredModuleSchema> _modules = [];
 
-    public ModuleSchemaRegistry(IEnumerable<RegisteredModuleSchema>? descriptors = null)
+    public ModuleSchemaRegistry(IEnumerable<RegisteredModuleSchema> descriptors)
     {
-        if (descriptors is null)
-        {
-            return;
-        }
-
         foreach (RegisteredModuleSchema descriptor in descriptors)
         {
             Register(descriptor);

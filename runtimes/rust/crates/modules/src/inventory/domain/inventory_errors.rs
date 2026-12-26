@@ -37,7 +37,7 @@ impl InventoryErrors {
     pub fn stock_capacity_exceeded() -> AppError {
         AppError::conflict(
             "Inventory.StockCapacityExceeded",
-            "The stock change would exceed stock capacity.",
+            "Stock on hand would exceed its capacity.",
         )
     }
 

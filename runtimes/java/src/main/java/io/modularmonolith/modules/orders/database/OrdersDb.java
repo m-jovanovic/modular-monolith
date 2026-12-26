@@ -1,16 +1,19 @@
 package io.modularmonolith.modules.orders.database;
 
 import io.modularmonolith.common.SqlFilters;
+import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.modules.orders.domain.customers.Customer;
 import io.modularmonolith.modules.orders.domain.orders.Order;
 import io.modularmonolith.modules.orders.domain.orders.OrderStatus;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -36,7 +39,7 @@ public final class OrdersDb {
     public Optional<Customer> getCustomerById(UUID id) {
         List<Customer> rows = jdbc.query(
                 "SELECT id, email, first_name, last_name, created_at_utc FROM orders.customers WHERE id = ?",
-                (rs, n) -> Customer.rehydrate(
+                (rs, n) -> Customer.create(
                         rs.getObject("id", UUID.class),
                         rs.getString("email"),
                         rs.getString("first_name"),
@@ -45,11 +48,43 @@ public final class OrdersDb {
                 id);
         return rows.stream().findFirst();
     }
+    /** A customer and the order they already placed with an idempotency key; either can be missing. */
+    public record CustomerAndReplayedOrder(Optional<Customer> customer, Optional<UUID> replayedOrderId) {
+    }
+
+    /**
+     * The customer, and the order they already placed with {@code idempotencyKey} when the request carries one.
+     * Both in one statement: one pooled connection and one round trip.
+     */
+    public CustomerAndReplayedOrder getCustomerAndReplayedOrder(UUID customerId, String idempotencyKey) {
+        List<CustomerAndReplayedOrder> rows = jdbc.query(
+                """
+                SELECT c.id, c.email, c.first_name, c.last_name, c.created_at_utc,
+                       (SELECT o.id FROM orders.orders o
+                        WHERE o.customer_id = ? AND o.idempotency_key = ?) AS replayed_order_id
+                FROM (SELECT CAST(? AS uuid) AS id) AS requested
+                LEFT JOIN orders.customers c ON c.id = requested.id
+                """,
+                (rs, n) -> {
+                    UUID id = rs.getObject("id", UUID.class);
+                    Optional<Customer> customer = id == null
+                            ? Optional.empty()
+                            : Optional.of(Customer.create(
+                                    id,
+                                    rs.getString("email"),
+                                    rs.getString("first_name"),
+                                    rs.getString("last_name"),
+                                    rs.getTimestamp("created_at_utc").toInstant()));
+                    return new CustomerAndReplayedOrder(
+                            customer, Optional.ofNullable(rs.getObject("replayed_order_id", UUID.class)));
+                },
+                customerId, idempotencyKey, customerId);
+        return rows.get(0);
+    }
     public void insert(Customer c) {
         jdbc.update(
                 "INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
                 c.id(), c.email(), c.firstName(), c.lastName(), Timestamp.from(c.createdAtUtc()));
-        outbox.persistDomainEvents(List.of(c));
     }
 
     /**
@@ -67,7 +102,6 @@ public final class OrdersDb {
                 """,
                 c.id(), c.email(), c.firstName(), c.lastName(), Timestamp.from(c.createdAtUtc()),
                 Timestamp.from(profileUpdatedAtUtc));
-        outbox.persistDomainEvents(List.of(c));
     }
 
     // ---- Order ----
@@ -98,6 +132,17 @@ public final class OrdersDb {
         return ts == null ? null : ts.toInstant();
     }
 
+
+    /** Applies a saga step to the order under its row lock; an order that does not exist is ignored. */
+    public Result<Void> applySagaChange(UUID orderId, Consumer<Order> change) {
+        return inTransaction(() -> {
+            getOrderForUpdate(orderId).ifPresent(order -> {
+                change.accept(order);
+                update(order);
+            });
+            return Result.success();
+        });
+    }
 
     /**
      * Locks the order row for a status change. The order's lines are not loaded: no transition reads them, and
@@ -135,28 +180,61 @@ public final class OrdersDb {
                         rs.getString("idempotency_key"),
                         instantOrNull(rs.getTimestamp("fulfilment_started_at_utc")),
                         rs.getTimestamp("created_at_utc").toInstant(),
-                        rs.getTimestamp("updated_at_utc").toInstant(),
-                        List.of()),
+                        rs.getTimestamp("updated_at_utc").toInstant()),
                 filters.args()).stream().findFirst();
     }
     public void insert(Order o) {
+        // The order and its lines in one statement: one round trip whatever the size of the order. The foreign
+        // key of the lines is checked when the statement ends, so both rows are there by then.
+        List<Order.OrderItem> items = o.items();
         jdbc.update(
-                "INSERT INTO orders.orders (id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city, shipping_country, shipping_postal_code, currency, total_amount, status, carrier, tracking_code, rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc, created_at_utc, updated_at_utc) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                o.id(), o.orderNumber(), o.customerId(), o.customerName(), o.customerEmail(),
-                o.shippingStreet(), o.shippingCity(), o.shippingCountry(), o.shippingPostalCode(),
-                o.currency(), o.totalAmount(), o.status().name(), o.carrier(), o.trackingCode(),
-                o.rejectionReason(), o.cancellationReason(), o.idempotencyKey(),
-                o.fulfilmentStartedAtUtc() == null ? null : Timestamp.from(o.fulfilmentStartedAtUtc()),
-                Timestamp.from(o.createdAtUtc()), Timestamp.from(o.updatedAtUtc()));
-        // All lines in one JDBC batch: one round trip whatever the size of the order.
-        jdbc.batchUpdate(
-                "INSERT INTO orders.order_items (id, order_id, product_id, sku, product_name, quantity, unit_price, line_total) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                o.items().stream()
-                        .map(i -> new Object[] {
-                            i.id(), i.orderId(), i.productId(), i.sku(), i.productName(),
-                            i.quantity(), i.unitPrice(), i.lineTotal()})
-                        .toList());
+                """
+                WITH new_order AS (
+                    INSERT INTO orders.orders (id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city, shipping_country, shipping_postal_code, currency, total_amount, status, carrier, tracking_code, rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc, created_at_utc, updated_at_utc)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                )
+                INSERT INTO orders.order_items (id, order_id, product_id, sku, product_name, quantity, unit_price, line_total)
+                SELECT unnest(?), ?, unnest(?), unnest(?), unnest(?), unnest(?), unnest(?), unnest(?)
+                """,
+                ps -> {
+                    Connection connection = ps.getConnection();
+                    ps.setObject(1, o.id());
+                    ps.setString(2, o.orderNumber());
+                    ps.setObject(3, o.customerId());
+                    ps.setString(4, o.customerName());
+                    ps.setString(5, o.customerEmail());
+                    ps.setString(6, o.shippingStreet());
+                    ps.setString(7, o.shippingCity());
+                    ps.setString(8, o.shippingCountry());
+                    ps.setString(9, o.shippingPostalCode());
+                    ps.setString(10, o.currency());
+                    ps.setBigDecimal(11, o.totalAmount());
+                    ps.setString(12, o.status().name());
+                    ps.setString(13, o.carrier());
+                    ps.setString(14, o.trackingCode());
+                    ps.setString(15, o.rejectionReason());
+                    ps.setString(16, o.cancellationReason());
+                    ps.setString(17, o.idempotencyKey());
+                    ps.setTimestamp(
+                            18, o.fulfilmentStartedAtUtc() == null ? null : Timestamp.from(o.fulfilmentStartedAtUtc()));
+                    ps.setTimestamp(19, Timestamp.from(o.createdAtUtc()));
+                    ps.setTimestamp(20, Timestamp.from(o.updatedAtUtc()));
+                    ps.setArray(21, connection.createArrayOf(
+                            "uuid", items.stream().map(Order.OrderItem::id).toArray()));
+                    ps.setObject(22, o.id());
+                    ps.setArray(23, connection.createArrayOf(
+                            "uuid", items.stream().map(Order.OrderItem::productId).toArray()));
+                    ps.setArray(24, connection.createArrayOf(
+                            "text", items.stream().map(Order.OrderItem::sku).toArray()));
+                    ps.setArray(25, connection.createArrayOf(
+                            "text", items.stream().map(Order.OrderItem::productName).toArray()));
+                    ps.setArray(26, connection.createArrayOf(
+                            "int4", items.stream().map(Order.OrderItem::quantity).toArray()));
+                    ps.setArray(27, connection.createArrayOf(
+                            "numeric", items.stream().map(Order.OrderItem::unitPrice).toArray()));
+                    ps.setArray(28, connection.createArrayOf(
+                            "numeric", items.stream().map(Order.OrderItem::lineTotal).toArray()));
+                });
         outbox.persistDomainEvents(List.of(o));
     }
     public void update(Order o) {

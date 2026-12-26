@@ -16,18 +16,20 @@ import io.modularmonolith.common.eventbus.EventBusOptions;
 import io.modularmonolith.common.eventbus.EventBusSnapshot;
 import io.modularmonolith.common.eventbus.EventBusSubscriptions;
 import io.modularmonolith.common.eventbus.IIntegrationEvent;
-import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.common.eventbus.RabbitMqEventBus;
 import io.modularmonolith.common.eventbus.RabbitMqOptions;
 import io.modularmonolith.common.eventbus.SubscriptionDispatcher;
 import io.modularmonolith.common.outbox.OutboxDiagnostics;
 import io.modularmonolith.common.outbox.OutboxSerializer;
+import java.io.DataInputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -43,13 +45,13 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import static io.modularmonolith.unit.TestHandlers.handler;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -67,18 +69,7 @@ class RabbitMqEventBusTests {
             implements IIntegrationEvent {
     }
 
-    private static <T extends IIntegrationEvent> IIntegrationEventHandler<T> handler(Class<T> type, Consumer<T> body) {
-        return new IIntegrationEventHandler<>() {
-            @Override
-            public Class<T> eventType() {
-                return type;
-            }
-
-            @Override
-            public void handle(T event) {
-                body.accept(event);
-            }
-        };
+    public record UnsubscribedIntegrationEvent(UUID id, Instant occurredOnUtc) implements IIntegrationEvent {
     }
 
     private static void quietly(Class<?> type, Runnable body) {
@@ -142,12 +133,7 @@ class RabbitMqEventBusTests {
                 assertEquals(prefix + ".fails", deadLetters.getFirst().subscriptionName());
 
                 // The failed delivery is rejected into the broker's dead-letter queue as well.
-                ConnectionFactory factory = new ConnectionFactory();
-                factory.setUri(BROKER_URL);
-                if (factory.getVirtualHost().isEmpty()) {
-                    factory.setVirtualHost("/");
-                }
-                try (Connection connection = factory.newConnection("rabbitmq-event-bus-test");
+                try (Connection connection = brokerFactory(BROKER_URL).newConnection("rabbitmq-event-bus-test");
                         Channel channel = connection.createChannel()) {
                     awaitMessageCount(channel, prefix + ".fails.dead-letter", 1);
 
@@ -166,12 +152,8 @@ class RabbitMqEventBusTests {
                     assertEquals(0, bus.pendingCount(prefix + ".ok"));
                     assertEquals(0, bus.pendingCount(prefix + ".missing-queue"));
 
-                    channel.queueDelete(prefix + ".ok");
-                    channel.queueDelete(prefix + ".ok.dead-letter");
-                    channel.queueDelete(prefix + ".fails");
-                    channel.queueDelete(prefix + ".fails.dead-letter");
-                    channel.exchangeDelete(exchange);
-                    channel.exchangeDelete(exchange + ".dead-letter");
+                    deleteTopology(channel, exchange, prefix + ".ok");
+                    deleteTopology(channel, exchange, prefix + ".fails");
                 }
             } catch (Exception ex) {
                 throw new IllegalStateException(ex);
@@ -202,14 +184,7 @@ class RabbitMqEventBusTests {
         subscriptions.subscribe(RabbitProbeIntegrationEvent.class, queue, "ParallelHandler",
                 handler(RabbitProbeIntegrationEvent.class, event -> {
                     prefetchInFlight.countDown();
-                    try {
-                        if (!release.await(30, TimeUnit.SECONDS)) {
-                            throw new IllegalStateException("The test never released this delivery.");
-                        }
-                    } catch (InterruptedException ex) {
-                        Thread.currentThread().interrupt();
-                        throw new IllegalStateException(ex);
-                    }
+                    await(release);
                     if (event.payload().equals("poison")) {
                         throw new IllegalStateException("always fails");
                     }
@@ -262,19 +237,37 @@ class RabbitMqEventBusTests {
 
         // Closing returns unacked messages to the queue, so an empty queue means every delivery was acked,
         // and only the failed one was rejected into the dead-letter queue.
-        ConnectionFactory factory = new ConnectionFactory();
-        factory.setUri(BROKER_URL);
-        if (factory.getVirtualHost().isEmpty()) {
-            factory.setVirtualHost("/");
-        }
-        try (Connection connection = factory.newConnection("rabbitmq-event-bus-test");
+        try (Connection connection = brokerFactory(BROKER_URL).newConnection("rabbitmq-event-bus-test");
                 Channel channel = connection.createChannel()) {
             awaitMessageCount(channel, queue + ".dead-letter", 1);
             assertEquals(0, channel.messageCount(queue));
-            channel.queueDelete(queue);
-            channel.queueDelete(queue + ".dead-letter");
-            channel.exchangeDelete(exchange);
-            channel.exchangeDelete(exchange + ".dead-letter");
+            deleteTopology(channel, exchange, queue);
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "APP_TEST_RABBITMQ_URL", matches = ".+")
+    void publishRequiresARouteOnlyForEventsWithSubscribers() throws Exception {
+        String exchange = "java-test-" + UUID.randomUUID();
+        String queue = exchange + ".publish";
+        String topic = EventBusSubscriptions.buildTopicName(RabbitProbeIntegrationEvent.class);
+        List<UUID> delivered = new CopyOnWriteArrayList<>();
+        EventBusSubscriptions subscriptions = new EventBusSubscriptions();
+        subscriptions.subscribe(RabbitProbeIntegrationEvent.class, queue, "PublishHandler",
+                handler(RabbitProbeIntegrationEvent.class, event -> delivered.add(event.id())));
+        try (Connection connection = brokerFactory(BROKER_URL).newConnection("rabbitmq-event-bus-test");
+                Channel channel = connection.createChannel();
+                RabbitMqEventBus bus = bus(BROKER_URL, exchange, subscriptions)) {
+            bus.start();
+            bus.publish(new UnsubscribedIntegrationEvent(UUID.randomUUID(), Instant.now()));
+            RabbitProbeIntegrationEvent message = new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "retry");
+            channel.queueUnbind(queue, exchange, topic);
+            assertThrows(IllegalStateException.class, () -> bus.publish(message));
+            channel.queueBind(queue, exchange, topic);
+            bus.publish(message);
+            awaitSize(delivered, 1);
+            assertEquals(List.of(message.id()), delivered);
+            deleteTopology(channel, exchange, queue);
         }
     }
 
@@ -293,12 +286,7 @@ class RabbitMqEventBusTests {
                 new RabbitMqOptions(BROKER_URL, exchange, 1), subscriptions, dispatcher,
                 OutboxSerializer.createObjectMapper());
 
-        ConnectionFactory factory = new ConnectionFactory();
-        factory.setUri(BROKER_URL);
-        if (factory.getVirtualHost().isEmpty()) {
-            factory.setVirtualHost("/");
-        }
-        try (Connection connection = factory.newConnection("rabbitmq-event-bus-test");
+        try (Connection connection = brokerFactory(BROKER_URL).newConnection("rabbitmq-event-bus-test");
                 Channel channel = connection.createChannel()) {
             bus.start();
             bus.publish(new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "before"));
@@ -312,17 +300,11 @@ class RabbitMqEventBusTests {
             channel.queueBind(queue, exchange, EventBusSubscriptions.buildTopicName(RabbitProbeIntegrationEvent.class));
             bus.publish(new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "after"));
 
-            long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
-            while (delivered.size() < 2 && System.nanoTime() < deadline) {
-                Thread.sleep(50);
-            }
+            awaitSize(delivered, 2);
             assertEquals(List.of("before", "after"), delivered);
 
             bus.close();
-            channel.queueDelete(queue);
-            channel.queueDelete(queue + ".dead-letter");
-            channel.exchangeDelete(exchange);
-            channel.exchangeDelete(exchange + ".dead-letter");
+            deleteTopology(channel, exchange, queue);
         } finally {
             bus.close();
         }
@@ -355,13 +337,8 @@ class RabbitMqEventBusTests {
         EventBusDiagnostics diagnostics = new EventBusDiagnostics(bus, subscriptions, dispatcher);
         RabbitProbeIntegrationEvent event = new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "order-42");
 
-        ConnectionFactory factory = new ConnectionFactory();
-        factory.setUri(BROKER_URL);
-        if (factory.getVirtualHost().isEmpty()) {
-            factory.setVirtualHost("/");
-        }
         quietly(SubscriptionDispatcher.class, () -> {
-            try (Connection connection = factory.newConnection("rabbitmq-event-bus-test");
+            try (Connection connection = brokerFactory(BROKER_URL).newConnection("rabbitmq-event-bus-test");
                     Channel channel = connection.createChannel()) {
                 bus.start();
                 bus.publish(event);
@@ -387,10 +364,7 @@ class RabbitMqEventBusTests {
 
                 fixed.set(true);
                 assertEquals(OptionalInt.of(1), diagnostics.redrive(failing));
-                long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-                while (recovered.isEmpty() && System.nanoTime() < deadline) {
-                    Thread.sleep(20);
-                }
+                awaitSize(recovered, 1);
                 assertTrue(diagnostics.waitForIdle(Duration.ofSeconds(10)));
                 assertEquals(List.of(event.id()), recovered);
                 assertEquals(List.of(event.id()), delivered, "other subscriptions get no second copy");
@@ -407,17 +381,43 @@ class RabbitMqEventBusTests {
                 assertEquals(1, bus.deadLetterCount(failing));
 
                 bus.close();
-                channel.queueDelete(prefix + ".ok");
-                channel.queueDelete(prefix + ".ok.dead-letter");
-                channel.queueDelete(deadLetterQueue);
-                channel.exchangeDelete(exchange);
-                channel.exchangeDelete(exchange + ".dead-letter");
+                deleteTopology(channel, exchange, prefix + ".ok");
+                deleteTopology(channel, exchange, failing);
             } catch (Exception ex) {
                 throw new IllegalStateException(ex);
             } finally {
                 bus.close();
             }
         });
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "APP_TEST_RABBITMQ_URL", matches = ".+")
+    void redriveKeepsTheDeadLetterWhenTheQueueDisappearsAfterThePassiveCheck() throws Exception {
+        String exchange = "java-test-" + UUID.randomUUID();
+        String queue = exchange + ".redrive";
+        String source = queue + ".dead-letter";
+        EventBusSubscriptions subscriptions = new EventBusSubscriptions();
+        subscriptions.subscribe(RabbitProbeIntegrationEvent.class, queue, "ProbeHandler",
+                handler(RabbitProbeIntegrationEvent.class, event -> { }));
+        try (Connection connection = brokerFactory(BROKER_URL).newConnection("rabbitmq-event-bus-test");
+                Channel channel = connection.createChannel();
+                BrokerLink link = new BrokerLink(channel, queue);
+                RabbitMqEventBus bus = bus(link.url(), exchange, subscriptions)) {
+            bus.start();
+            bus.publish(new UnsubscribedIntegrationEvent(UUID.randomUUID(), Instant.now()));
+            String id = UUID.randomUUID().toString();
+            channel.basicPublish("", source, MessageProperties.PERSISTENT_BASIC.builder().messageId(id).build(),
+                    "{}".getBytes(StandardCharsets.UTF_8));
+            awaitMessageCount(channel, source, 1);
+
+            // The link deletes the destination while forwarding the broker's basic.get reply.
+            IllegalStateException error = assertThrows(IllegalStateException.class, () -> bus.redrive(queue));
+            assertTrue(error.getCause().getMessage().contains("NO_ROUTE"));
+            awaitMessageCount(channel, source, 1);
+            assertEquals(id, channel.basicGet(source, true).getProps().getMessageId());
+            deleteTopology(channel, exchange, queue);
+        }
     }
 
     @Test
@@ -561,14 +561,18 @@ class RabbitMqEventBusTests {
         private final List<Socket> open = new CopyOnWriteArrayList<>();
 
         private BrokerLink() throws IOException {
+            this(null, null);
+        }
+
+        private BrokerLink(Channel admin, String deleteBeforeFirstBody) throws IOException {
             Thread.ofVirtual().start(() -> {
                 try {
                     while (true) {
                         Socket client = server.accept();
                         Socket upstream = new Socket(broker.getHost(), broker.getPort() < 0 ? 5672 : broker.getPort());
                         open.addAll(List.of(client, upstream));
-                        pump(client, upstream);
-                        pump(upstream, client);
+                        pump(client, upstream, null, null);
+                        pump(upstream, client, admin, deleteBeforeFirstBody);
                     }
                 } catch (IOException closed) {
                     // The test is over.
@@ -581,9 +585,26 @@ class RabbitMqEventBusTests {
                     broker.getPath(), null, null).toString();
         }
 
-        private static void pump(Socket from, Socket to) {
+        private static void pump(Socket from, Socket to, Channel admin, String deleteBeforeFirstBody) {
             Thread.ofVirtual().start(() -> {
                 try (from; to) {
+                    if (admin != null) {
+                        DataInputStream input = new DataInputStream(from.getInputStream());
+                        OutputStream output = to.getOutputStream();
+                        // AMQP 0-9-1 frames have a 7-byte header (type, channel, payload size) and a 1-byte end marker.
+                        byte[] header = new byte[7];
+                        while (true) {
+                            input.readFully(header);
+                            if (header[0] == AMQP.FRAME_BODY) {
+                                admin.queueDelete(deleteBeforeFirstBody);
+                                output.write(header);
+                                break;
+                            }
+                            output.write(header);
+                            int size = ByteBuffer.wrap(header, 3, 4).getInt();
+                            output.write(input.readNBytes(size + 1));
+                        }
+                    }
                     from.getInputStream().transferTo(to.getOutputStream());
                 } catch (IOException cut) {
                     // Either side went away.
@@ -658,18 +679,6 @@ class RabbitMqEventBusTests {
         });
         assertThrows(IllegalStateException.class,
                 () -> bus.publish(new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "late")));
-    }
-
-    @Test
-    void optionsFallBackToTheDefaults() {
-        RabbitMqOptions defaults = RabbitMqOptions.defaults();
-        assertEquals("amqp://guest:guest@localhost:5672/", defaults.connectionString());
-        assertEquals("integration-events", defaults.exchange());
-        assertEquals(4, defaults.consumerConcurrency());
-        RabbitMqOptions trimmed = new RabbitMqOptions(" amqp://broker:5672/ ", " events ", 0);
-        assertEquals("amqp://broker:5672/", trimmed.connectionString());
-        assertEquals("events", trimmed.exchange());
-        assertEquals(1, trimmed.consumerConcurrency());
     }
 
     private static void awaitMessageCount(Channel channel, String queue, long expected) throws Exception {

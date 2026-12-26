@@ -3,11 +3,16 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FAST=false
+MAVEN_IMAGE="$(awk '/^FROM /{print $2; exit}' "$SCRIPT_DIR/Dockerfile")"
 
 for arg in "$@"; do
     case "$arg" in
         --fast|-Fast)
             FAST=true
+            ;;
+        *)
+            echo "Unknown argument: $arg" >&2
+            exit 1
             ;;
     esac
 done
@@ -22,12 +27,12 @@ if [ "$FAST" = true ]; then
     if [ "$HAS_LOCAL_MVN" = true ]; then
         (cd "$SCRIPT_DIR" && mvn -B test)
     else
-        echo "Local 'mvn' not found; executing inside Docker (maven:3.10.0-eclipse-temurin-27) with modular-monolith-m2-cache..."
+        echo "Local 'mvn' not found; executing inside Docker ($MAVEN_IMAGE) with modular-monolith-m2-cache..."
         docker run --rm \
             -v "${SCRIPT_DIR}:/workspace" \
             -v "modular-monolith-m2-cache:/root/.m2" \
             -w /workspace \
-            maven:3.10.0-eclipse-temurin-27 \
+            "$MAVEN_IMAGE" \
             mvn -B test
     fi
     echo "==> Java 27 fast verification passed with zero warnings!"
@@ -37,7 +42,11 @@ fi
 echo "==> Java 27 Runtime Verification [FULL] (javac -Werror + ArchUnit + Unit + PostgreSQL + RabbitMQ Integration + JaCoCo line coverage gate)"
 
 EXTERNAL_DB=false
-if [ -n "${APP_TEST_DATABASE_URL:-}" ] || [ -n "${SPRING_DATASOURCE_URL:-}" ]; then
+if [[ "${APP_TEST_DATABASE_URL:-}" =~ [^[:space:]] ]]; then
+    if [[ "${DATABASE_URL:-}" =~ [^[:space:]] && "$DATABASE_URL" != "$APP_TEST_DATABASE_URL" ]]; then
+        echo "DATABASE_URL conflicts with APP_TEST_DATABASE_URL. Unset DATABASE_URL for tests." >&2
+        exit 1
+    fi
     EXTERNAL_DB=true
 fi
 
@@ -45,7 +54,7 @@ SUFFIX="$$-$(date +%s)"
 PG_CONTAINER="modular-monolith-java-test-pg-${SUFFIX}"
 NET_NAME="modular-monolith-java-test-net-${SUFFIX}"
 RMQ_CONTAINER="modular-monolith-java-test-rmq-${SUFFIX}"
-RMQ_IMAGE="rabbitmq:4.2-alpine"
+RMQ_IMAGE="rabbitmq:4.4-alpine"
 STARTED_PG=false
 STARTED_RMQ=false
 CREATED_NET=false
@@ -66,7 +75,7 @@ trap cleanup EXIT
 wait_postgres_ready() {
     local container="$1"
     for _ in $(seq 1 150); do
-        if docker exec "$container" pg_isready -U modular_monolith -d modular_monolith >/dev/null 2>&1; then
+        if docker exec "$container" pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith >/dev/null 2>&1; then
             return 0
         fi
         sleep 0.2
@@ -121,10 +130,7 @@ if [ "$HAS_LOCAL_MVN" = true ]; then
 
         HOST_PORT="$(docker port "$PG_CONTAINER" 5432/tcp | head -n 1 | awk -F: '{print $NF}')"
         export APP_TEST_DATABASE_URL="postgres://modular_monolith:modular_monolith_dev_password@127.0.0.1:${HOST_PORT}/modular_monolith"
-        export DATABASE_URL="$APP_TEST_DATABASE_URL"
-        export SPRING_DATASOURCE_URL="jdbc:postgresql://127.0.0.1:${HOST_PORT}/modular_monolith"
-        export SPRING_DATASOURCE_USERNAME="modular_monolith"
-        export SPRING_DATASOURCE_PASSWORD="modular_monolith_dev_password"
+        unset DATABASE_URL
     fi
     if [ -n "$RMQ_START_PID" ]; then
         wait "$RMQ_START_PID"
@@ -134,19 +140,20 @@ if [ "$HAS_LOCAL_MVN" = true ]; then
     fi
     (cd "$SCRIPT_DIR" && mvn -B verify)
 else
-    echo "Local 'mvn' not found; executing inside Docker (maven:3.10.0-eclipse-temurin-27) with modular-monolith-m2-cache..."
-    RMQ_URL="${APP_TEST_RABBITMQ_URL:-}"
-    if [ "$EXTERNAL_DB" = false ]; then
+    echo "Local 'mvn' not found; executing inside Docker ($MAVEN_IMAGE) with modular-monolith-m2-cache..."
+    NET_ARGS=()
+    if [ "$EXTERNAL_DB" = false ] || [ -z "${APP_TEST_RABBITMQ_URL:-}" ]; then
         docker network create "$NET_NAME" >/dev/null
         CREATED_NET=true
-
-        if [ -z "$RMQ_URL" ]; then
-            echo "Starting ephemeral ${RMQ_IMAGE} container ($RMQ_CONTAINER) on network '$NET_NAME'..."
-            docker run -d --rm --name "$RMQ_CONTAINER" --network "$NET_NAME" --network-alias rabbitmq "$RMQ_IMAGE" >/dev/null
-            STARTED_RMQ=true
-            RMQ_URL="amqp://guest:guest@rabbitmq:5672/"
-        fi
-
+        NET_ARGS=(--network "$NET_NAME")
+    fi
+    if [ -z "${APP_TEST_RABBITMQ_URL:-}" ]; then
+        echo "Starting ephemeral ${RMQ_IMAGE} container ($RMQ_CONTAINER) on network '$NET_NAME'..."
+        docker run -d --rm --name "$RMQ_CONTAINER" --network "$NET_NAME" --network-alias rabbitmq "$RMQ_IMAGE" >/dev/null
+        STARTED_RMQ=true
+        APP_TEST_RABBITMQ_URL="amqp://guest:guest@rabbitmq:5672/"
+    fi
+    if [ "$EXTERNAL_DB" = false ]; then
         echo "Starting ephemeral postgres:18-alpine container ($PG_CONTAINER) on network '$NET_NAME'..."
         docker run -d --rm \
             --name "$PG_CONTAINER" \
@@ -158,37 +165,36 @@ else
             postgres:18-alpine >/dev/null
         STARTED_PG=true
         wait_postgres_ready "$PG_CONTAINER"
-        if [ "$STARTED_RMQ" = true ]; then
-            wait_rabbitmq_ready "$RMQ_CONTAINER"
-        fi
-
+    fi
+    if [ "$STARTED_RMQ" = true ]; then
+        wait_rabbitmq_ready "$RMQ_CONTAINER"
+    fi
+    if [ "$EXTERNAL_DB" = false ]; then
         docker run --rm \
             --network "$NET_NAME" \
             -v "${SCRIPT_DIR}:/workspace" \
             -v "modular-monolith-m2-cache:/root/.m2" \
             -w /workspace \
             -e "APP_TEST_DATABASE_URL=postgres://modular_monolith:modular_monolith_dev_password@postgres:5432/modular_monolith" \
-            -e "DATABASE_URL=postgres://modular_monolith:modular_monolith_dev_password@postgres:5432/modular_monolith" \
-            -e "SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/modular_monolith" \
-            -e "SPRING_DATASOURCE_USERNAME=modular_monolith" \
-            -e "SPRING_DATASOURCE_PASSWORD=modular_monolith_dev_password" \
-            -e "APP_TEST_RABBITMQ_URL=${RMQ_URL}" \
-            maven:3.10.0-eclipse-temurin-27 \
+            -e "APP_TEST_RABBITMQ_URL=${APP_TEST_RABBITMQ_URL}" \
+            -e APP_TEST_EVENT_BUS \
+            "$MAVEN_IMAGE" \
             mvn -B verify
     else
         ENV_ARGS=()
-        for var in APP_TEST_DATABASE_URL APP_TEST_RABBITMQ_URL DATABASE_URL SPRING_DATASOURCE_URL SPRING_DATASOURCE_USERNAME SPRING_DATASOURCE_PASSWORD; do
+        for var in APP_TEST_DATABASE_URL APP_TEST_RABBITMQ_URL APP_TEST_EVENT_BUS SPRING_DATASOURCE_USERNAME SPRING_DATASOURCE_PASSWORD; do
             if [ -n "${!var:-}" ]; then
                 ENV_ARGS+=(-e "${var}=${!var}")
             fi
         done
         docker run --rm \
             --add-host=host.docker.internal:host-gateway \
+            ${NET_ARGS[@]+"${NET_ARGS[@]}"} \
             "${ENV_ARGS[@]}" \
             -v "${SCRIPT_DIR}:/workspace" \
             -v "modular-monolith-m2-cache:/root/.m2" \
             -w /workspace \
-            maven:3.10.0-eclipse-temurin-27 \
+            "$MAVEN_IMAGE" \
             mvn -B verify
     fi
 fi

@@ -19,7 +19,6 @@
 
     <properties>
         <java.version>25</java.version>
-        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <archunit.version>1.5.1</archunit.version>
         <nimbus.jose.version>10.11.1</nimbus.jose.version>
         <bouncycastle.version>1.87</bouncycastle.version>
@@ -48,7 +47,7 @@
         <dependency>
             <groupId>com.rabbitmq</groupId>
             <artifactId>amqp-client</artifactId>
-            <version>5.38.0</version>
+            <version>5.39.0</version>
         </dependency>
         <dependency>
             <groupId>com.nimbusds</groupId>
@@ -87,8 +86,6 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <configuration>
-                    <release>25</release>
-                    <parameters>true</parameters>
                     <compilerArgs>
                         <arg>-Xlint:all,-serial,-processing</arg>
                         <arg>-Werror</arg>

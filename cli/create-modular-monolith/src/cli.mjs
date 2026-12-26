@@ -119,7 +119,7 @@ Options:
       --auth <mode>        'local-jwt' (default) or 'oidc' (Keycloak local Docker or external IdP)
       --oidc-provider <p>  OIDC IdP: ${OIDC_PROVIDER_IDS.join(" | ")} (keycloak runs locally in Docker)
       --event-bus <bus>    Event bus transport: ${EVENT_BUS_IDS.join(" | ")} (default in-memory)
-      --ui / --no-ui       Include or omit the React 19 + TailwindCSS v4 operations console
+      --ui / --no-ui       Include or omit the React 19 + TailwindCSS v4 operations console (reference mode only)
       --no-git             Skip initializing a git repository
   -y, --yes                Accept defaults without interactive prompts
   -v, --version            Print CLI version
@@ -162,41 +162,25 @@ export async function runCli(argv, { input = process.stdin, output = process.std
 
   const interactive = Boolean(input.isTTY && output.isTTY && !parsed.yes);
 
-  let targetDir = parsed.targetDir;
-  if (!targetDir) {
-    if (interactive) {
-      targetDir = await textPrompt({
-        message: "Where should we create your Modular Monolith?",
-        defaultValue: "my-modular-monolith",
-        input,
-        output,
-        color: c,
-      });
-    } else {
-      targetDir = "my-modular-monolith";
-    }
-  }
+  const io = { input, output, color: c };
+  // An option comes from its flag, else from the prompt, else from its default.
+  const choose = (message, options, fallback) =>
+    interactive ? selectPrompt({ message, options, ...io }) : fallback;
 
-  let runtimeId = parsed.runtime;
-  if (!runtimeId) {
-    if (interactive) {
-      runtimeId = await selectPrompt({
-        message: "Choose your implementation runtime",
-        options: RUNTIMES.map((rt) => ({
-          value: rt.id,
-          label: rt.label,
-          hint: rt.stack,
-        })),
-        initialIndex: 0,
-        input,
-        output,
-        color: c,
-      });
-    } else {
-      runtimeId = "dotnet";
-    }
-  }
+  const defaultDir = "my-modular-monolith";
+  const targetDir =
+    parsed.targetDir ||
+    (interactive
+      ? await textPrompt({ message: "Where should we create your Modular Monolith?", defaultValue: defaultDir, ...io })
+      : defaultDir);
 
+  const runtimeId =
+    parsed.runtime ||
+    (await choose(
+      "Choose your implementation runtime",
+      RUNTIMES.map((rt) => ({ value: rt.id, label: rt.label, hint: rt.stack })),
+      "dotnet",
+    ));
   const runtimeDescriptor = getRuntimeDescriptor(runtimeId);
   if (!runtimeDescriptor) {
     throw new Error(
@@ -204,87 +188,57 @@ export async function runCli(argv, { input = process.stdin, output = process.std
     );
   }
 
-  let mode = parsed.mode;
-  if (!mode) {
-    if (interactive) {
-      mode = await selectPrompt({
-        message: "Select starting blueprint",
-        options: [
-          {
-            value: "reference",
-            label: "Full Reference App (5 Modules)",
-            hint: "Users, Catalog, Inventory, Orders, Shipments + live sagas",
-          },
-          {
-            value: "skeleton",
-            label: "Clean Greenfield Skeleton",
-            hint: "Users RBAC + Outbox/Channel Bus + Guardrails + DOMAIN_BRIEF.md",
-          },
-        ],
-        initialIndex: 0,
-        input,
-        output,
-        color: c,
-      });
-    } else {
-      mode = "reference";
-    }
-  }
+  const mode =
+    parsed.mode ||
+    (await choose(
+      "Select starting blueprint",
+      [
+        {
+          value: "reference",
+          label: "Full Reference App (5 Modules)",
+          hint: "Users, Catalog, Inventory, Orders, Shipments + live sagas",
+        },
+        {
+          value: "skeleton",
+          label: "Clean Greenfield Skeleton",
+          hint: "Users RBAC + Outbox/Channel Bus + Guardrails + DOMAIN_BRIEF.md",
+        },
+      ],
+      "reference",
+    ));
 
-  let authMode = parsed.authMode;
-  if (!authMode && parsed.oidcProvider) {
-    authMode = "oidc";
-  }
-  if (!authMode) {
-    if (interactive) {
-      authMode = await selectPrompt({
-        message: "Authentication mode",
-        options: [
-          {
-            value: "local-jwt",
-            label: "Local JWT (Zero external dependencies)",
-            hint: "Argon2id + HS512 JWT + In-App RBAC",
-          },
-          {
-            value: "oidc",
-            label: "External OIDC Provider",
-            hint: "Keycloak (local Docker) or Clerk, Auth0, Entra ID, Cognito, WorkOS, Supabase, Zitadel",
-          },
-        ],
-        initialIndex: 0,
-        input,
-        output,
-        color: c,
-      });
-    } else {
-      authMode = "local-jwt";
-    }
-  }
-
-  let oidcProvider = parsed.oidcProvider;
-  if (authMode !== "oidc" && oidcProvider) {
+  const authMode =
+    parsed.authMode ||
+    (parsed.oidcProvider && "oidc") ||
+    (await choose(
+      "Authentication mode",
+      [
+        {
+          value: "local-jwt",
+          label: "Local JWT (Zero external dependencies)",
+          hint: "Argon2id + HS512 JWT + In-App RBAC",
+        },
+        {
+          value: "oidc",
+          label: "External OIDC Provider",
+          hint: "Keycloak (local Docker) or Clerk, Auth0, Entra ID, Cognito, WorkOS, Supabase, Zitadel",
+        },
+      ],
+      "local-jwt",
+    ));
+  if (authMode !== "oidc" && parsed.oidcProvider) {
     throw new Error("--oidc-provider can only be used when --auth is 'oidc'.");
   }
+
   let oidcProviderDescriptor = null;
   if (authMode === "oidc") {
-    if (!oidcProvider) {
-      if (interactive) {
-        oidcProvider = await selectPrompt({
-          message: "Select OIDC Identity Provider",
-          options: OIDC_PROVIDERS.map((p) => ({
-            value: p.id,
-            label: p.label,
-            hint: p.hint,
-          })),
-          initialIndex: 0,
-          input,
-          output,
-          color: c,
-        });
-      } else {
-        oidcProvider = "keycloak";
-      }
-    }
+    const oidcProvider =
+      parsed.oidcProvider ||
+      (await choose(
+        "Select OIDC Identity Provider",
+        OIDC_PROVIDERS.map((p) => ({ value: p.id, label: p.label, hint: p.hint })),
+        "keycloak",
+      ));
     oidcProviderDescriptor = getOidcProviderDescriptor(oidcProvider);
     if (!oidcProviderDescriptor) {
       throw new Error(
@@ -293,56 +247,37 @@ export async function runCli(argv, { input = process.stdin, output = process.std
     }
   }
 
-  let eventBus = parsed.eventBus;
-  if (!eventBus) {
-    if (interactive) {
-      eventBus = await selectPrompt({
-        message: "Event bus transport",
-        options: [
-          {
-            value: "in-memory",
-            label: "In-memory (bounded channels)",
-            hint: "No extra infrastructure; events stay in the process",
-          },
-          {
-            value: "rabbitmq",
-            label: "RabbitMQ",
-            hint: "Durable broker with per-subscription queues and dead-letter queues",
-          },
-        ],
-        initialIndex: 0,
-        input,
-        output,
-        color: c,
-      });
-    } else {
-      eventBus = "in-memory";
-    }
-  }
-  if (!EVENT_BUS_IDS.includes(eventBus)) {
-    throw new Error(`Unsupported event bus '${eventBus}'. Choose one of: ${EVENT_BUS_IDS.join(", ")}`);
-  }
+  const eventBus =
+    parsed.eventBus ||
+    (await choose(
+      "Event bus transport",
+      [
+        {
+          value: "in-memory",
+          label: "In-memory (bounded channels)",
+          hint: "No extra infrastructure; events stay in the process",
+        },
+        {
+          value: "rabbitmq",
+          label: "RabbitMQ",
+          hint: "Durable broker with per-subscription queues and dead-letter queues",
+        },
+      ],
+      "in-memory",
+    ));
 
-  let includeUi = parsed.includeUi;
-  if (includeUi === null) {
-    const defaultUi = mode === "reference";
-    if (interactive) {
-      includeUi = await confirmPrompt({
-        message: "Include React 19 + TailwindCSS v4 Operations UI?",
-        defaultValue: defaultUi,
-        input,
-        output,
-        color: c,
-      });
-    } else {
-      includeUi = defaultUi;
-    }
-  }
+  // The console's pages are for the commerce modules, which the skeleton does not have.
+  const offersUi = mode === "reference";
+  const includeUi =
+    parsed.includeUi ??
+    (offersUi && interactive
+      ? await confirmPrompt({ message: "Include React 19 + TailwindCSS v4 Operations UI?", defaultValue: true, ...io })
+      : offersUi);
 
   const projectName = path.basename(path.resolve(targetDir));
 
   output.write("\n");
-  const result = await scaffoldProject({
+  const projectDir = await scaffoldProject({
     targetDir,
     projectName,
     runtime: runtimeDescriptor.id,
@@ -360,7 +295,7 @@ export async function runCli(argv, { input = process.stdin, output = process.std
     },
   });
 
-  const relDir = path.relative(process.cwd(), result.targetDir) || ".";
+  const relDir = path.relative(process.cwd(), projectDir) || ".";
   const verifyScript = process.platform === "win32" ? ".\\verify.ps1" : "./verify.sh";
 
   output.write(
@@ -370,7 +305,7 @@ export async function runCli(argv, { input = process.stdin, output = process.std
   if (relDir !== ".") {
     output.write(`    ${c.cream(`cd ${relDir}`)}\n`);
   }
-  output.write(`    ${c.cream(verifyScript)}                          ${c.dim("# Run zero-warning build + architecture & SQL guardrails")}\n`);
+  output.write(`    ${c.cream(verifyScript)}                          ${c.dim("# Build, architecture & SQL guardrails, unit and integration tests (Docker; --fast skips those)")}\n`);
   output.write(`    ${c.cream("cp .env.example .env && docker compose up -d --build")}\n\n`);
 
   output.write(`  ${c.amber("Endpoints once running:")}\n`);

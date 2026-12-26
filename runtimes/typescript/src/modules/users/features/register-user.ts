@@ -39,19 +39,19 @@ export class RegisterUserCommandHandler {
   ) {}
 
   /** Public self-registration: always a Customer. */
-  public handle(command: RegisterUserCommand): Promise<Result<string>> {
-    return this.handleWithRole(command, Role.Customer);
+  public handle(command: RegisterUserCommand, signal?: AbortSignal): Promise<Result<string>> {
+    return this.handleWithRole(command, Role.Customer, signal);
   }
 
   /** Registers an account with a given role, for the demo seeder and the first administrator. Never mapped to HTTP. */
-  public async handleWithRole(command: RegisterUserCommand, targetRole: Role): Promise<Result<string>> {
+  public async handleWithRole(command: RegisterUserCommand, targetRole: Role, signal?: AbortSignal): Promise<Result<string>> {
     const failures = validateRegisterUser(command);
     if (failures.length > 0) {
       return Result.fail<string>(Errors.validation(failures));
     }
 
     const normalizedEmail = command.email.trim().toLowerCase();
-    const passwordHash = await this.deps.passwordHasher.hash(command.password);
+    const passwordHash = await this.deps.passwordHasher.hash(command.password, signal);
     try {
       return await this.register(command, normalizedEmail, passwordHash, targetRole);
     } catch (error) {
@@ -132,7 +132,7 @@ export function registerRegisterUserEndpoint(
       password?: string;
       firstName?: string;
       lastName?: string;
-    }>(c, { email: "string", password: "string", firstName: "string", lastName: "string" });
+    }>(c, { email: "string", password: "password", firstName: "string", lastName: "string" });
     if (bodyResult.isFailure) {
       return resultProblemResponse(c, bodyResult);
     }
@@ -142,7 +142,7 @@ export function registerRegisterUserEndpoint(
       password: bodyResult.value.password ?? "",
       firstName: bodyResult.value.firstName ?? "",
       lastName: bodyResult.value.lastName ?? "",
-    });
+    }, c.req.raw.signal);
 
     if (result.isFailure) {
       return resultProblemResponse(c, result);

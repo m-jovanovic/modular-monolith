@@ -7,7 +7,9 @@ set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
 
-mapfile -t staged < <(git diff --cached --name-only --diff-filter=ACMR)
+# macOS ships bash 3.2, which has no mapfile.
+staged=()
+while IFS= read -r file; do staged+=("$file"); done < <(git diff --cached --name-only --diff-filter=ACMR)
 [ "${#staged[@]}" -eq 0 ] && exit 0
 
 pick() { printf '%s\n' "${staged[@]}" | grep -E "$1" || true; }
@@ -21,7 +23,8 @@ if [ -n "$(pick '^\.worktrees/')" ]; then
 fi
 
 # .NET: whitespace and .editorconfig formatting of the staged C# files (code style is enforced by the build).
-mapfile -t cs < <(pick '\.cs$')
+cs=()
+while IFS= read -r file; do cs+=("$file"); done < <(pick '\.cs$')
 if [ "${#cs[@]}" -gt 0 ]; then
   if command -v dotnet >/dev/null 2>&1; then
     dotnet format whitespace . --folder --verify-no-changes --include "${cs[@]}" ||
@@ -42,7 +45,8 @@ if [ -n "$(pick '^runtimes/rust/.*\.rs$')" ]; then
 fi
 
 # Go: gofmt the staged files.
-mapfile -t gofiles < <(pick '^runtimes/go/.*\.go$')
+gofiles=()
+while IFS= read -r file; do gofiles+=("$file"); done < <(pick '^runtimes/go/.*\.go$')
 if [ "${#gofiles[@]}" -gt 0 ]; then
   if command -v gofmt >/dev/null 2>&1; then
     unformatted="$(gofmt -l "${gofiles[@]}")"
@@ -57,7 +61,8 @@ if [ "${#gofiles[@]}" -gt 0 ]; then
 fi
 
 # Python: ruff lint of the staged files, with the runtime's own configuration.
-mapfile -t pyfiles < <(pick '^runtimes/python/.*\.py$')
+pyfiles=()
+while IFS= read -r file; do pyfiles+=("$file"); done < <(pick '^runtimes/python/.*\.py$')
 if [ "${#pyfiles[@]}" -gt 0 ]; then
   ruff_bin=""
   if [ -x runtimes/python/.venv/bin/ruff ]; then ruff_bin=runtimes/python/.venv/bin/ruff

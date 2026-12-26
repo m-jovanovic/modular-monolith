@@ -19,7 +19,6 @@ from modular_monolith.modules.users.database.migrations import apply_users_migra
 from modular_monolith.modules.users.database.users_db import UsersDb
 from modular_monolith.modules.users.domain import (
     Role,
-    UserErrors,
     UserProfileUpdatedDomainEvent,
     UserRegisteredDomainEvent,
 )
@@ -131,10 +130,8 @@ def build_users_module(
     # Register, role change, status change and provisioning open their own transaction and login needs none:
     # registration and login hash a password with no connection held, and the two changes evict the permission
     # cache after commit.
-    register_register_user_endpoint(
-        limited, settings.is_oidc_mode, UserErrors.LOCAL_AUTH_DISABLED_REGISTER, register_h.handle
-    )
-    register_login_user_endpoint(limited, settings.is_oidc_mode, UserErrors.LOCAL_AUTH_DISABLED_LOGIN, login_h.handle)
+    register_register_user_endpoint(limited, settings.is_oidc_mode, register_h.handle)
+    register_login_user_endpoint(limited, settings.is_oidc_mode, login_h.handle)
     router.include_router(limited)
     register_get_current_user_endpoint(router, get_user_q.handle)
     register_get_users_endpoint(router, get_users_q.handle)

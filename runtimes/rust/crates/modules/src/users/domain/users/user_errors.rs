@@ -22,7 +22,7 @@ impl UserErrors {
     pub fn first_admin_email_taken() -> AppError {
         AppError::conflict(
             "Users.FirstAdminEmailTaken",
-            "The first administrator's email is already registered with a different password.",
+            "The first administrator's email is already registered with a different password or is deactivated.",
         )
     }
 

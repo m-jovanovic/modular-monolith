@@ -99,14 +99,15 @@ export class OutboxSerializerRegistry {
     this.deserializers.set(outboxWireName(eventType), deserializer);
   }
 
-  public deserialize(wireName: string, rawContent: unknown): IDomainEvent {
+  public deserialize(wireName: string, content: string): IDomainEvent {
     const deserializer = this.deserializers.get(wireName);
     if (!deserializer) {
       throw new Error(`Unsupported outbox event type '${wireName}'.`);
     }
-    const parsed =
-      typeof rawContent === "string" ? (JSON.parse(rawContent) as Record<string, unknown>) : (rawContent as Record<string, unknown>);
-    return deserializer(parsed);
+    // A decimal keeps its exact text, so a price never passes through a binary double.
+    const payload = JSON.parse(content, (_key: string, value: unknown, context?: { source?: string }) =>
+      typeof value === "number" && !Number.isSafeInteger(value) ? (context?.source ?? value) : value) as Record<string, unknown>;
+    return deserializer(payload);
   }
 }
 
@@ -115,52 +116,88 @@ export async function insertOutboxMessages(
   schemaName: string,
   entities: readonly Entity[],
   wakeupSignal: OutboxWakeupSignal,
-): Promise<number> {
+): Promise<void> {
   if (!VALID_SCHEMA_REGEX.test(schemaName)) {
     throw new Error(`Invalid schema name '${schemaName}'.`);
   }
 
-  const events: IDomainEvent[] = [];
-  for (const entity of entities) {
-    const pulled = entity.pullDomainEvents();
-    for (const ev of pulled) {
-      events.push(ev);
-    }
-  }
-
+  const events = entities.flatMap((entity) => entity.pullDomainEvents());
   if (events.length === 0) {
-    return 0;
+    return;
   }
 
   const traceParent = getCurrentTraceParent();
-  // All events in one statement: one round trip whatever the number of them.
-  await tx.client.query(
-    `INSERT INTO ${schemaName}.outbox_messages (id, type, content, trace_parent, occurred_on_utc)
-     SELECT m.id, m.type, m.content::jsonb, $4::text, m.occurred_on_utc
-     FROM unnest($1::uuid[], $2::text[], $3::text[], $5::timestamptz[]) AS m(id, type, content, occurred_on_utc)`,
-    [
-      events.map((ev) => ev.id),
-      events.map((ev) => outboxWireName(ev.eventType)),
-      events.map((ev) => JSON.stringify(ev)),
-      traceParent,
-      events.map((ev) => ev.occurredOnUtc),
-    ],
-  );
+  const only = events.length === 1 ? events[0] : undefined;
+  if (only) {
+    // One event, the usual case, goes in with a plain insert: the array form costs PostgreSQL about twice as
+    // much for one row.
+    await tx.client.query(
+      `INSERT INTO ${schemaName}.outbox_messages (id, type, content, trace_parent, occurred_on_utc)
+       VALUES ($1::uuid, $2::text, $3::jsonb, $4::text, $5::timestamptz)`,
+      [only.id, outboxWireName(only.eventType), JSON.stringify(only), traceParent, only.occurredOnUtc],
+    );
+  } else {
+    // Several events in one statement: one round trip whatever the number of them.
+    await tx.client.query(
+      `INSERT INTO ${schemaName}.outbox_messages (id, type, content, trace_parent, occurred_on_utc)
+       SELECT m.id, m.type, m.content::jsonb, $4::text, m.occurred_on_utc
+       FROM unnest($1::uuid[], $2::text[], $3::text[], $5::timestamptz[]) AS m(id, type, content, occurred_on_utc)`,
+      [
+        events.map((ev) => ev.id),
+        events.map((ev) => outboxWireName(ev.eventType)),
+        events.map((ev) => JSON.stringify(ev)),
+        traceParent,
+        events.map((ev) => ev.occurredOnUtc),
+      ],
+    );
+  }
 
   tx.onAfterCommit(() => {
     wakeupSignal.pulse();
   });
-
-  return events.length;
 }
 
 interface OutboxRow {
   readonly id: string;
   readonly type: string;
-  readonly content: unknown;
+  readonly content: string;
   readonly trace_parent: string | null;
+  readonly occurred_on_utc: Date;
   readonly attempt_count: number;
 }
+
+const MIN_RETRY_DELAY_SECONDS = 1;
+
+/**
+ * The attempt count of a message that failed again, and how long it waits for the next attempt. A young message
+ * waits a quarter of its age, so it is handled soon after a short outage. The quick retries count only once per
+ * `retryDelaySeconds` of its age, so it is parked as late as if every wait were a full `retryDelaySeconds`.
+ */
+export function nextOutboxAttempt(
+  attempts: number,
+  ageSeconds: number,
+  retryDelaySeconds: number,
+): { readonly attempts: number; readonly delaySeconds: number } {
+  const delaySeconds = Math.max(MIN_RETRY_DELAY_SECONDS, ageSeconds / 4);
+  return delaySeconds < retryDelaySeconds
+    ? { attempts: Math.max(1, attempts, 1 + Math.floor(ageSeconds / retryDelaySeconds)), delaySeconds }
+    : { attempts: attempts + 1, delaySeconds: retryDelaySeconds };
+}
+
+/**
+ * A worker waits this long for a message, and then leaves it to finish on its own, so one slow subscriber does not
+ * hold up the module's other events. While any message is left, something is slow and the wait is short.
+ */
+const PATIENCE_MS = 1000;
+const SHORT_PATIENCE_MS = 25;
+/** Bounds the messages that finish on their own, per module. At the limit the workers wait again. */
+const MAX_LEFT = 1000;
+/**
+ * No other process claims a left message during its lease, which is renewed until the message is finished. If the
+ * process dies, the message is dispatched again when the lease ends. A normal stop gives the leases back.
+ */
+const LEASE_SECONDS = 5;
+const LEASE_INTERVAL_MS = 1000;
 
 const MAX_FAILED_LISTED = 100;
 
@@ -224,6 +261,22 @@ interface DispatchOutcome {
   readonly error: string | null;
 }
 
+/** The result of `work`, or null when it takes longer than `ms`. */
+async function settledWithin<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      resolve(null);
+    }, ms);
+    timer.unref();
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Outbox workers per module in this process. A worker keeps its connection for a whole batch while the
  * handlers it waits for need connections of their own, so the claimed batches of all modules together may
@@ -274,6 +327,10 @@ export class ModuleOutboxProcessor {
   private loops: Promise<void>[] = [];
   private nextPurge = 0;
   private stopping = false;
+  /** The messages that finish on their own. */
+  private readonly left = new Set<string>();
+  private renewal: Promise<void> = Promise.resolve();
+  private stopRenewal = new AbortController();
 
   public constructor(params: {
     pool: PgPool;
@@ -313,8 +370,11 @@ export class ModuleOutboxProcessor {
     for (let i = 0; i < Math.max(1, workers); i += 1) {
       this.loops.push(this.runLoop());
     }
+    this.stopRenewal = new AbortController();
+    this.renewal = this.renewLeases(this.stopRenewal.signal);
   }
 
+  /** Stops the workers and gives back the leases, so another process can dispatch the messages still being handled. */
   public async stop(): Promise<void> {
     this.stopping = true;
     for (let i = 0; i < this.loops.length; i += 1) {
@@ -322,6 +382,34 @@ export class ModuleOutboxProcessor {
     }
     await Promise.allSettled(this.loops);
     this.loops = [];
+    this.stopRenewal.abort();
+    await this.renewal;
+    if (this.left.size > 0) {
+      try {
+        await this.lease(this.pool, [...this.left], 0);
+      } catch (err) {
+        logger.warn(`Giving back the leases of slow outbox messages in ${this.contextName} failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
+  /** Keeps other processes from claiming the messages that finish on their own, with one statement for all of them. */
+  private async renewLeases(signal: AbortSignal): Promise<void> {
+    for (;;) {
+      try {
+        await delay(LEASE_INTERVAL_MS, undefined, { ref: false, signal });
+      } catch {
+        return; // stopped
+      }
+      if (this.left.size === 0) {
+        continue;
+      }
+      try {
+        await this.lease(this.pool, [...this.left]);
+      } catch (err) {
+        logger.warn(`Renewing the leases of slow outbox messages in ${this.contextName} failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
   }
 
   private async runLoop(): Promise<void> {
@@ -392,7 +480,7 @@ export class ModuleOutboxProcessor {
       await client.query("BEGIN");
       // Several instances can poll together: SKIP LOCKED hands each one a disjoint batch.
       const res = await client.query<OutboxRow>(
-        `SELECT id, type, content, trace_parent, attempt_count
+        `SELECT id, type, content::text AS content, trace_parent, occurred_on_utc, attempt_count
          FROM ${this.schemaName}.outbox_messages
          WHERE processed_on_utc IS NULL
            AND attempt_count < $2
@@ -408,8 +496,11 @@ export class ModuleOutboxProcessor {
       }
 
       const handledBefore = await this.handledBefore(client, res.rows);
-      const outcomes = await this.dispatchAll(res.rows, handledBefore);
+      const { outcomes, leftIds } = await this.dispatchAll(res.rows, handledBefore);
       await this.completeBatch(client, outcomes);
+      if (leftIds.length > 0) {
+        await this.lease(client, leftIds);
+      }
 
       await client.query("COMMIT");
       return res.rows.length;
@@ -501,20 +592,101 @@ export class ModuleOutboxProcessor {
   private async dispatchAll(
     rows: readonly OutboxRow[],
     handledBefore: ReadonlyMap<string, ReadonlySet<string>>,
-  ): Promise<readonly DispatchOutcome[]> {
-    const outcomes = new Array<DispatchOutcome>(rows.length);
+  ): Promise<{ readonly outcomes: readonly DispatchOutcome[]; readonly leftIds: readonly string[] }> {
+    const outcomes: DispatchOutcome[] = [];
+    const leftIds: string[] = [];
     let next = 0;
     const lane = async (): Promise<void> => {
       while (next < rows.length) {
-        const index = next;
+        const row = rows[next]!;
         next += 1;
-        const row = rows[index]!;
-        outcomes[index] = await this.dispatch(row, handledBefore.get(row.id));
+        const outcome = await this.dispatchOrLeave(row, handledBefore.get(row.id));
+        if (outcome === null) {
+          leftIds.push(row.id);
+        } else {
+          outcomes.push(outcome);
+        }
       }
     };
     const lanes = Math.min(rows.length, Math.max(1, this.options.dispatchConcurrency ?? 1));
     await Promise.all(Array.from({ length: lanes }, lane));
-    return outcomes;
+    return { outcomes, leftIds };
+  }
+
+  /**
+   * Dispatches one message and waits for it, but not longer than its patience. A message that takes longer keeps
+   * running and writes its own outcome; this returns null. With a `dispatchConcurrency` of 1 the messages are
+   * handled in order, so the next one always waits.
+   */
+  private async dispatchOrLeave(row: OutboxRow, handledBefore: ReadonlySet<string> | undefined): Promise<DispatchOutcome | null> {
+    if (this.left.has(row.id)) {
+      // Its lease ended because it could not be renewed, but this process still handles it.
+      return null;
+    }
+    const dispatched = this.dispatch(row, handledBefore);
+    if ((this.options.dispatchConcurrency ?? 1) <= 1) {
+      return dispatched;
+    }
+    const outcome = await settledWithin(dispatched, this.left.size > 0 ? SHORT_PATIENCE_MS : PATIENCE_MS);
+    if (outcome !== null || this.left.size >= MAX_LEFT) {
+      return outcome ?? dispatched;
+    }
+    if (this.left.size === 0) {
+      logger.warn(`Outbox message ${row.id} (${row.type}) in ${this.contextName} is slow; the outbox continues without waiting for it`);
+    }
+    void this.finishLeft(row, dispatched);
+    return null;
+  }
+
+  /**
+   * Waits for a message that no batch waits for and writes its outcome. If the write fails, the message is dispatched
+   * again when its lease ends.
+   */
+  private async finishLeft(row: OutboxRow, dispatched: Promise<DispatchOutcome>): Promise<void> {
+    this.left.add(row.id);
+    this.activityTracker.enterBatch();
+    try {
+      const outcome = await dispatched;
+      if (this.stopping && outcome.error !== null) {
+        return; // It failed because the process stops, and `stop` has made it due.
+      }
+      await this.completeLeft(outcome);
+    } catch (err) {
+      if (!this.stopping) {
+        logger.error(`Writing the outcome of slow outbox message ${row.id} in ${this.contextName} failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } finally {
+      this.left.delete(row.id);
+      this.activityTracker.exitBatch();
+    }
+  }
+
+  private async completeLeft(outcome: DispatchOutcome): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      // The batch that claimed the message may still hold its row. The update waits for that commit.
+      await this.completeBatch(client, [outcome]);
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Skips a message that a batch or its own outcome is writing at this moment: both set what comes next. */
+  private async lease(db: PgPool | PgPoolClient, ids: readonly string[], seconds = LEASE_SECONDS): Promise<void> {
+    await db.query(
+      `UPDATE ${this.schemaName}.outbox_messages
+       SET next_attempt_on_utc = clock_timestamp() + make_interval(secs => $2)
+       WHERE id IN (
+         SELECT id FROM ${this.schemaName}.outbox_messages
+         WHERE id = ANY($1::uuid[]) AND processed_on_utc IS NULL
+         FOR UPDATE SKIP LOCKED)`,
+      [ids, seconds],
+    );
   }
 
   /**
@@ -535,15 +707,20 @@ export class ModuleOutboxProcessor {
         continue;
       }
       metrics.add(MetricNames.outboxFailed, 1, { context: this.contextName });
-      if (row.attempt_count + 1 >= this.options.maxAttempts) {
+      const { attempts, delaySeconds } = nextOutboxAttempt(
+        row.attempt_count,
+        (Date.now() - row.occurred_on_utc.getTime()) / 1000,
+        this.options.retryDelaySeconds,
+      );
+      if (attempts >= this.options.maxAttempts) {
         metrics.add(MetricNames.outboxParked, 1, { context: this.contextName });
       }
-      this.logFailure(row, error);
+      this.logFailure(row, attempts, delaySeconds, error);
       await client.query(
         `UPDATE ${this.schemaName}.outbox_messages
-         SET attempt_count = attempt_count + 1, error = $2, next_attempt_on_utc = now() + make_interval(secs => $3)
+         SET attempt_count = $2, error = $3, next_attempt_on_utc = clock_timestamp() + make_interval(secs => $4)
          WHERE id = $1`,
-        [row.id, error, this.options.retryDelaySeconds],
+        [row.id, attempts, error, delaySeconds],
       );
     }
     if (processedIds.length > 0) {
@@ -593,12 +770,11 @@ export class ModuleOutboxProcessor {
     }
   }
 
-  private logFailure(row: OutboxRow, errorMessage: string): void {
-    const attempt = row.attempt_count + 1;
-    if (attempt >= this.options.maxAttempts) {
-      logger.error(`Outbox message ${row.id} (${row.type}) in ${this.contextName} exhausted ${attempt} attempts and stays parked: ${errorMessage}`);
+  private logFailure(row: OutboxRow, attempts: number, delaySeconds: number, errorMessage: string): void {
+    if (attempts >= this.options.maxAttempts) {
+      logger.error(`Outbox message ${row.id} (${row.type}) in ${this.contextName} exhausted ${attempts} attempts and stays parked: ${errorMessage}`);
       return;
     }
-    logger.warn(`Outbox message ${row.id} (${row.type}) in ${this.contextName} failed attempt ${attempt}; retrying in ${this.options.retryDelaySeconds}s: ${errorMessage}`);
+    logger.warn(`Outbox message ${row.id} (${row.type}) in ${this.contextName} failed attempt ${attempts}; retrying in ${delaySeconds.toFixed(1)}s: ${errorMessage}`);
   }
 }

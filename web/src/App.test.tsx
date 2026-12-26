@@ -92,13 +92,83 @@ describe('workspace account and navigation', () => {
     });
     visit('purchasing');
     render(<App />);
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load stock');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load stock items');
     unavailable = false;
     click('Retry');
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-    expect(screen.getByText('Tensor GPU Rack')).toBeInTheDocument();
+    expect(await screen.findByText('Tensor GPU Rack')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Guest/ }));
     click('Close dialog');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('asks for a new sign-in when the session has ended and keeps the open form and its values', async () => {
+    let valid = 'first-token';
+    const created: string[] = [];
+    const requests = installFetchMock((url, init) => {
+      const authorization = (init?.headers as Record<string, string>).Authorization;
+      if (url === '/api/users/login') {
+        valid = 'second-token';
+        return jsonResponse({ ...ADMIN_SESSION, accessToken: valid });
+      }
+      if (authorization && authorization !== 'Bearer ' + valid) return new Response(null, { status: 401 });
+      if (url === '/api/catalog/categories' && init?.method === 'POST') {
+        created.push(String(init.body));
+        return jsonResponse({ categoryId: 'cat-new' }, 201);
+      }
+      return undefined;
+    });
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ ...ADMIN_SESSION, accessToken: valid }));
+    await boot();
+    visit('catalog');
+    fireEvent.click(await screen.findByRole('button', { name: 'New category' }));
+    const form = within(screen.getByRole('dialog', { name: 'New category' }));
+    fireEvent.change(form.getByLabelText('Category name'), { target: { value: 'Cooling' } });
+    fireEvent.change(form.getByLabelText('Slug'), { target: { value: 'cooling' } });
+    fireEvent.change(form.getByLabelText('Description'), { target: { value: 'Fans and pumps' } });
+    valid = 'none';
+    fireEvent.click(form.getByRole('button', { name: 'Create category' }));
+    expect(await form.findByRole('alert')).toHaveTextContent('Your session has expired. Sign in and try again.');
+
+    // Closing the sign-in leaves the form usable, and the next attempt asks again.
+    const account = () => within(screen.getByRole('dialog', { name: 'Workspace account' }));
+    expect(account().getByRole('alert')).toHaveTextContent('Your session has expired. Sign in again.');
+    fireEvent.click(account().getByRole('button', { name: 'Close dialog' }));
+    fireEvent.click(form.getByRole('button', { name: 'Create category' }));
+    await screen.findByRole('dialog', { name: 'Workspace account' });
+
+    const reads = () => requests.mock.calls.filter(([url]) => String(url).startsWith('/api/catalog/products?')).length;
+    const before = reads();
+    fireEvent.change(account().getByLabelText('Email'), { target: { value: ADMIN_SESSION.email } });
+    fireEvent.change(account().getByLabelText('Password'), { target: { value: 'EnteredPassword' } });
+    fireEvent.click(account().getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Workspace account' })).toBeNull());
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    expect(form.getByLabelText('Category name')).toHaveValue('Cooling');
+    fireEvent.click(form.getByRole('button', { name: 'Create category' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(created).toHaveLength(1);
+    expect(JSON.parse(created[0])).toMatchObject({ name: 'Cooling', slug: 'cooling' });
+
+    // The message is gone with the session it was about.
+    fireEvent.click(screen.getByRole('button', { name: /Elena Vance/ }));
+    expect(account().queryByRole('alert')).toBeNull();
+  });
+
+  it('ignores a refused request of an account that is no longer signed in', async () => {
+    let answer: (response: Response) => void = () => {};
+    installFetchMock((url, init) =>
+      url === '/api/inventory/overview' &&
+      (init?.headers as Record<string, string>).Authorization === 'Bearer old-token'
+        ? new Promise<Response>((resolve) => (answer = resolve))
+        : undefined
+    );
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ ...ADMIN_SESSION, accessToken: 'old-token' }));
+    await boot();
+    fireEvent.click(screen.getByRole('button', { name: /Elena Vance/ }));
+    click('Switch account');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await act(async () => answer(new Response(null, { status: 401 })));
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
@@ -152,7 +222,7 @@ describe('workspace account and navigation', () => {
       ? jsonResponse({ authentication: { mode: 'Oidc', oidcAuthority: 'https://issuer.test' } }) : undefined);
     try {
       await boot();
-      expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent('access_denied');
+      expect(within(await screen.findByRole('dialog')).getByRole('alert')).toHaveTextContent('access_denied');
       expect(localStorage.getItem(SESSION_KEY)).toBeNull();
       // A refresh must not replay the used callback.
       expect(window.location.search).toBe('');
@@ -170,7 +240,7 @@ describe('workspace account and navigation', () => {
     installFetchMock(url => url === '/api/system/architecture'
       ? jsonResponse({ authentication: { mode: 'Oidc' } }) : undefined);
     await boot();
-    const dialog = within(screen.getByRole('dialog'));
+    const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByRole('alert')).toHaveTextContent('Missing identity provider authority.');
     click('Sign in');
     expect(await dialog.findByRole('alert')).toHaveTextContent('Missing identity provider authority.');
@@ -183,12 +253,26 @@ describe('workspace account and navigation', () => {
       unavailable && url.startsWith('/api/inventory/stock') ? jsonResponse({}, 503) : undefined
     );
     await boot();
+    await screen.findByText('Tensor GPU Rack');
     unavailable = true;
     click('Refresh workspace');
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Could not load stock. Showing the last loaded data.'
+      'Could not load stock items, low stock. Showing the last loaded data.'
     );
-    expect(screen.getByRole('heading', { name: 'Warehouse overview' })).toBeVisible();
+    expect(screen.getByText('Tensor GPU Rack')).toBeVisible();
+  });
+
+  it('drops an expired session, shows public data and asks to sign in again', async () => {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(ADMIN_SESSION));
+    installFetchMock((_, init) =>
+      new Headers(init?.headers).has('Authorization') ? jsonResponse({}, 401) : undefined
+    );
+    await boot();
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByRole('alert')).toHaveTextContent('Your session has expired. Sign in again.');
+    expect(localStorage.getItem(SESSION_KEY)).toBeNull();
+    expect(screen.getByRole('button', { name: /Guest/ })).toBeVisible();
+    expect(screen.queryByText(/Could not load/)).toBeNull();
   });
 
   it('ignores a slow read of a page the user has already left', async () => {
@@ -200,7 +284,7 @@ describe('workspace account and navigation', () => {
     );
     await boot();
     visit('orders');
-    await screen.findByText('Loading workspace…');
+    await screen.findByText('Loading sales orders…');
     visit('catalog');
     await screen.findByRole('heading', { level: 1, name: /catalog/i });
     await act(async () => {
@@ -237,12 +321,14 @@ describe('event delivery and recovery', () => {
     expect(screen.queryByText('Category created.')).toBeNull();
   });
 
-  it('loads the catalog on demand and follows its continuation pages', async () => {
+  it('loads the catalog on demand, one page at a time', async () => {
     const requests = installFetchMock((url) => {
       if (!url.startsWith('/api/catalog/products?')) return undefined;
       const page = new URL(url, 'http://localhost').searchParams.get('page');
       return jsonResponse({
         page: Number(page),
+        pageSize: 1,
+        totalCount: 2,
         hasNextPage: page === '1',
         items: [
           {
@@ -263,15 +349,28 @@ describe('event delivery and recovery', () => {
     ).toBe(false);
     visit('catalog');
     expect(await screen.findByText('Switch 1')).toBeVisible();
-    expect(screen.getByText('Switch 2')).toBeVisible();
+    expect(screen.queryByText('Switch 2')).toBeNull();
+    click('Load more');
+    expect(await screen.findByText('Switch 2')).toBeVisible();
+    expect(screen.getByText('Switch 1')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
   });
   it('shows readiness, replays a dead letter and recovers from a failed diagnostics read', async () => {
     let unavailable = false;
+    let unreachable = false;
     let dead = true;
     localStorage.setItem(SESSION_KEY, JSON.stringify(ADMIN_SESSION));
     const requests = installFetchMock((url) => {
       if (url === '/ready' && unavailable)
-        return jsonResponse({ detail: 'Readiness unavailable' }, 503);
+        return jsonResponse(
+          {
+            status: 'Unhealthy',
+            totalDurationMs: 4,
+            checks: [{ name: 'orders-schema', status: 'Unhealthy', durationMs: 4 }]
+          },
+          503
+        );
+      if (url === '/api/system/outbox/failed' && unreachable) return jsonResponse({}, 502);
       if (url === '/api/system/architecture')
         return jsonResponse({
           runtime: 'dotnet',
@@ -306,18 +405,27 @@ describe('event delivery and recovery', () => {
     await screen.findByText('inventory.order-placed');
     click('Replay message');
     await screen.findByText('No messages awaiting replay.');
-    expect(
-      requests.mock.calls.some(
-        ([url, init]) => String(url).endsWith('evt-1/replay') && init?.method === 'POST'
-      )
-    ).toBe(true);
+    expect(requests).toHaveBeenCalledWith(
+      '/api/system/event-bus/dead-letters/evt-1/replay',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({ Authorization: 'Bearer ' + ADMIN_SESSION.accessToken })
+      })
+    );
     click('Dismiss notification');
     unavailable = true;
     click('Refresh diagnostics');
-    await screen.findByText('Readiness unavailable');
+    expect(await screen.findByText('orders-schema')).toBeVisible();
+    expect(screen.getByText('Unhealthy')).toBeVisible();
+    expect(screen.getByText('inventory.order-placed')).toBeVisible();
+    expect(screen.queryByRole('alert')).toBeNull();
     unavailable = false;
+    unreachable = true;
     click('Refresh diagnostics');
-    await waitFor(() => expect(screen.queryByText('Readiness unavailable')).toBeNull());
+    expect(await screen.findByRole('alert')).toHaveTextContent('HTTP 502');
+    unreachable = false;
+    click('Refresh diagnostics');
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
 
   it('retries a parked event, moves broker dead letters back and shows why a replay failed again', async () => {

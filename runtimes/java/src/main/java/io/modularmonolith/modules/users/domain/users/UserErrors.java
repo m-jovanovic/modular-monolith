@@ -13,7 +13,7 @@ public final class UserErrors {
     /** Somebody registered the configured email with another password. */
     public static final DomainError FIRST_ADMIN_EMAIL_TAKEN = DomainError.conflict(
             "Users.FirstAdminEmailTaken",
-            "The first administrator's email is already registered with a different password.");
+            "The first administrator's email is already registered with a different password or is deactivated.");
 
     /** The change would leave nobody who can manage users. */
     public static final DomainError LAST_ADMINISTRATOR =

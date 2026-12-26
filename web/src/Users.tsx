@@ -1,12 +1,12 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { api, roleNames, type UserProfile } from './api';
 import {
   ActionForm,
   Badge,
   date,
-  Empty,
   field,
   Filter,
+  Listing,
   matches,
   Modal,
   SearchBox,
@@ -14,24 +14,59 @@ import {
   words,
   type ScreenProps
 } from './ui';
+import { latest, shown, typingPause, useList } from './workspace';
 
 const fullName = (user: UserProfile) => user.firstName + ' ' + user.lastName;
 const statusOf = (user: UserProfile) => (user.isActive ? 'Active' : 'Deactivated');
 
-export default function Users({ data, token, userId, done }: ScreenProps & { userId: string }) {
-  const [active, setActive] = useState('');
+const UserRow = memo(function UserRow({
+  user: u,
+  open
+}: {
+  user: UserProfile;
+  open: (u: UserProfile) => void;
+}) {
+  return (
+    <tr>
+      <td>
+        <button className="product-cell" onClick={() => open(u)}>
+          <span>
+            <strong>{fullName(u)}</strong>
+            <small>{u.email}</small>
+          </span>
+        </button>
+      </td>
+      <td>
+        <Badge status={statusOf(u)} />
+      </td>
+      <td>{words(u.roles.join(', '))}</td>
+      <td>{date(u.createdAtUtc)}</td>
+    </tr>
+  );
+});
+
+export default function Users({ version, token, userId, done }: ScreenProps & { userId: string }) {
+  const [active, setActive] = useState<UserProfile | null>(null);
   const [query, setQuery] = useState('');
   const [role, setRole] = useState('');
   const [status, setStatus] = useState('');
-  const selected = data.users.find((u) => u.id === active);
-  const rows = data.users.filter(
+  const search = query.trim();
+  const list = useList(
+    'users',
+    version,
+    (page, signal) => api.getUsers(token, { page, search, role, status }, signal),
+    { key: JSON.stringify([search, role, status]), delay: search ? typingPause : 0 }
+  );
+  const users = shown(
+    list,
     (u) =>
       matches(query, fullName(u), u.email) &&
       (!role || u.roles.includes(role)) &&
       (!status || statusOf(u) === status)
   );
+  const selected = active && latest(list, active);
   const finish = (message: string) => {
-    setActive('');
+    setActive(null);
     done(message);
   };
   return (
@@ -48,44 +83,26 @@ export default function Users({ data, token, userId, done }: ScreenProps & { use
             options={['Active', 'Deactivated']}
           />
         </div>
-        {rows.length ? (
-          <div className="scroll-table">
-            <table>
-              <thead>
-                <tr>
-                  <th>Name / Email</th>
-                  <th>Status</th>
-                  <th>Role</th>
-                  <th>Joined</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((u) => (
-                  <tr key={u.id}>
-                    <td>
-                      <button className="product-cell" onClick={() => setActive(u.id)}>
-                        <span>
-                          <strong>{fullName(u)}</strong>
-                          <small>{u.email}</small>
-                        </span>
-                      </button>
-                    </td>
-                    <td>
-                      <Badge status={statusOf(u)} />
-                    </td>
-                    <td>{words(u.roles.join(', '))}</td>
-                    <td>{date(u.createdAtUtc)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <Empty>No users match this view.</Empty>
-        )}
+        <Listing list={list} rows={users} empty="No users match this view.">
+          <table>
+            <thead>
+              <tr>
+                <th>Name / Email</th>
+                <th>Status</th>
+                <th>Role</th>
+                <th>Joined</th>
+              </tr>
+            </thead>
+            <tbody>
+              {users.map((u) => (
+                <UserRow key={u.id} user={u} open={setActive} />
+              ))}
+            </tbody>
+          </table>
+        </Listing>
       </section>
       {selected && (
-        <Modal title={fullName(selected)} close={() => setActive('')}>
+        <Modal title={fullName(selected)} close={() => setActive(null)}>
           <div className="detail">
             <div className="record-id">
               {selected.email}

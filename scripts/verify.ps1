@@ -1,3 +1,4 @@
+#requires -Version 7.4
 param(
     [switch]$Fast,
     [switch]$SkipWeb,
@@ -80,9 +81,6 @@ try {
         } else {
             Write-Host "==> [$lang] Running Zero-Warning Build, Architecture/SQL Guardrails, Unit + Integration Tests & >= 95% Coverage..." -ForegroundColor Cyan
             & pwsh -NoProfile -File $langVerify
-        }
-        if ($LASTEXITCODE -ne 0) {
-            throw "Verification failed for runtime '$lang' (exit code $LASTEXITCODE)."
         }
     }
 

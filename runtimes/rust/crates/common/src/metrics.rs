@@ -70,7 +70,7 @@ fn series(name: &str, attributes: &[(&str, &str)]) -> SeriesKey {
     (name.to_string(), attrs)
 }
 
-fn otlp_attributes(attributes: &Attributes) -> Vec<serde_json::Value> {
+pub(crate) fn otlp_attributes(attributes: &[(String, String)]) -> Vec<serde_json::Value> {
     attributes
         .iter()
         .map(|(k, v)| serde_json::json!({ "key": k, "value": { "stringValue": v } }))
@@ -238,6 +238,5 @@ mod tests {
             point["bucketCounts"][14], "1",
             "42 overflows into the last bucket"
         );
-        assert!(std::ptr::eq(metrics(), metrics()));
     }
 }

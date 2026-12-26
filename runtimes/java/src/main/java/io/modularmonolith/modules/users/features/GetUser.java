@@ -12,12 +12,10 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The GetUser use case: its request types, handler, endpoint and event handlers. */
 public final class GetUser {
     private GetUser() {
     }
@@ -65,9 +63,6 @@ public final class GetUser {
         @RequirePermission("users:read")
         public ResponseEntity<Object> currentProfile(HttpServletRequest req) {
             IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
-            if (caller == null) {
-                return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
-            }
             return ApiResults.ok(getUserHandler.handle(new GetUserQuery(caller.userId())));
         }
     }

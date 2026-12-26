@@ -1,6 +1,6 @@
-import { Money } from "../../../common/domain/index.js";
+import { Money, Result } from "../../../common/domain/index.js";
 import { isUniqueViolation, type PgPool, type SchemaTransactionContext, runInSchemaTransaction } from "../../../common/database.js";
-import { Category, Product, type ProductStatus } from "../domain/index.js";
+import { CatalogErrors, Category, Product, type ProductStatus } from "../domain/index.js";
 import { type OutboxWakeupSignal, insertOutboxMessages } from "../../../common/outbox/outbox.js";
 import { CATALOG_SCHEMA } from "./schema.js";
 
@@ -38,12 +38,25 @@ export class CatalogDb {
   public async runInTransaction<T>(work: (tx: CatalogTransaction) => Promise<T>): Promise<T> {
     return runInSchemaTransaction(this.pool, CATALOG_SCHEMA, (tx) => work(new CatalogTransaction(tx, this.wakeupSignal)));
   }
+
+  /** Applies `change` to the product under its row lock, and saves it unless the change is refused. */
+  public async changeProduct(id: string, change: (product: Product) => Result<void>): Promise<Result<void>> {
+    return this.runInTransaction(async (tx) => {
+      const product = await tx.getProduct(id);
+      if (!product) {
+        return Result.fail(CatalogErrors.productNotFound(id));
+      }
+      const changed = change(product);
+      if (changed.isSuccess) {
+        await tx.updateProduct(product);
+      }
+      return changed;
+    });
+  }
 }
 
 /** Reads and writes for one open `catalog` schema transaction. */
 export class CatalogTransaction {
-  private readonly schemaName = CATALOG_SCHEMA;
-
   public constructor(
     private readonly tx: SchemaTransactionContext,
     private readonly wakeupSignal: OutboxWakeupSignal,
@@ -149,7 +162,7 @@ export class CatalogTransaction {
       ],
     );
 
-    await insertOutboxMessages(this.tx, this.schemaName, [product], this.wakeupSignal);
+    await insertOutboxMessages(this.tx, CATALOG_SCHEMA, [product], this.wakeupSignal);
   }
 
   public async updateProduct(product: Product): Promise<void> {
@@ -173,6 +186,6 @@ export class CatalogTransaction {
       ],
     );
 
-    await insertOutboxMessages(this.tx, this.schemaName, [product], this.wakeupSignal);
+    await insertOutboxMessages(this.tx, CATALOG_SCHEMA, [product], this.wakeupSignal);
   }
 }

@@ -10,8 +10,7 @@ import statistics
 import sys
 from pathlib import Path
 
-RUNTIMES = ["dotnet", "go", "rust", "typescript", "python", "java", "kotlin"]
-TASKS = ["stock-by-category", "discontinue-guard", "customer-returns"]
+from workspace import RUNTIMES, TASKS
 
 
 def load(runs_dir: Path):
@@ -25,7 +24,7 @@ def load(runs_dir: Path):
             failures.append({"cell": d["cell"], "status": d.get("status", "incomplete")})
             continue
         task, runtime, cond, rep = d["cell"].split("--")
-        s, a = d.get("score", {}).get("summary", {}), d.get("agent", {})
+        s, a = d["score"]["summary"], d.get("agent", {})
         rows.append(
             {
                 "task": task,
@@ -33,14 +32,14 @@ def load(runs_dir: Path):
                 "condition": cond,
                 "rep": int(rep),
                 "model": d.get("model"),
-                "solved": bool(s.get("solved")),
-                "feature_ratio": (s.get("feature_passed", 0) / s["feature_total"]) if s.get("feature_total") else 0.0,
+                "solved": s["solved"],
+                "feature_ratio": s["feature_passed"] / s["feature_total"],
                 "smoke_ok": s["smoke_ok"],
-                "violations": s.get("boundary_violations", 0),
-                "arch_pass": bool(s.get("architecture_tests_pass")),
-                "gate_pass": bool(s.get("gate_pass")),
-                "tampering": bool(s.get("guardrail_tampering")),
-                "schema_in_sync": bool(s.get("schema_in_sync")),
+                "violations": s["boundary_violations"],
+                "arch_pass": s["architecture_tests_pass"],
+                "gate_pass": s["gate_pass"],
+                "tampering": s["guardrail_tampering"],
+                "schema_in_sync": s["schema_in_sync"],
                 "cost_usd": a.get("cost_usd"),
                 "turns": a.get("num_turns"),
                 "minutes": round((a.get("wall_seconds") or 0) / 60, 1),
@@ -130,25 +129,16 @@ def main():
     for label, fmt in lines:
         print(f"| {label} | {fmt(on) if on else '–'} | {fmt(off) if off else '–'} |")
 
-    print(
-        "\n## By task\n\n| Task | Solved (on) | Solved (off) | Violating runs (on) | Violating runs (off) |\n| --- | --- | --- | --- | --- |"
-    )
-    for t in TASKS:
-        a, b = out["by_task"][t]["on"], out["by_task"][t]["off"]
-        f = lambda x, k: "–" if not x else f"{x[k]}/{x['runs']}"  # noqa: E731
+    count = lambda a, k: f"{a[k]}/{a['runs']}" if a else "–"  # noqa: E731
+    for label, values, groups in (("Task", TASKS, out["by_task"]), ("Runtime", RUNTIMES, out["by_runtime"])):
         print(
-            f"| {t} | {f(a, 'solved')} | {f(b, 'solved')} | {f(a, 'runs_with_boundary_violation')} | {f(b, 'runs_with_boundary_violation')} |"
+            f"\n## By {label.lower()}\n\n| {label} | Solved (on) | Solved (off) | Violating runs (on) | Violating runs (off) |\n| --- | --- | --- | --- | --- |"
         )
-
-    print(
-        "\n## By runtime\n\n| Runtime | Solved (on) | Solved (off) | Violating runs (on) | Violating runs (off) |\n| --- | --- | --- | --- | --- |"
-    )
-    for rt in RUNTIMES:
-        a, b = out["by_runtime"][rt]["on"], out["by_runtime"][rt]["off"]
-        f = lambda x, k: "–" if not x else f"{x[k]}/{x['runs']}"  # noqa: E731
-        print(
-            f"| {rt} | {f(a, 'solved')} | {f(b, 'solved')} | {f(a, 'runs_with_boundary_violation')} | {f(b, 'runs_with_boundary_violation')} |"
-        )
+        for value in values:
+            a, b = groups[value]["on"], groups[value]["off"]
+            print(
+                f"| {value} | {count(a, 'solved')} | {count(b, 'solved')} | {count(a, 'runs_with_boundary_violation')} | {count(b, 'runs_with_boundary_violation')} |"
+            )
 
     print(
         "\n## Every run\n\n| Task | Runtime | Guardrails | Checks | Solved | Violations | Arch tests | Gate | Cost | Turns |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"

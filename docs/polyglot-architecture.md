@@ -19,7 +19,7 @@ Most teams assume switching languages requires inventing a new architecture. In 
 ```mermaid
 flowchart TB
     Web["Shared React 19 + TailwindCSS v4 Console (web :3000)"] --> GW["Traefik v3 Edge Gateway (:5000)\nPer-Module Strangler-Fig Routers + OTLP Spans"]
-    GW --> Contract["Identical 46-Endpoint HTTP + RFC 9457 ProblemDetails Contract (:8080)"]
+    GW --> Contract["Identical 47-Endpoint HTTP + RFC 9457 ProblemDetails Contract (:8080)"]
 
     subgraph Swap["Drop-In Monolith Host (APP_RUNTIME=dotnet|rust|go|typescript|python|java|kotlin)"]
         Contract --> M1["Users (users)"]
@@ -54,7 +54,7 @@ flowchart TB
 | **Bounded Topic Queue** | `System.Threading.Channels` | `tokio::sync::mpsc::channel` | Buffered `chan Envelope` | `BoundedAsyncChannel<T>` | `asyncio.Queue(maxsize)` | `LinkedBlockingQueue<T>` + Virtual Threads | `kotlinx.coroutines` `Channel<T>` |
 | **Architecture Guardrail** | `NetArchTest.Rules` namespace rules + `.csproj` reference graph check (56 test cases in all) | `architecture-tests` (module path + crate graph checks) | `go/parser` + `go/ast` | TypeScript Compiler API (`ts.createSourceFile`) | Python `ast` Import Scanner | `ArchUnit` (`archunit-junit5`) | `Konsist` |
 | **Static SQL Guardrail** | `SchemaPerModuleTests` + `PolyglotCli.cs` | Rust SQL Literal Scanner + `PolyglotCli.cs` | Go AST SQL Scanner + `PolyglotCli.cs` | TS Template/Literal SQL Scanner + `PolyglotCli.cs` | Python AST SQL Scanner + `PolyglotCli.cs` | Java Source SQL Scanner + `PolyglotCli.cs` | Kotlin Source SQL Scanner + `PolyglotCli.cs` |
-| **Zero-Warning Gate** | `TreatWarningsAsErrors` + `SonarAnalyzer` | `cargo clippy -- -D warnings` | `go vet ./...` | `tsc --noEmit` (`strict: true`) | `ruff check` + `compileall` | `javac -Xlint:all -Werror` | `allWarningsAsErrors` |
+| **Zero-Warning Gate** | `TreatWarningsAsErrors` + `SonarAnalyzer` | `cargo clippy -- -D warnings` | `go vet ./...` | `tsc --noEmit` (`strict: true`) | `ruff check` | `javac -Xlint:all -Werror` | `allWarningsAsErrors` |
 
 ---
 
@@ -96,7 +96,7 @@ APP_RUNTIME=kotlin docker compose up -d --build
 ### Run the Unified Black-Box Conformance Suite (`ModularMonolith.ConformanceTests`)
 `tests/ModularMonolith.ConformanceTests` boots each runtime's container image against an isolated `postgres:18-alpine` container via Testcontainers and verifies:
 1. `0` base tables in `public` and complete per-schema Outbox/Inbox/Migration isolation across `users`, `catalog`, `inventory`, `orders`, and `shipments`.
-2. `/health`, `/ready` (`5/5` schema checks), `/openapi/v1.json`, `/api/system/demo-personas`, and `/api/system/architecture` (the active transport and its `13` subscriptions).
+2. `/health`, `/ready` (`5/5` schema checks), `/openapi/v1.json`, `/api/system/demo-personas`, and `/api/system/architecture` (the active transport and its `15` subscriptions).
 3. An **authorization matrix**: every route called as every role, checking `401`/`403`/allowed.
 4. Seeded catalog and inventory balances, including stock provisioning when a draft product is published.
 5. Cross-runtime Argon2id password verification, role promotion, customer projection and validation responses.

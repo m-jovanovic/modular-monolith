@@ -1,6 +1,6 @@
 import { Money } from "../../../common/domain/index.js";
 import { isUniqueViolation, type PgPool, type SchemaTransactionContext, runInSchemaTransaction } from "../../../common/database.js";
-import { Customer, Order, type OrderItem, type OrderStatus } from "../domain/index.js";
+import { Customer, Order, type OrderStatus } from "../domain/index.js";
 import { type OutboxWakeupSignal, insertOutboxMessages } from "../../../common/outbox/outbox.js";
 import { ORDERS_SCHEMA } from "./schema.js";
 
@@ -24,6 +24,54 @@ export class OrdersDb {
     return runInSchemaTransaction(this.pool, ORDERS_SCHEMA, (tx) => work(new OrdersTransaction(tx, this.wakeupSignal)));
   }
 
+  /** Applies a saga event to the order under its row lock. An unknown order changes nothing. */
+  public async applySagaChange(orderId: string, change: (order: Order) => void): Promise<void> {
+    await this.runInTransaction(async (tx) => {
+      const order = await tx.getOrder(orderId);
+      if (order) {
+        change(order);
+        await tx.updateOrder(order);
+      }
+    });
+  }
+
+  /**
+   * The customer, and the order they already placed with `idempotencyKey` when the request carries one. Both in
+   * one statement: one pooled connection and one round trip. Either can be missing without the other.
+   */
+  public async getCustomerAndReplayedOrder(
+    customerId: string,
+    idempotencyKey: string | null,
+  ): Promise<{ customer: Customer | null; replayedOrderId: string | null }> {
+    const res = await this.pool.query<{
+      id: string | null;
+      email: string;
+      first_name: string;
+      last_name: string;
+      created_at_utc: Date | string;
+      replayed_order_id: string | null;
+    }>(
+      `SELECT c.id, c.email, c.first_name, c.last_name, c.created_at_utc,
+              (SELECT o.id FROM orders.orders o
+               WHERE o.customer_id = $1::uuid AND o.idempotency_key = $2::varchar) AS replayed_order_id
+       FROM (SELECT $1::uuid AS id) AS requested
+       LEFT JOIN orders.customers c ON c.id = requested.id`,
+      [customerId, idempotencyKey],
+    );
+    const row = res.rows[0]!;
+    const customer =
+      row.id === null
+        ? null
+        : Customer.rehydrate({
+            id: row.id,
+            email: row.email,
+            firstName: row.first_name,
+            lastName: row.last_name,
+            createdAtUtc: new Date(row.created_at_utc),
+          });
+    return { customer, replayedOrderId: row.replayed_order_id };
+  }
+
   /** The order this customer already placed with `key`, if any. One read, so it runs without a transaction. */
   public async findOrderIdByIdempotencyKey(customerId: string, key: string): Promise<string | null> {
     const res = await this.pool.query<{ id: string }>(
@@ -36,8 +84,6 @@ export class OrdersDb {
 
 /** Reads and writes for one open `orders` schema transaction. */
 export class OrdersTransaction {
-  private readonly schemaName = ORDERS_SCHEMA;
-
   public constructor(
     private readonly tx: SchemaTransactionContext,
     private readonly wakeupSignal: OutboxWakeupSignal,
@@ -94,6 +140,10 @@ export class OrdersTransaction {
     );
   }
 
+  /**
+   * The order locked for a state change, without its lines: no state change reads or writes them, so they are
+   * not loaded (the read side loads them for the API).
+   */
   public async getOrder(id: string): Promise<Order | null> {
     const headRes = await this.tx.client.query<{
       id: string;
@@ -132,34 +182,6 @@ export class OrdersTransaction {
       return null;
     }
 
-    const itemRes = await this.tx.client.query<{
-      id: string;
-      order_id: string;
-      product_id: string;
-      sku: string;
-      product_name: string;
-      quantity: number | string;
-      unit_price: string | number;
-      line_total: string | number;
-    }>(
-      `SELECT id, order_id, product_id, sku, product_name, quantity, unit_price, line_total
-       FROM orders.order_items
-       WHERE order_id = $1::uuid
-       ORDER BY sku ASC`,
-      [id],
-    );
-
-    const items: OrderItem[] = itemRes.rows.map((r) => ({
-      id: r.id,
-      orderId: r.order_id,
-      productId: r.product_id,
-      sku: r.sku,
-      productName: r.product_name,
-      quantity: Number(r.quantity),
-      unitPrice: Money.of(r.unit_price),
-      lineTotal: Money.of(r.line_total),
-    }));
-
     return Order.rehydrate({
       id: head.id,
       orderNumber: head.order_number,
@@ -181,19 +203,27 @@ export class OrdersTransaction {
       fulfilmentStartedAtUtc: head.fulfilment_started_at_utc === null ? null : new Date(head.fulfilment_started_at_utc),
       createdAtUtc: new Date(head.created_at_utc),
       updatedAtUtc: new Date(head.updated_at_utc),
-      items,
+      items: [],
     });
   }
 
   public async insertOrder(order: Order): Promise<void> {
+    // The order and its lines in one statement: one round trip whatever the size of the order. The foreign key
+    // of the lines is checked when the statement ends, so both rows are there by then.
+    const items = order.items;
     await this.tx.client.query(
-      `INSERT INTO orders.orders (
-         id, order_number, customer_id, customer_name, customer_email,
-         shipping_street, shipping_city, shipping_country, shipping_postal_code,
-         currency, total_amount, status, carrier, tracking_code,
-         rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
-         created_at_utc, updated_at_utc
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+      `WITH new_order AS (
+         INSERT INTO orders.orders (
+           id, order_number, customer_id, customer_name, customer_email,
+           shipping_street, shipping_city, shipping_country, shipping_postal_code,
+           currency, total_amount, status, carrier, tracking_code,
+           rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
+           created_at_utc, updated_at_utc
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+       )
+       INSERT INTO orders.order_items (id, order_id, product_id, sku, product_name, quantity, unit_price, line_total)
+       SELECT unnest($21::uuid[]), $1, unnest($22::uuid[]), unnest($23::varchar[]),
+              unnest($24::varchar[]), unnest($25::int[]), unnest($26::numeric[]), unnest($27::numeric[])`,
       [
         order.id,
         order.orderNumber,
@@ -215,18 +245,7 @@ export class OrdersTransaction {
         order.fulfilmentStartedAtUtc,
         order.createdAtUtc,
         order.updatedAtUtc,
-      ],
-    );
-
-    // All lines in one statement: one round trip whatever the size of the order.
-    const items = order.items;
-    await this.tx.client.query(
-      `INSERT INTO orders.order_items (id, order_id, product_id, sku, product_name, quantity, unit_price, line_total)
-       SELECT unnest($1::uuid[]), unnest($2::uuid[]), unnest($3::uuid[]), unnest($4::varchar[]),
-              unnest($5::varchar[]), unnest($6::int[]), unnest($7::numeric[]), unnest($8::numeric[])`,
-      [
         items.map((i) => i.id),
-        items.map((i) => i.orderId),
         items.map((i) => i.productId),
         items.map((i) => i.sku),
         items.map((i) => i.productName),
@@ -236,7 +255,7 @@ export class OrdersTransaction {
       ],
     );
 
-    await insertOutboxMessages(this.tx, this.schemaName, [order], this.wakeupSignal);
+    await insertOutboxMessages(this.tx, ORDERS_SCHEMA, [order], this.wakeupSignal);
   }
 
   public async updateOrder(order: Order): Promise<void> {
@@ -262,6 +281,6 @@ export class OrdersTransaction {
       ],
     );
 
-    await insertOutboxMessages(this.tx, this.schemaName, [order], this.wakeupSignal);
+    await insertOutboxMessages(this.tx, ORDERS_SCHEMA, [order], this.wakeupSignal);
   }
 }

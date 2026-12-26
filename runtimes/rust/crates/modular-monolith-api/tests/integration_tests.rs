@@ -19,6 +19,7 @@ use modular_monolith_api::{build_app, AppConfig, ModularMonolithApp};
 use modular_monolith_common::auth::issue_hs512_jwt;
 use modular_monolith_common::auth::AuthConfig;
 use modular_monolith_common::database::check_schema_health;
+use modular_monolith_common::database::create_pg_pool;
 use modular_monolith_common::database::insert_outbox_events;
 use modular_monolith_common::database::run_in_module_tx;
 use modular_monolith_common::database::verify_zero_public_schema_tables;
@@ -84,17 +85,71 @@ use modular_monolith_modules::users::features::update_user_profile::UpdateUserPr
 use reqwest::Client;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::{Barrier, Semaphore};
+use tokio::sync::{Barrier, OnceCell, Semaphore, SemaphorePermit};
 use uuid::Uuid;
 
-static DB_TEST_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+/// An empty database of its own for one test, so that the tests can run in parallel.
+struct TestDatabase {
+    url: String,
+    _slot: SemaphorePermit<'static>,
+}
 
-fn test_db_url() -> Option<String> {
-    env::var("APP_TEST_DATABASE_URL")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+impl TestDatabase {
+    /// Creates `<APP_TEST_DATABASE_URL's database>_<name>`, replacing what an earlier run left there.
+    /// Panics when no test server is configured.
+    async fn create(name: &str) -> Self {
+        static SLOTS: OnceCell<Semaphore> = OnceCell::const_new();
+
+        let server_url = env::var("APP_TEST_DATABASE_URL")
+            .ok()
+            .filter(|url| !url.trim().is_empty())
+            .expect("APP_TEST_DATABASE_URL is not set");
+        let mut url = reqwest::Url::parse(server_url.trim())
+            .expect("APP_TEST_DATABASE_URL is a postgres:// URL");
+        let slots = SLOTS
+            .get_or_init(|| async { Semaphore::new(parallel_databases(&server_url).await) })
+            .await;
+        let slot = slots.acquire().await.unwrap();
+
+        let database = format!("{}_{name}", url.path().trim_start_matches('/'));
+        let server = create_pg_pool(server_url.trim())
+            .await
+            .expect("connect to the test server");
+        for statement in [
+            format!(r#"DROP DATABASE IF EXISTS "{database}" WITH (FORCE)"#),
+            format!(r#"CREATE DATABASE "{database}""#),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&server)
+                .await
+                .expect("create the test database");
+        }
+        server.close().await;
+
+        url.set_path(&database);
+        Self {
+            url: url.into(),
+            _slot: slot,
+        }
+    }
+}
+
+/// How many tests can use the server at once. An app opens up to 64 connections, so PostgreSQL's default
+/// limit of 100 runs one test at a time; `verify.sh` raises it. Over RabbitMQ the tests share the broker's
+/// queues and take turns.
+async fn parallel_databases(server_url: &str) -> usize {
+    if test_event_bus_transport() == EventBusTransport::RabbitMq {
+        return 1;
+    }
+    let server = create_pg_pool(server_url.trim())
+        .await
+        .expect("connect to the test server");
+    let max_connections: i32 = sqlx::query_scalar("SELECT current_setting('max_connections')::int")
+        .fetch_one(&server)
+        .await
+        .expect("max_connections");
+    server.close().await;
+    (max_connections as usize / 80).max(1)
 }
 
 /// `APP_TEST_EVENT_BUS=rabbitmq` runs the suite over RabbitMQ (with `APP_TEST_RABBITMQ_URL`).
@@ -156,16 +211,6 @@ fn default_test_config(database_url: String) -> AppConfig {
         expose_demo_personas: true,
         allowed_origins: vec!["http://localhost:3000".into()],
         is_development: true,
-    }
-}
-
-async fn reset_all_schemas(pool: &sqlx::PgPool) {
-    for schema in ["shipments", "orders", "inventory", "catalog", "users"] {
-        let stmt = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
-        sqlx::query(sqlx::AssertSqlSafe(stmt))
-            .execute(pool)
-            .await
-            .expect("drop schema");
     }
 }
 
@@ -259,18 +304,10 @@ async fn poll_order_status(
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
-    let Some(db_url) = test_db_url() else {
-        return;
-    };
-    let _guard = DB_TEST_LOCK.lock().await;
-
-    // Reset schemas cleanly before full E2E run
-    let init_pool = modular_monolith_common::database::create_pg_pool(&db_url)
-        .await
-        .expect("connect test db");
-    reset_all_schemas(&init_pool).await;
-    init_pool.close().await;
+    let db = TestDatabase::create("e2e").await;
+    let db_url = db.url.clone();
 
     // Spin up local mock OTLP collector to exercise OtlpHttpExporter + all SpanSink branches
     let received_otlp: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
@@ -336,7 +373,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .values()
         .map(|item| item.as_object().unwrap().len())
         .sum();
-    assert_eq!(documented, 46);
+    assert_eq!(documented, 47);
 
     let arch_resp = client
         .get(format!("{base}/api/system/architecture"))
@@ -1540,6 +1577,73 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .unwrap();
     assert!(overview["confirmedCount"].as_i64().unwrap() >= 1);
 
+    for list in [
+        "orders?search",
+        "shipments?search",
+        "inventory/stock?search",
+        "inventory/stock?status",
+        "inventory/purchase-orders?search",
+        "inventory/purchase-orders?status",
+        "users?search",
+        "users?role",
+        "users?status",
+    ] {
+        let none: Value = client
+            .get(format!("{base}/api/{list}=no-such-row"))
+            .bearer_auth(&admin_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(none["totalCount"], 0, "{list}: {none}");
+        assert_eq!(none["items"], serde_json::json!([]), "{list}");
+    }
+    let total = async |path: &str| -> i64 {
+        let page: Value = client
+            .get(format!("{base}/api/{path}"))
+            .bearer_auth(&admin_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        page["totalCount"].as_i64().unwrap()
+    };
+    let mut by_status = 0;
+    for status in ["Discontinued", "OutOfStock", "LowStock", "InStock"] {
+        by_status += total(&format!(
+            "inventory/stock?status={status}&lowStockFirst=true"
+        ))
+        .await;
+    }
+    assert_eq!(by_status, total("inventory/stock").await);
+    assert!(total("users?role=Admin&status=Active").await >= 1);
+    let outstanding = total("inventory/purchase-orders?status=Outstanding").await;
+    let anonymous: Value = client
+        .get(format!("{base}/api/inventory/overview"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(anonymous["quantityOnHand"].as_i64().unwrap() > 0);
+    assert!(anonymous["quantityOnOrder"].is_null());
+    let staff: Value = client
+        .get(format!("{base}/api/inventory/overview"))
+        .bearer_auth(&admin_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(staff["quantityOnOrder"].is_i64());
+    assert_eq!(staff["outstandingPurchaseOrderCount"], outstanding);
+
     // Wait for shipment creation & drive Picking -> Packed -> Dispatched -> Delivered
     wait_for_async_drain(&app).await;
     let shipments: Value = client
@@ -2022,11 +2126,10 @@ async fn spawn_mock_oidc_idp() -> (
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay() {
-    let Some(db_url) = test_db_url() else {
-        return;
-    };
-    let _guard = DB_TEST_LOCK.lock().await;
+    let db = TestDatabase::create("oidc").await;
+    let db_url = db.url.clone();
 
     let (idp_issuer, idp_key, idp_kid, idp_handle) = spawn_mock_oidc_idp().await;
 
@@ -2237,7 +2340,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     app.pool.close().await;
 
     // Test OIDC with auto_provision = false rejects unknown external identity
-    let mut no_jit_cfg = default_test_config(test_db_url().unwrap());
+    let mut no_jit_cfg = default_test_config(db.url.clone());
     no_jit_cfg.apply_migrations = false;
     no_jit_cfg.seed_demo_data = false;
     no_jit_cfg.auth_config.mode = "Oidc".into();
@@ -2282,11 +2385,10 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
-    let Some(db_url) = test_db_url() else {
-        return;
-    };
-    let _guard = DB_TEST_LOCK.lock().await;
+    let db = TestDatabase::create("module_tx").await;
+    let db_url = db.url.clone();
 
     let mut cfg = default_test_config(db_url.clone());
     cfg.seed_demo_data = false;
@@ -2835,7 +2937,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     let processor = Arc::new(OutboxProcessor::new(
         app.pool.clone(),
         "users",
-        "UsersDbContext",
+        "ParkingDbContext",
         routes,
         wakeup.clone(),
         OutboxOptions {
@@ -2848,7 +2950,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         Some(sink.clone()),
     ));
     metrics().set_recording(true);
-    let parked_before = parked_users_messages();
+    let parked_before = parked_messages();
     for _ in 0..10 {
         if processor.process_batch().await.expect("outbox batch") == 0 {
             break;
@@ -2882,7 +2984,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     assert!(unversioned_error
         .unwrap_or_default()
         .contains("Unsupported"));
-    assert_eq!(parked_users_messages() - parked_before, 2);
+    assert_eq!(parked_messages() - parked_before, 2);
 
     // Both parked messages are listed, newest first, without a next attempt.
     let outboxes = [Arc::clone(&processor)];
@@ -2891,7 +2993,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         failed.iter().map(|m| m.id).collect::<Vec<_>>(),
         [unversioned_id, env_id]
     );
-    assert!(failed.iter().all(|m| m.module == "Users"
+    assert!(failed.iter().all(|m| m.module == "Parking"
         && m.attempts == 2
         && m.is_parked
         && m.next_attempt_on_utc.is_none()));
@@ -2900,7 +3002,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
 
     // A retry wakes the outbox and leaves one attempt less than a new message has, which skips the
     // handler that already ran. The message lists as due until that attempt is used up too.
-    assert!(retry_failed(&outboxes, "users", env_id).await.unwrap());
+    assert!(retry_failed(&outboxes, "parking", env_id).await.unwrap());
     tokio::time::timeout(Duration::from_secs(1), wakeup.wait())
         .await
         .expect("the retry woke the outbox");
@@ -2913,7 +3015,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     processor.process_pending().await.unwrap();
     assert_eq!(handled.load(Ordering::SeqCst), 3);
     assert_eq!(succeeded.load(Ordering::SeqCst), 1);
-    assert_eq!(parked_users_messages() - parked_before, 3);
+    assert_eq!(parked_messages() - parked_before, 3);
 
     // Unknown module, unknown message, processed message.
     let processed_id: Uuid = sqlx::query_scalar(
@@ -2926,8 +3028,8 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .unwrap();
     for (module, id) in [
         ("Unknown", env_id),
-        ("Users", Uuid::now_v7()),
-        ("Users", processed_id),
+        ("Parking", Uuid::now_v7()),
+        ("Parking", processed_id),
     ] {
         assert!(!retry_failed(&outboxes, module, id).await.unwrap());
     }
@@ -2953,14 +3055,15 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     server_handle.abort();
 }
 
-/// The `outbox.parked` count of the Users module so far.
-fn parked_users_messages() -> i64 {
+/// The `outbox.parked` count of the processor above. The counters are process-wide and the other
+/// tests park messages too, so it does not report as one of the five modules.
+fn parked_messages() -> i64 {
     metrics()
         .collect(1)
         .iter()
         .filter(|metric| metric["name"] == OUTBOX_PARKED)
         .flat_map(|metric| metric["sum"]["dataPoints"].as_array().unwrap())
-        .filter(|point| point["attributes"][0]["value"]["stringValue"] == "UsersDbContext")
+        .filter(|point| point["attributes"][0]["value"]["stringValue"] == "ParkingDbContext")
         .map(|point| point["asInt"].as_str().unwrap().parse::<i64>().unwrap())
         .sum()
 }
@@ -2982,13 +3085,12 @@ async fn call_system(
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn operators_can_list_and_recover_failed_events_over_http() {
     use reqwest::Method;
 
-    let Some(db_url) = test_db_url() else {
-        return;
-    };
-    let _guard = DB_TEST_LOCK.lock().await;
+    let db = TestDatabase::create("failed_events").await;
+    let db_url = db.url.clone();
     let mut cfg = default_test_config(db_url);
     // A dead letter whose handler can never succeed, on the transport without a broker queue.
     cfg.event_bus.transport = EventBusTransport::InMemory;
@@ -3197,13 +3299,12 @@ async fn wait_until_processed(pool: &sqlx::PgPool, ids: &[Uuid]) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn outbox_workers_of_one_module_dispatch_in_parallel_and_each_message_once() {
     const WORKERS: usize = 4;
     const MESSAGES: usize = 200;
-    let Some(db_url) = test_db_url() else {
-        return;
-    };
-    let _guard = DB_TEST_LOCK.lock().await;
+    let db = TestDatabase::create("outbox_workers").await;
+    let db_url = db.url.clone();
     let mut cfg = default_test_config(db_url);
     // More than the pool allows: the host starts six workers per module instead (64 / (2 * 5)).
     cfg.outbox.workers = 64;
@@ -3291,13 +3392,12 @@ async fn outbox_workers_of_one_module_dispatch_in_parallel_and_each_message_once
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn one_outbox_worker_dispatches_several_messages_at_once_and_retries_only_the_failed_one() {
     const MESSAGES: usize = 60;
     const CONCURRENCY: usize = 3;
-    let Some(db_url) = test_db_url() else {
-        return;
-    };
-    let _guard = DB_TEST_LOCK.lock().await;
+    let db = TestDatabase::create("outbox_concurrency").await;
+    let db_url = db.url.clone();
     let app = app_with_idle_users_outbox(default_test_config(db_url)).await;
 
     let first: Arc<Mutex<HashMap<Uuid, usize>>> = Arc::default();
@@ -3402,13 +3502,186 @@ async fn one_outbox_worker_dispatches_several_messages_at_once_and_retries_only_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
+async fn slow_messages_do_not_hold_up_the_outbox_and_finish_on_their_own() {
+    // The slow ones take every slot of the only worker.
+    const MESSAGES: usize = 60;
+    const SLOW: usize = 2;
+    let db = TestDatabase::create("outbox_slow").await;
+    let db_url = db.url.clone();
+    let app = app_with_idle_users_outbox(default_test_config(db_url)).await;
+
+    let calls: Arc<Mutex<Vec<Uuid>>> = Arc::default();
+    let release = Arc::new(Semaphore::new(0));
+    let mut routes = OutboxRoutes::default();
+    let (route_calls, route_release) = (Arc::clone(&calls), Arc::clone(&release));
+    routes.on(
+        "SyntheticSlowEvent",
+        "SlowHandler",
+        move |id, _at, _ev: Value| {
+            let (calls, release) = (Arc::clone(&route_calls), Arc::clone(&route_release));
+            async move {
+                let call = {
+                    let mut calls = calls.lock().unwrap();
+                    calls.push(id);
+                    calls.len()
+                };
+                if call <= SLOW {
+                    release.acquire().await.unwrap().forget();
+                }
+                if call == 1 {
+                    return Err(AppError::failure("Test.Outbox", "slow and failing"));
+                }
+                Ok(())
+            }
+        },
+    );
+    let wakeup = OutboxWakeupSignal::new();
+    let processor = Arc::new(OutboxProcessor::new(
+        app.pool.clone(),
+        "users",
+        "UsersDbContext",
+        routes,
+        wakeup.clone(),
+        OutboxOptions {
+            max_attempts: 3,
+            retry_delay_seconds: 1,
+            retention_days: 7,
+            workers: 1,
+            dispatch_concurrency: SLOW,
+        },
+        None,
+    ));
+    let workers = processor.spawn();
+    let ids = insert_users_outbox_rows(&app.pool, "SyntheticSlowEvent", MESSAGES as i64).await;
+    wakeup.pulse();
+
+    let count = async |condition: &str| -> i64 {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM users.outbox_messages WHERE id = ANY($1) AND {condition}"
+        )))
+        .bind(&ids)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap()
+    };
+    let deadline = tokio::time::Instant::now() + OUTBOX_WAIT;
+    while count("processed_on_utc IS NOT NULL").await < (MESSAGES - SLOW) as i64 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the slow messages held up the others"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // They are not done and have not failed, and no other worker claims them meanwhile.
+    let leased = "processed_on_utc IS NULL AND attempt_count = 0 \
+                  AND next_attempt_on_utc > now() + interval '2 seconds'";
+    assert_eq!(count(leased).await, SLOW as i64);
+    assert!(processor.is_busy());
+
+    release.add_permits(SLOW);
+    wait_until_processed(&app.pool, &ids).await;
+    for worker in &workers {
+        worker.abort();
+    }
+    assert_eq!(count("attempt_count = 1").await, 1);
+    let calls = calls.lock().unwrap().clone();
+    let failed = calls[0];
+    assert_eq!(calls.len(), MESSAGES + 1);
+    for id in &ids {
+        let times = calls.iter().filter(|call| *call == id).count();
+        assert_eq!(times, if *id == failed { 2 } else { 1 });
+    }
+    app.pool.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
+async fn only_a_stopped_process_gives_up_a_slow_message() {
+    let db = TestDatabase::create("outbox_lease").await;
+    let db_url = db.url.clone();
+    let app = app_with_idle_users_outbox(default_test_config(db_url)).await;
+
+    // Each stands for one process with its own workers.
+    let process = |hangs: bool| {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut routes = OutboxRoutes::default();
+        let route_calls = Arc::clone(&calls);
+        routes.on(
+            "SyntheticSlowEvent",
+            "SlowHandler",
+            move |_id, _at, _ev: Value| {
+                route_calls.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if hangs {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(())
+                }
+            },
+        );
+        let processor = Arc::new(OutboxProcessor::new(
+            app.pool.clone(),
+            "users",
+            "UsersDbContext",
+            routes,
+            OutboxWakeupSignal::new(),
+            OutboxOptions {
+                max_attempts: 3,
+                retry_delay_seconds: 1,
+                retention_days: 7,
+                workers: 1,
+                dispatch_concurrency: 2,
+            },
+            None,
+        ));
+        (processor, calls)
+    };
+    let ids = insert_users_outbox_rows(&app.pool, "SyntheticSlowEvent", 1).await;
+    let (first, first_calls) = process(true);
+    let first_tasks = first.spawn();
+    let deadline = tokio::time::Instant::now() + OUTBOX_WAIT;
+    while sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM users.outbox_messages WHERE id = ANY($1) AND next_attempt_on_utc > now()",
+    )
+    .bind(&ids)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap()
+        == 0
+    {
+        assert!(tokio::time::Instant::now() < deadline, "not leased");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (second, second_calls) = process(false);
+    let second_tasks = second.spawn();
+
+    // Longer than the first lease, so it must have been renewed.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(second_calls.load(Ordering::SeqCst), 0);
+
+    for task in first_tasks {
+        task.abort();
+        let _ = task.await;
+    }
+    first.stop().await;
+    wait_until_processed(&app.pool, &ids).await;
+    assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(second_calls.load(Ordering::SeqCst), 1);
+    for task in second_tasks {
+        task.abort();
+    }
+    app.pool.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn one_outbox_worker_and_one_consumer_handle_events_in_outbox_order() {
     // More than two batches.
     const MESSAGES: usize = 60;
-    let Some(db_url) = test_db_url() else {
-        return;
-    };
-    let _guard = DB_TEST_LOCK.lock().await;
+    let db = TestDatabase::create("outbox_order").await;
+    let db_url = db.url.clone();
     let app = app_with_idle_users_outbox(default_test_config(db_url)).await;
 
     let runtime = create_event_bus(
@@ -3438,6 +3711,10 @@ async fn one_outbox_worker_and_one_consumer_handle_events_in_outbox_order() {
                     Arc::clone(&subscriber_handled),
                 );
                 async move {
+                    // Longer than a worker's patience: the others still wait.
+                    if order.lock().unwrap().is_empty() {
+                        tokio::time::sleep(Duration::from_millis(1200)).await;
+                    }
                     // Recorded after giving way, so two deliveries handled at once could swap.
                     tokio::task::yield_now().await;
                     order.lock().unwrap().push(event.id);

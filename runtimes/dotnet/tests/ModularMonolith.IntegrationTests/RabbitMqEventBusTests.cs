@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
+using DotNet.Testcontainers.Containers;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -8,20 +9,48 @@ using Microsoft.Extensions.Logging;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Exceptions;
 using Testcontainers.RabbitMq;
 using Xunit;
 
 namespace ModularMonolith.IntegrationTests;
 
-/// <summary>Exercises the RabbitMQ transport against a real broker: topic routing, retries and the dead-letter queue.</summary>
-public sealed class RabbitMqEventBusTests : IAsyncLifetime
+/// <summary>
+/// One broker for every test of the class, because a broker takes seconds to start. Each test gets a virtual host of its
+/// own, so that no test sees another's exchange or queues.
+/// </summary>
+public sealed class RabbitMqBroker : IAsyncLifetime
 {
-    private readonly RabbitMqContainer _rabbitMq = new RabbitMqBuilder("rabbitmq:4-management-alpine").Build();
+    public RabbitMqContainer Container { get; } = new RabbitMqBuilder("rabbitmq:4-management-alpine").Build();
+
+    public Task InitializeAsync() => Container.StartAsync();
+
+    public Task DisposeAsync() => Container.DisposeAsync().AsTask();
+
+    public async Task<string> CreateVirtualHostAsync()
+    {
+        Uri server = new(Container.GetConnectionString());
+        string user = server.UserInfo.Split(':')[0];
+        string virtualHost = $"test-{Guid.NewGuid():N}";
+        ExecResult result = await Container.ExecAsync(
+            ["sh", "-c", $"rabbitmqctl add_vhost {virtualHost} && rabbitmqctl set_permissions -p {virtualHost} {user} '.*' '.*' '.*'"]);
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        return new UriBuilder(server) { Path = virtualHost }.Uri.ToString();
+    }
+}
+
+/// <summary>Exercises the RabbitMQ transport against a real broker: topic routing, retries and the dead-letter queue.</summary>
+public sealed class RabbitMqEventBusTests(RabbitMqBroker broker) : IClassFixture<RabbitMqBroker>, IAsyncLifetime
+{
+    private string _connectionString = null!;
 
     public sealed record PingIntegrationEvent(Guid Id, DateTime OccurredOnUtc, string Payload)
         : IntegrationEvent(Id, OccurredOnUtc);
 
     public sealed record PongIntegrationEvent(Guid Id, DateTime OccurredOnUtc)
+        : IntegrationEvent(Id, OccurredOnUtc);
+
+    public sealed record UnsubscribedIntegrationEvent(Guid Id, DateTime OccurredOnUtc)
         : IntegrationEvent(Id, OccurredOnUtc);
 
     public sealed record GatedIntegrationEvent(Guid Id, DateTime OccurredOnUtc, int Number)
@@ -119,9 +148,9 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
             probe.PassGateAsync(integrationEvent.Number, cancellationToken);
     }
 
-    public Task InitializeAsync() => _rabbitMq.StartAsync();
+    public async Task InitializeAsync() => _connectionString = await broker.CreateVirtualHostAsync();
 
-    public Task DisposeAsync() => _rabbitMq.DisposeAsync().AsTask();
+    public Task DisposeAsync() => Task.CompletedTask;
 
     [Fact]
     public async Task RabbitMqTransport_RoutesByTopic_RetriesAndDeadLettersFailingSubscriber()
@@ -159,6 +188,37 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
 
             await bus.PublishAsync(new PongIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow));
             Assert.True(await WaitUntilAsync(() => probe.Pongs.Count == 1));
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Publish_RequiresARouteOnlyForEventsWithSubscribers()
+    {
+        Probe probe = new();
+        using IHost host = BuildHost(probe);
+        await host.StartAsync();
+
+        try
+        {
+            IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+            await bus.PublishAsync(new UnsubscribedIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow));
+            PongIntegrationEvent message = new(Guid.NewGuid(), DateTime.UtcNow);
+
+            await WithChannelAsync(async channel =>
+            {
+                await channel.QueueUnbindAsync("tests.pong", "tests", "pong");
+                PublishException error = await Assert.ThrowsAnyAsync<PublishException>(() => bus.PublishAsync(message));
+                Assert.True(error.IsReturn);
+                await channel.QueueBindAsync("tests.pong", "tests", "pong");
+                return true;
+            });
+
+            await bus.PublishAsync(message);
+            Assert.True(await WaitUntilAsync(() => probe.Pongs.Contains(message.Id)));
         }
         finally
         {
@@ -236,6 +296,57 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
             await WithChannelAsync(channel => channel.QueueDeleteAsync(subscription));
             Assert.Equal(ErrorType.Unavailable, (await bus.RedriveAsync(subscription)).Error.Type);
             Assert.Equal(1, await bus.GetDeadLetterCountAsync(subscription));
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Redrive_WhenTheQueueDisappearsAfterThePassiveCheck_KeepsTheDeadLetter()
+    {
+        const string subscription = "tests.failing-ping";
+        Probe probe = new() { FailuresRemaining = int.MaxValue };
+        using IHost host = BuildHost(probe);
+        await host.StartAsync();
+        try
+        {
+            IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+            using Activity request = new Activity("request").SetIdFormat(ActivityIdFormat.W3C).Start();
+            PingIntegrationEvent message = new(Guid.NewGuid(), DateTime.UtcNow, "keep me");
+            await bus.PublishAsync(message);
+            Assert.True(await WaitUntilAsync(async () => await bus.GetDeadLetterCountAsync(subscription) == 1));
+
+            // Pause the client just before it sends the copy, after it has read the original.
+            TaskCompletionSource publishing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using ManualResetEventSlim resume = new();
+            using ActivityListener listener = new()
+            {
+                ShouldListenTo = source => source.Name == "RabbitMQ.Client.Publisher",
+                Sample = (ref ActivityCreationOptions<ActivityContext> options) =>
+                    options.Parent.TraceId == request.TraceId ? ActivitySamplingResult.AllData : ActivitySamplingResult.None,
+                ActivityStarted = _ =>
+                {
+                    publishing.TrySetResult();
+                    resume.Wait(TimeSpan.FromSeconds(15));
+                }
+            };
+            ActivitySource.AddActivityListener(listener);
+            Task<Result<int>> redrive = bus.RedriveAsync(subscription);
+            try
+            {
+                await publishing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await WithChannelAsync(channel => channel.QueueDeleteAsync(subscription));
+            }
+            finally
+            {
+                resume.Set();
+            }
+
+            Assert.Equal(ErrorType.Unavailable, (await redrive).Error.Type);
+            Assert.True(await WaitUntilAsync(async () => await bus.GetDeadLetterCountAsync(subscription) == 1));
+            Assert.Equal(message.Id.ToString(), (await PeekAsync($"{subscription}.dead-letter")).MessageId);
         }
         finally
         {
@@ -334,7 +445,9 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
             await bus.PublishAsync(new GatedIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow, 1));
             Assert.True(await WaitUntilAsync(() => probe.InsideGate == 1));
 
-            Assert.Equal(0, (await _rabbitMq.ExecAsync(["rabbitmqctl", "close_all_connections", "test"])).ExitCode);
+            string virtualHost = new Uri(_connectionString).AbsolutePath.TrimStart('/');
+            Assert.Equal(0, (await broker.Container.ExecAsync(
+                ["rabbitmqctl", "close_all_connections", "--vhost", virtualHost, "test"])).ExitCode);
 
             // The handler finishes, but its delivery can no longer be acked, so the broker hands the message out again.
             probe.OpenGate();
@@ -422,7 +535,7 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
 
     private async Task<T> WithChannelAsync<T>(Func<IChannel, Task<T>> action)
     {
-        ConnectionFactory factory = new() { Uri = new Uri(_rabbitMq.GetConnectionString()) };
+        ConnectionFactory factory = new() { Uri = new Uri(_connectionString) };
         await using IConnection connection = await factory.CreateConnectionAsync();
         await using IChannel channel = await connection.CreateChannelAsync();
         return await action(channel);
@@ -446,7 +559,7 @@ public sealed class RabbitMqEventBusTests : IAsyncLifetime
         configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["EventBus:Transport"] = "RabbitMq",
-            ["EventBus:RabbitMq:ConnectionString"] = _rabbitMq.GetConnectionString(),
+            ["EventBus:RabbitMq:ConnectionString"] = _connectionString,
             ["EventBus:RabbitMq:Exchange"] = "tests",
             ["EventBus:MaxDeliveryAttempts"] = "2",
             ["EventBus:InitialRetryDelayMs"] = "10",

@@ -36,36 +36,14 @@ func (h *RestockItemHandler) Handle(ctx context.Context, cmd RestockItemCommand)
 		return domain.FailureUnit(verr), nil
 	}
 
-	var outRes domain.Result[struct{}]
-	err := h.db.ExecuteInTx(ctx, func(txCtx context.Context) error {
-		locked, err := h.db.GetStockItemsForUpdate(txCtx, []uuid.UUID{cmd.ProductID})
-		if err != nil {
-			return err
-		}
-		item := locked[cmd.ProductID]
-		if item == nil {
-			outRes = domain.FailureUnit(invdomain.ErrStockItemNotFound(cmd.ProductID))
-			return nil
-		}
-
-		mvRes := item.Restock(cmd.Quantity, cmd.Reference, h.clock.NowUTC())
-		if mvRes.IsFailure() {
-			outRes = domain.FailureUnit(mvRes.Error())
-			return nil
-		}
-		mv := mvRes.Value()
-		if err := h.db.SaveStockMutation(txCtx, item, &mv); err != nil {
-			return err
-		}
-		outRes = domain.SuccessUnit()
-		return nil
+	return h.db.ChangeStockItem(ctx, cmd.ProductID, func(item *invdomain.StockItem) domain.Result[invdomain.StockMovement] {
+		return item.Restock(cmd.Quantity, cmd.Reference, h.clock.NowUTC())
 	})
-	return outRes, err
 }
 
 type restockRequest struct {
-	Quantity  int32   `json:"quantity"`
-	Reference *string `json:"reference"`
+	Quantity  int32  `json:"quantity"`
+	Reference string `json:"reference"`
 }
 
 func RestockItemEndpoint(h *RestockItemHandler) http.HandlerFunc {
@@ -79,19 +57,7 @@ func RestockItemEndpoint(h *RestockItemHandler) http.HandlerFunc {
 			web.WriteProblem(w, verr)
 			return
 		}
-		ref := ""
-		if req.Reference != nil {
-			ref = *req.Reference
-		}
-		res, err := h.Handle(r.Context(), RestockItemCommand{ProductID: productID, Quantity: int(req.Quantity), Reference: ref})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+		res, err := h.Handle(r.Context(), RestockItemCommand{ProductID: productID, Quantity: int(req.Quantity), Reference: req.Reference})
+		web.WriteNoContent(w, res, err)
 	}
 }

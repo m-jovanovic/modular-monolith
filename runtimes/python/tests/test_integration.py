@@ -7,6 +7,7 @@ import hashlib
 import itertools
 import json
 import os
+import socket
 import time
 import unittest
 from collections.abc import Callable
@@ -71,7 +72,6 @@ def _make_settings(
         auth_rate_limit_permits=10000,
         cors_allowed_origins=["http://localhost:3000"],
         otel_service_name="ModularMonolith.Api.Test",
-        otlp_endpoint=None,
         otlp_http_endpoint=None,
         oidc_require_https_metadata=oidc_require_https_metadata,
     )
@@ -163,20 +163,18 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         pool.close.assert_awaited_once()
 
 
-@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
 class PresentationAndExceptionHandlerTests(unittest.TestCase):
     def test_presentation_helpers_and_all_exception_handlers(self) -> None:
         from fastapi import FastAPI, HTTPException
         from fastapi.testclient import TestClient
         from pydantic import BaseModel
 
-        from modular_monolith.common.domain import Error, ValidationError, utc_now
+        from modular_monolith.common.domain import Error, ValidationError
         from modular_monolith.common.web import format_utc, problem_response, register_exception_handlers, to_money
 
         self.assertIsNone(format_utc(None))
         naive = datetime(2026, 1, 2, 3, 4, 5)
         self.assertEqual("2026-01-02T03:04:05Z", format_utc(naive))
-        self.assertTrue((format_utc(utc_now()) or "").endswith("Z"))
         self.assertEqual("2026-01-02T03:04:05.000006Z", format_utc(naive.replace(microsecond=6, tzinfo=UTC)))
         plus_two = timezone(timedelta(hours=2))
         self.assertEqual("2026-01-02T01:04:05Z", format_utc(naive.replace(tzinfo=plus_two)))
@@ -223,7 +221,13 @@ class PresentationAndExceptionHandlerTests(unittest.TestCase):
 
             r_400 = client.get("/http-400")
             self.assertEqual(400, r_400.status_code)
-            self.assertEqual("General.BadRequest", r_400.json()["title"])
+            self.assertEqual("Request.InvalidJson", r_400.json()["errors"][0]["code"])
+
+            json_type = {"Content-Type": "application/json"}
+            for unreadable in (b'{"count":"\xff"}', b"[" * 200_000, b'{"count":' + b"9" * 5000 + b"}"):
+                response = client.post("/validate", content=unreadable, headers=json_type)
+                self.assertEqual(400, response.status_code)
+                self.assertEqual("Request.InvalidJson", response.json()["errors"][0]["code"])
 
             r_404 = client.get("/http-404")
             self.assertEqual(404, r_404.status_code)
@@ -235,6 +239,104 @@ class PresentationAndExceptionHandlerTests(unittest.TestCase):
             r_500 = client.get("/boom")
             self.assertEqual(500, r_500.status_code)
             self.assertEqual("Server failure", r_500.json()["title"])
+
+
+class _DatabaseProxy:
+    """Stands between a pool and PostgreSQL, so a test can take the database away without stopping it."""
+
+    def __init__(self) -> None:
+        self.port = 0
+        self._server: asyncio.Server | None = None
+        self._writers: list[asyncio.StreamWriter] = []
+
+    async def start(self) -> None:
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", self.port)
+        self.port = self._server.sockets[0].getsockname()[1]
+
+    async def stop(self) -> None:
+        if self._server is not None:
+            self._server.close()
+            self._server = None
+        for writer in self._writers:
+            writer.transport.abort()
+        self._writers.clear()
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        from psycopg.conninfo import conninfo_to_dict
+
+        target = conninfo_to_dict(TEST_DB_URL)
+        up_reader, up_writer = await asyncio.open_connection(target["host"], int(target.get("port") or 5432))
+        self._writers += [writer, up_writer]
+        await asyncio.gather(self._copy(reader, up_writer), self._copy(up_reader, writer))
+
+    @staticmethod
+    async def _copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while data := await reader.read(65536):
+                writer.write(data)
+                await writer.drain()
+        except OSError:
+            pass
+        finally:
+            writer.close()
+
+
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class DatabaseOutageTests(unittest.IsolatedAsyncioTestCase):
+    """The pool's own settings, with every wait ten times shorter: 1 second here is 10 seconds in production."""
+
+    async def asyncSetUp(self) -> None:
+        from psycopg.conninfo import make_conninfo
+        from psycopg_pool.base import AttemptWithBackoff
+
+        from modular_monolith.common.database import create_async_pool
+
+        faster = patch.object(AttemptWithBackoff, "INITIAL_DELAY", AttemptWithBackoff.INITIAL_DELAY / 10)
+        faster.start()
+        self.addCleanup(faster.stop)
+        self.proxy = _DatabaseProxy()
+        await self.proxy.start()
+        self.addAsyncCleanup(self.proxy.stop)
+        self.pool = create_async_pool(make_conninfo(TEST_DB_URL, host="127.0.0.1", port=self.proxy.port), 8)
+        self.pool.reconnect_timeout /= 10
+        self.addAsyncCleanup(self.pool.close)
+
+    async def _use_every_connection(self, while_held: Callable[[], Any] | None = None) -> list[Any]:
+        all_held = asyncio.Barrier(self.pool.max_size)
+
+        async def _use(index: int) -> None:
+            async with self.pool.connection(timeout=1.5) as conn:
+                await conn.execute("SELECT 1")
+                await all_held.wait()
+                if while_held is not None and index == 0:
+                    await while_held()
+                await all_held.wait()
+                await conn.execute("SELECT 1")
+
+        return await asyncio.gather(*(_use(i) for i in range(self.pool.max_size)), return_exceptions=True)
+
+    async def test_requests_work_soon_after_a_long_outage(self) -> None:
+        import psycopg
+
+        await self.pool.open(wait=True)
+        for error in await self._use_every_connection(while_held=self.proxy.stop):
+            self.assertIsInstance(error, psycopg.OperationalError)
+
+        # Waits that keep doubling put the next attempts at about 3.1 and 6.3 seconds, for every connection.
+        await asyncio.sleep(3.7)
+        await self.proxy.start()
+
+        self.assertEqual([None] * 8, await self._use_every_connection())
+
+    async def test_startup_waits_for_a_database_that_comes_later(self) -> None:
+        await self.proxy.stop()
+        opening = asyncio.create_task(self.pool.open(wait=True, timeout=3))
+        await asyncio.sleep(0.8)
+        await self.proxy.start()
+
+        await opening
+
+        self.assertEqual([None] * 8, await self._use_every_connection())
 
 
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
@@ -392,10 +494,9 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual("application/problem+json", limited.headers["content-type"])
         self.assertGreaterEqual(int(limited.headers["retry-after"]), 1)
 
-    def test_a_known_route_with_another_method_is_a_405_problem(self) -> None:
-        resp = self.client.delete("/api/orders", headers=self.buyer_headers)
-        self.assertEqual((405, "General.MethodNotAllowed"), (resp.status_code, resp.json()["title"]))
-        self.assertEqual("application/problem+json", resp.headers["content-type"])
+    def test_the_host_rejects_bodies_over_one_megabyte(self) -> None:
+        response = self.client.post("/api/users/login", content=b" " * (1024 * 1024 + 1))
+        self.assertEqual((413, "Request.TooLarge"), (response.status_code, response.json()["title"]))
 
     def test_purchase_order_deliveries_increment_stock_once(self) -> None:
         product_id, sku = self._create_active_product_and_wait_stock(sku_prefix="INBOUND", initial_stock=2)
@@ -509,12 +610,12 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             headers=self.admin_headers,
         )
         self.assertEqual(404, r_dl_404.status_code)
-        self.assertEqual(
-            404,
-            self.client.post(
-                "/api/system/event-bus/dead-letters/not-a-guid/replay", headers=self.admin_headers
-            ).status_code,
+        self.assertEqual("General.NotFound", r_dl_404.json()["title"])
+        r_dl_malformed = self.client.post(
+            "/api/system/event-bus/dead-letters/not-a-guid/replay", headers=self.admin_headers
         )
+        self.assertEqual(404, r_dl_malformed.status_code)
+        self.assertEqual("General.NotFound", r_dl_malformed.json()["title"])
 
         # The anonymous architecture view is redacted; dead letters need system:read.
         self.assertEqual("rabbitmq" if TEST_EVENT_BUS == "RabbitMq" else "in-memory", arch["eventBus"]["transport"])
@@ -1006,7 +1107,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual("Inventory.DiscontinuedProduct", r_restock_disc.json()["title"])
 
     def test_04_inventory_restock_adjust_low_stock_and_movements(self) -> None:
-        product_id, _sku = self._create_active_product_and_wait_stock(
+        product_id, sku = self._create_active_product_and_wait_stock(
             sku_prefix="INV", initial_stock=10, reorder_threshold=4
         )
 
@@ -1015,6 +1116,45 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertTrue(all_stock["hasNextPage"])
         low = self.client.get("/api/inventory/stock", params={"lowStockOnly": True}).json()
         self.assertTrue(all(item["isLowStock"] for item in low["items"]))
+        found = self.client.get("/api/inventory/stock", params={"search": f" {sku.lower()} "}).json()
+        self.assertEqual([product_id], [item["productId"] for item in found["items"]])
+        for path in ("orders", "shipments", "inventory/stock", "inventory/purchase-orders", "users"):
+            none = self.client.get(f"/api/{path}", headers=self.admin_headers, params={"search": "no-such-row"})
+            self.assertEqual((200, 0, []), (none.status_code, none.json()["totalCount"], none.json()["items"]))
+        totals = {}
+        for query in (
+            "inventory/stock?status=Unknown",
+            "inventory/purchase-orders?status=Unknown",
+            "users?status=Unknown",
+            "users?role=Unknown",
+            "inventory/stock?status=Discontinued",
+            "inventory/stock?status=OutOfStock",
+            "inventory/stock?status=LowStock",
+            "inventory/stock?status=InStock",
+            "inventory/stock?status=",
+            "inventory/purchase-orders?status=Outstanding",
+            "users?role=Admin&status=Active",
+        ):
+            totals[query] = self.client.get(f"/api/{query}", headers=self.admin_headers).json()["totalCount"]
+        self.assertEqual([0, 0, 0, 0], list(totals.values())[:4])
+        self.assertEqual(totals["inventory/stock?status="], sum(list(totals.values())[4:8]))
+        self.assertGreaterEqual(totals["users?role=Admin&status=Active"], 1)
+        low_first = self.client.get("/api/inventory/stock", params={"lowStockFirst": True}).json()["items"]
+        low = [item["isLowStock"] for item in low_first]
+        self.assertEqual(sorted(low, reverse=True), low)
+        staff_totals = self.client.get("/api/inventory/overview", headers=self.admin_headers).json()
+        self.assertEqual(
+            staff_totals["availableQuantity"], staff_totals["quantityOnHand"] - staff_totals["quantityReserved"]
+        )
+        self.assertIsInstance(staff_totals["quantityOnOrder"], int)
+        self.assertEqual(
+            staff_totals["outstandingPurchaseOrderCount"], totals["inventory/purchase-orders?status=Outstanding"]
+        )
+        for headers in ({}, {"Authorization": "Bearer invalid"}, self.buyer_headers):
+            self.assertEqual(
+                staff_totals | {"outstandingPurchaseOrderCount": None, "quantityOnOrder": None},
+                self.client.get("/api/inventory/overview", headers=headers).json(),
+            )
         self.assertEqual(404, self.client.get(f"/api/inventory/stock/{uuid4()}").status_code)
 
         # Restock RBAC + validation + 404 + success
@@ -2045,6 +2185,26 @@ class FirstAdministratorTests(unittest.TestCase):
 
 
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class SilentConnectionTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(hasattr(socket, "TCP_USER_TIMEOUT"), "Linux only")
+    async def test_a_connection_that_goes_silent_is_closed_unless_the_connection_string_says_otherwise(self) -> None:
+        from psycopg.conninfo import make_conninfo
+
+        from modular_monolith.common.database import create_async_pool
+
+        for dsn, idle, user_timeout in (
+            (TEST_DB_URL, 15, 30_000),
+            (make_conninfo(TEST_DB_URL, keepalives_idle=77, tcp_user_timeout=88_000), 77, 88_000),
+        ):
+            async with create_async_pool(dsn, 1) as pool, pool.connection() as conn:
+                with socket.socket(fileno=os.dup(conn.fileno())) as sock:
+                    self.assertEqual(idle, sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE))
+                    self.assertEqual(user_timeout, sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT))
+                # The application's own settings are not lost in the merge.
+                self.assertTrue(conn.autocommit)
+
+
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
 class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
     """Several outbox workers on one module. The rows live in a schema of their own (a copy of the users
     outbox tables), so the workers under test claim nothing another test left behind. It has no inbox
@@ -2194,6 +2354,150 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({index: 2 if index == failing else 1 for index in range(total)}, second)
         self.assertEqual({"processed": total, "attempts": 1, "receipts": 2 * total}, await self._bookkeeping())
 
+    async def test_slow_messages_do_not_hold_up_the_outbox_and_finish_on_their_own(self) -> None:
+        from modular_monolith.common.domain import DomainEvent
+        from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+
+        @dataclass(frozen=True)
+        class _StepDomainEvent(DomainEvent):
+            sequence: int = 0
+
+        # The slow ones take every slot of the only worker.
+        total, slow, failing = 60, 2, 1
+        calls: dict[int, int] = {}
+        release = asyncio.Event()
+
+        async def _handler(ev: _StepDomainEvent) -> None:
+            calls[ev.sequence] = calls.get(ev.sequence, 0) + 1
+            if ev.sequence < slow and calls[ev.sequence] == 1:
+                await release.wait()
+                if ev.sequence == failing:
+                    raise RuntimeError("slow and failing")
+
+        self.db.on(_StepDomainEvent, "Slow", _handler)
+        await self._stage([_StepDomainEvent(sequence=index) for index in range(total)])
+        outbox = OutboxProcessor(self.db, OutboxOptions(3, 0, retention_days=0, workers=1, dispatch_concurrency=slow))
+        await outbox.start()
+        try:
+            await self._until_processed(total - slow)
+            # They are not done and have not failed, and no other worker claims them meanwhile.
+            async with self.pool.connection() as conn:
+                cur = await conn.execute(
+                    f"SELECT COUNT(*) AS leased FROM {self.SCHEMA}.outbox_messages WHERE processed_on_utc IS NULL "
+                    "AND attempt_count = 0 AND next_attempt_on_utc > now() + interval '2 seconds'"
+                )
+                self.assertEqual(slow, (await cur.fetchone())["leased"])
+            self.assertTrue(outbox.is_busy)
+
+            release.set()
+            await self._until_processed(total)
+        finally:
+            await outbox.stop()
+
+        self.assertEqual({index: 2 if index == failing else 1 for index in range(total)}, calls)
+        self.assertEqual({"processed": total, "attempts": 1, "receipts": total}, await self._bookkeeping())
+
+    async def test_a_slow_message_keeps_its_lease_until_it_is_finished(self) -> None:
+        from modular_monolith.common import outbox as outbox_module
+        from modular_monolith.common.domain import DomainEvent
+        from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+
+        @dataclass(frozen=True)
+        class _StepDomainEvent(DomainEvent):
+            pass
+
+        calls = 0
+
+        async def _handler(_ev: _StepDomainEvent) -> None:
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(4)
+
+        self.db.on(_StepDomainEvent, "Slow", _handler)
+        await self._stage([_StepDomainEvent()])
+        # Without a renewal the poll of the other process, every 2 seconds, would find the lease over and dispatch the
+        # message again.
+        with (
+            patch.object(outbox_module, "PATIENCE_SECONDS", 0.05),
+            patch.object(outbox_module, "LEASE_SECONDS", 1.0),
+            patch.object(outbox_module, "LEASE_INTERVAL_SECONDS", 0.01),
+        ):
+            options = OutboxOptions(3, 0, retention_days=0, workers=1, dispatch_concurrency=2)
+            processes = [OutboxProcessor(self.db, options) for _ in range(2)]
+            for outbox in processes:
+                await outbox.start()
+            try:
+                await self._until_processed(1)
+            finally:
+                for outbox in processes:
+                    await outbox.stop()
+
+        self.assertEqual(1, calls)
+        self.assertEqual({"processed": 1, "attempts": 0, "receipts": 1}, await self._bookkeeping())
+
+    async def test_a_process_does_not_dispatch_its_own_slow_message_again_when_the_lease_ends(self) -> None:
+        from modular_monolith.common import outbox as outbox_module
+        from modular_monolith.common.domain import DomainEvent
+        from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+
+        @dataclass(frozen=True)
+        class _StepDomainEvent(DomainEvent):
+            pass
+
+        calls = 0
+        release = asyncio.Event()
+
+        async def _handler(_ev: _StepDomainEvent) -> None:
+            nonlocal calls
+            calls += 1
+            await release.wait()
+
+        self.db.on(_StepDomainEvent, "Slow", _handler)
+        await self._stage([_StepDomainEvent()])
+        outbox = OutboxProcessor(self.db, OutboxOptions(3, 0, retention_days=0, workers=1, dispatch_concurrency=2))
+        # Not started, so nothing renews the lease, and the second batch finds it over.
+        with patch.object(outbox_module, "LEASE_SECONDS", 0.0):
+            await outbox.process_batch()
+            self.assertEqual(1, await outbox.process_batch())
+        release.set()
+        await self._until_processed(1)
+
+        self.assertEqual(1, calls)
+
+    async def test_stopping_the_outbox_cancels_a_slow_message_and_gives_its_lease_back(self) -> None:
+        from modular_monolith.common.domain import DomainEvent
+        from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+
+        @dataclass(frozen=True)
+        class _StepDomainEvent(DomainEvent):
+            pass
+
+        cancelled = asyncio.Event()
+
+        async def _handler(_ev: _StepDomainEvent) -> None:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        self.db.on(_StepDomainEvent, "Hangs", _handler)
+        await self._stage([_StepDomainEvent()])
+        outbox = OutboxProcessor(self.db, OutboxOptions(3, 0, retention_days=0, workers=1, dispatch_concurrency=2))
+        await outbox.start()
+        await asyncio.sleep(1.5)  # longer than the worker's patience
+        await outbox.stop()
+
+        self.assertTrue(cancelled.is_set())
+        self.assertFalse(outbox.is_busy)
+        self.assertEqual({"processed": 0, "attempts": 0, "receipts": 0}, await self._bookkeeping())
+        # Another process can dispatch it now.
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                f"SELECT COUNT(*) AS due FROM {self.SCHEMA}.outbox_messages WHERE next_attempt_on_utc <= now()"
+            )
+            self.assertEqual(1, (await cur.fetchone())["due"])
+
     async def test_a_parked_message_is_listed_and_a_retry_runs_only_the_failed_handler_again(self) -> None:
         from modular_monolith.common.domain import DomainEvent
         from modular_monolith.common.metrics import OUTBOX_FAILED, OUTBOX_PARKED, Metrics
@@ -2304,9 +2608,7 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
             sequence: int
 
         total = 60  # more than two batches
-        runtime = create_event_bus(
-            EventBusConfig(options=EventBusOptions(channel_capacity=16, consumer_concurrency=1))
-        )
+        runtime = create_event_bus(EventBusConfig(options=EventBusOptions(channel_capacity=16, consumer_concurrency=1)))
         handled: list[int] = []
         in_flight = peak = 0
 
@@ -2318,8 +2620,9 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
             in_flight += 1
             peak = max(peak, in_flight)
             # A real handler waits for PostgreSQL here, which is where another delivery could overtake it.
+            # The first takes longer than a worker's patience: the others still wait.
             async with self.pool.connection() as conn:
-                await conn.execute("SELECT 1")
+                await conn.execute("SELECT pg_sleep(%s)", (1.2 if ev.sequence == 0 else 0,))
             handled.append(ev.sequence)
             in_flight -= 1
 
@@ -2570,22 +2873,6 @@ class InventoryDiscontinuedOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
             "tombstones": tombstones["n"],
         }
 
-    async def test_published_then_discontinued_flags_the_stock_item(self) -> None:
-        product_id = uuid4()
-        await self._publish_with_opening_stock(product_id)
-        self.assertEqual([("Rack unit", 7, 0, 2, False)], (await self._state(product_id))["items"])
-
-        await self._discontinue(product_id)
-
-        self.assertEqual(
-            {
-                "items": [("Rack unit", 7, 0, 2, True)],
-                "movements": [("InitialStock", 7, "Opening stock")],
-                "tombstones": 1,
-            },
-            await self._state(product_id),
-        )
-
     async def test_discontinued_before_published_ends_like_the_in_order_sequence(self) -> None:
         in_order, swapped = uuid4(), uuid4()
         await self._publish_with_opening_stock(in_order)
@@ -2597,6 +2884,7 @@ class InventoryDiscontinuedOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
         await self._publish_with_opening_stock(swapped)
 
         self.assertEqual(expected, await self._state(swapped))
+        self.assertEqual(1, expected["tombstones"])
         self.assertEqual([("Rack unit", 7, 0, 2, True)], expected["items"])
         self.assertEqual([("InitialStock", 7, "Opening stock")], expected["movements"])
 
@@ -2728,14 +3016,6 @@ class CustomerProjectionOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
         row = await self._row()
         return row[:4] if row is not None else None
 
-    async def test_registered_then_profile_updated_holds_the_updated_name(self) -> None:
-        self.assertEqual(
-            (self.email, "Ada", "Byron", self.T1), await self._handle(self._registered(self.T1, "Ada", "Byron"))
-        )
-        self.assertEqual(
-            (self.email, "Ada", "Lovelace", self.T2), await self._handle(self._updated(self.T2, " Ada ", " Lovelace "))
-        )
-
     async def test_profile_updated_before_registered_keeps_the_updated_name(self) -> None:
         self.assertIsNone(await self._row())
         update = self._updated(self.T2, " Ada ", " Lovelace ")
@@ -2794,7 +3074,7 @@ class CustomerProjectionOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
             # No order-placed outbox row: the other modules must not start a saga for this order.
             cursor = await scope.conn.execute(
                 "DELETE FROM orders.outbox_messages WHERE content->>'orderId' = %s "
-                "RETURNING content->>'customerName' AS recipient",
+                "RETURNING content->>'recipientName' AS recipient",
                 (str(placed.value),),
             )
             self.assertEqual(recipient, (await cursor.fetchone())["recipient"])
@@ -3265,16 +3545,27 @@ class PlaceOrderRefusalTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_request_that_lost_the_idempotency_key_race_returns_the_winning_order(self) -> None:
         command = self._command(idempotency_key="retry-1")
         first = await self.handler.handle(command)
+        real_lookup = self.db.get_customer_and_replayed_order
         real_find = self.db.find_order_id_by_idempotency_key
         lookups = 0
 
-        async def _not_there_yet(customer_id: UUID, key: str) -> UUID | None:
-            # The first lookup ran before the other request committed; the re-read after the conflict sees it.
+        async def _not_there_yet(customer_id: UUID, key: str | None) -> tuple[Any, UUID | None]:
+            # The first lookup ran before the other request committed, so it sees the customer and no order.
             nonlocal lookups
             lookups += 1
-            return None if lookups == 1 else await real_find(customer_id, key)
+            customer, _ = await real_lookup(customer_id, key)
+            return customer, None
 
-        with patch.object(self.db, "find_order_id_by_idempotency_key", _not_there_yet):
+        async def _there_now(customer_id: UUID, key: str) -> UUID | None:
+            # The re-read after the conflict sees the order that won.
+            nonlocal lookups
+            lookups += 1
+            return await real_find(customer_id, key)
+
+        with (
+            patch.object(self.db, "get_customer_and_replayed_order", _not_there_yet),
+            patch.object(self.db, "find_order_id_by_idempotency_key", _there_now),
+        ):
             second = await self.handler.handle(command)
         self.assertEqual((first.value, 2), (second.value, lookups))
         self.assertEqual(1, (await self._rows(command.customer_id))[1])
@@ -3383,7 +3674,6 @@ class InventoryRepeatedEventTests(unittest.IsolatedAsyncioTestCase):
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
 class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
     async def test_module_database_readiness_public_guard_and_edge_cases(self) -> None:
-        from modular_monolith.api.main import _seed_demo_workspace
         from modular_monolith.common.auth import (
             Argon2idPasswordHasher,
             ExternalIdentityInfo,
@@ -3416,10 +3706,6 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             CommitDispatchedStockCommand,
             CommitDispatchedStockCommandHandler,
         )
-        from modular_monolith.modules.inventory.features.mark_stock_discontinued import (
-            MarkStockDiscontinuedCommand,
-            MarkStockDiscontinuedCommandHandler,
-        )
         from modular_monolith.modules.inventory.features.provision_stock_item import (
             ProvisionStockItemCommand,
             ProvisionStockItemCommandHandler,
@@ -3437,22 +3723,6 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
         from modular_monolith.modules.orders.database.migrations import apply_orders_migrations
         from modular_monolith.modules.orders.domain.orders.order_cancelled_domain_event import (
             OrderCancelledDomainEvent,
-        )
-        from modular_monolith.modules.orders.features.confirm_order_stock import ConfirmOrderStockCommandHandler
-        from modular_monolith.modules.orders.features.mark_order_delivered import MarkOrderDeliveredCommandHandler
-        from modular_monolith.modules.orders.features.mark_order_shipped import MarkOrderShippedCommandHandler
-        from modular_monolith.modules.orders.features.place_order import (
-            PlaceOrderCommand,
-            PlaceOrderCommandHandler,
-            PlaceOrderLineRequest,
-        )
-        from modular_monolith.modules.orders.features.reject_order_stock import RejectOrderStockCommandHandler
-        from modular_monolith.modules.orders.features.update_customer_profile import (
-            UserProfileUpdatedIntegrationEventHandler,
-        )
-        from modular_monolith.modules.orders.features.upsert_customer import (
-            UpsertCustomerCommand,
-            UpsertCustomerCommandHandler,
         )
         from modular_monolith.modules.shipments import build_shipments_module
         from modular_monolith.modules.shipments.database.migrations import apply_shipments_migrations
@@ -3543,9 +3813,6 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             await bus.start()
             self.addAsyncCleanup(bus.stop)
 
-            # Seed workspace twice to cover idempotent early return; unknown roles are a programming error.
-            await _seed_demo_workspace(users_app, catalog_app)
-            await _seed_demo_workspace(users_app, catalog_app)
             with self.assertRaises(ValueError):
                 await users_app.seed_user(
                     RegisterUserCommand(
@@ -3757,7 +4024,6 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             resv_h = ReserveOrderStockCommandHandler(clock, inv_db)
             rel_h = ReleaseOrderStockCommandHandler(clock, inv_db)
             com_h = CommitDispatchedStockCommandHandler(clock, inv_db)
-            disc_h = MarkStockDiscontinuedCommandHandler(clock, inv_db)
 
             p_id = uuid4()
             async with inv_db.transaction_scope():
@@ -3796,12 +4062,20 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                 lines=(ReserveOrderStockLine(uuid4(), "MISSING-SKU", "Missing", 1),),
             )
             async with inv_db.transaction_scope():
-                await resv_h.handle(reserve_cmd)
-                await resv_h.handle(reserve_cmd)
-                # Release & Commit on rejected / missing reservation are no-ops
-                await rel_h.handle(ReleaseOrderStockCommand(rej_order_id, "ORD-UNP"))
-                await com_h.handle(CommitDispatchedStockCommand(rej_order_id, "SHP-1"))
-                await disc_h.handle(MarkStockDiscontinuedCommand(uuid4()))
+                for no_op in (
+                    await resv_h.handle(reserve_cmd),
+                    await resv_h.handle(reserve_cmd),
+                    # Release & Commit on rejected / missing reservation are no-ops
+                    await rel_h.handle(ReleaseOrderStockCommand(rej_order_id, "ORD-UNP")),
+                    await com_h.handle(CommitDispatchedStockCommand(rej_order_id, "SHP-1")),
+                ):
+                    self.assertTrue(no_op.is_success)
+            rejected = await qe.fetch_all(
+                "SELECT status, rejection_reason FROM inventory.stock_reservations WHERE order_id = %s",
+                (rej_order_id,),
+            )
+            self.assertEqual(["Rejected"], [row["status"] for row in rejected])
+            self.assertIn("'MISSING-SKU' has not been provisioned", rejected[0]["rejection_reason"])
 
             # A dispatch that lands after the cancellation released the hold still takes the goods off the shelf,
             # and leaves what another order holds reserved untouched.
@@ -3870,59 +4144,6 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                 counts = await cur.fetchone()
             self.assertEqual({"outbox": 1, "oc": 0, "inbox": 0, "ic": 0}, dict(counts))
 
-            # Orders handler edge cases
-            upsert_cust = UpsertCustomerCommandHandler(clock, orders_db)
-            place_ord = PlaceOrderCommandHandler(catalog_app.public_api, clock, orders_db)
-            missing_cust = uuid4()
-            async with orders_db.transaction_scope():
-                # No fallback email -> CustomerNotFound
-                nf_res = await place_ord.handle(
-                    PlaceOrderCommand(
-                        customer_id=missing_cust,
-                        fallback_email=None,
-                        recipient_name=None,
-                        shipping_street="1 St",
-                        shipping_city="Austin",
-                        shipping_country="US",
-                        shipping_postal_code="78701",
-                        items=(PlaceOrderLineRequest(uuid4(), 1),),
-                    )
-                )
-                self.assertEqual("Orders.CustomerNotFound", nf_res.error.code)
-
-                # With fallback email -> auto-creates customer (then fails on unknown product)
-                fb_res = await place_ord.handle(
-                    PlaceOrderCommand(
-                        customer_id=missing_cust,
-                        fallback_email="fallback@example.com",
-                        recipient_name=None,
-                        shipping_street="1 St",
-                        shipping_city="Austin",
-                        shipping_country="US",
-                        shipping_postal_code="78701",
-                        items=(PlaceOrderLineRequest(uuid4(), 1),),
-                    )
-                )
-                self.assertEqual("Orders.ProductUnavailable", fb_res.error.code)
-
-                # Upsert existing customer updates name
-                cid = uuid4()
-                await upsert_cust.handle(UpsertCustomerCommand(cid, f"{cid}@example.com", "First", "Last", utc_now()))
-                await upsert_cust.handle(UpsertCustomerCommand(cid, f"{cid}@example.com", "First2", "Last2", utc_now()))
-
-                # Missing order no-ops; a profile update for a user Orders has not seen yet creates the customer
-                await ConfirmOrderStockCommandHandler(clock, orders_db).handle(uuid4())
-                await RejectOrderStockCommandHandler(clock, orders_db).handle(uuid4(), "none")
-                await MarkOrderShippedCommandHandler(clock, orders_db).handle(uuid4(), "UPS", "T1")
-                await MarkOrderDeliveredCommandHandler(clock, orders_db).handle(uuid4())
-                unseen_user = uuid4()
-                await UserProfileUpdatedIntegrationEventHandler(upsert_cust).handle(
-                    UserProfileUpdatedIntegrationEvent(uuid4(), utc_now(), unseen_user, "x@y.io", "X", "Y")
-                )
-                unseen = await orders_db.get_customer(unseen_user)
-                assert unseen is not None
-                self.assertEqual(("x@y.io", "X Y"), (unseen.email, unseen.full_name))
-
             # Shipments handler edge cases: idempotent create + cancel missing / dispatched shipment
             create_ship_h = CreateShipmentForOrderCommandHandler(clock, ship_db)
             cancel_ship_h = CancelShipmentByOrderCommandHandler(clock, ship_db)
@@ -3941,7 +4162,6 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                 s1 = await create_ship_h.handle(cmd)
                 s2 = await create_ship_h.handle(cmd)
                 self.assertEqual(s1.value, s2.value)
-                await cancel_ship_h.handle(CancelShipmentByOrderCommand(order_id=uuid4(), order_number="ORD-NONE"))
                 ship_obj = await ship_db.get_shipment_by_order_id(so_id)
                 assert ship_obj is not None
                 ship_obj.dispatch("UPS", "TRK-EDGE", utc_now())

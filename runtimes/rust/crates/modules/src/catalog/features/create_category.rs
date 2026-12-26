@@ -56,7 +56,7 @@ impl CreateCategoryHandler {
             return Err(CatalogErrors::category_slug_exists());
         }
 
-        let category = Category::create(&slug, &cmd.name, &cmd.description, clock.utc_now())?;
+        let category = Category::create(&slug, &cmd.name, &cmd.description, clock.utc_now());
         db.insert_category(&category).await?;
         Ok(category.id)
     }
@@ -76,11 +76,9 @@ pub(crate) async fn create_category(
     State(module): State<Arc<CatalogModule>>,
     auth: Option<Extension<AuthOutcome>>,
     ApiJson(req): ApiJson<CreateCategoryRequest>,
-) -> Response {
-    if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), PERM_MODIFY_CATALOG) {
-        return resp;
-    }
-    match CreateCategoryHandler::handle(
+) -> Result<Response, Response> {
+    require_permission(auth.as_ref().map(|e| &e.0), PERM_MODIFY_CATALOG)?;
+    let id = CreateCategoryHandler::handle(
         &module.db,
         &module.clock,
         CreateCategoryCommand {
@@ -90,13 +88,11 @@ pub(crate) async fn create_category(
         },
     )
     .await
-    {
-        Ok(id) => (
-            StatusCode::CREATED,
-            [(header::LOCATION, format!("/api/catalog/categories/{id}"))],
-            Json(serde_json::json!({ "categoryId": id })),
-        )
-            .into_response(),
-        Err(err) => api_problem(err),
-    }
+    .map_err(api_problem)?;
+    Ok((
+        StatusCode::CREATED,
+        [(header::LOCATION, format!("/api/catalog/categories/{id}"))],
+        Json(serde_json::json!({ "categoryId": id })),
+    )
+        .into_response())
 }

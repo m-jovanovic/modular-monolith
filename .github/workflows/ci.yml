@@ -3,25 +3,27 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
+    paths:
+      - "**"
+      - "!docs/**"
+      - "!**/*.md"
+      - "!.githooks/**"
+      - "!.mcp.json"
+      - "!LICENSE"
+      # The CLI tests compare the skill files, which are Markdown.
       - ".agents/**"
       - ".claude/**"
-      - ".githooks/**"
-      - ".mcp.json"
-      - "LICENSE"
-      - ".editorconfig"
   pull_request:
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
+    paths:
+      - "**"
+      - "!docs/**"
+      - "!**/*.md"
+      - "!.githooks/**"
+      - "!.mcp.json"
+      - "!LICENSE"
+      # The CLI tests compare the skill files, which are Markdown.
       - ".agents/**"
       - ".claude/**"
-      - ".githooks/**"
-      - ".mcp.json"
-      - "LICENSE"
-      - ".editorconfig"
   workflow_dispatch:
     inputs:
       scope:
@@ -53,12 +55,8 @@ env:
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
   DOTNET_NOLOGO: "1"
   NUGET_XMLDOC_MODE: "skip"
-  DOCKER_BUILDKIT: "1"
 
 jobs:
-  # ---------------------------------------------------------------------------
-  # 1. Surgical Change Detector (~3s) — sparse blobless checkout, zero wasted runs
-  # ---------------------------------------------------------------------------
   changes:
     name: Detect Changed Scopes
     runs-on: ubuntu-latest
@@ -67,6 +65,7 @@ jobs:
       dotnet: ${{ steps.plan.outputs.dotnet }}
       web: ${{ steps.plan.outputs.web }}
       cli: ${{ steps.plan.outputs.cli }}
+      scripts: ${{ steps.filter.outputs.scripts }}
       polyglot_matrix: ${{ steps.plan.outputs.polyglot_matrix }}
       has_polyglot: ${{ steps.plan.outputs.has_polyglot }}
       conformance_matrix: ${{ steps.plan.outputs.conformance_matrix }}
@@ -85,6 +84,7 @@ jobs:
             dotnet:
               - 'runtimes/dotnet/**'
               - 'scripts/**'
+              - '.editorconfig'
             web:
               - 'web/**'
               - 'infra/gateway/**'
@@ -92,12 +92,20 @@ jobs:
               - 'cli/**'
               - 'infra/**'
               - '.env.example'
+              - '.agents/**'
+              - '.claude/**'
+            scripts:
+              - 'benchmarks/run.sh'
+              - 'scripts/PolyglotCli.cs'
+              - 'tests/scripts/**'
+              - '.github/workflows/ci.yml'
             shared_conformance:
               - 'tests/ModularMonolith.ConformanceTests/**'
               - 'tests/Directory.Build.props'
               - 'tests/Directory.Packages.props'
               - 'docker-compose.yml'
               - '.github/workflows/ci.yml'
+              - '.github/actions/**'
             rust:
               - 'runtimes/rust/**'
             go:
@@ -193,10 +201,18 @@ jobs:
           echo "has_conformance=$HAS_CONFORMANCE" >> "$GITHUB_OUTPUT"
           echo "Selected plan -> dotnet=$RUN_DOTNET, web=$RUN_WEB, cli=$RUN_CLI, polyglot=$MATRIX_JSON, conformance=$CONF_JSON"
 
-  # ---------------------------------------------------------------------------
-  # 2. .NET 11 Default Runtime (NuGet cached, parallel Arch/Unit/Integration/SQL)
-  #    Note: .NET Black-Box Conformance & Runtime-Switch runs in parallel in job 5b!
-  # ---------------------------------------------------------------------------
+  verify-scripts:
+    name: Verify scaffolding and benchmark runner
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true' || inputs.scope == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-dotnet
+      - run: bash tests/scripts/scaffold.sh
+      - run: bash tests/scripts/benchmark.sh
+
   verify-dotnet:
     name: Verify .NET 11 Baseline
     needs: changes
@@ -210,25 +226,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: runtimes/dotnet/global.json
+      - uses: ./.github/actions/setup-dotnet
 
       - uses: actions/cache@v6
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('runtimes/dotnet/Directory.*.props', 'tests/Directory.*.props', '**/*.csproj') }}
-          restore-keys: |
-            nuget-${{ runner.os }}-
-
-      - uses: actions/cache@v6
-        id: reportgen-cache
         with:
           path: ~/.modular-monolith-tools/reportgenerator
           key: reportgenerator-${{ runner.os }}-5.6.3
 
       - name: Run .NET 11 Build, Parallel Architecture/Unit/Integration & SQL Gates (with Coverage)
-        run: chmod +x ./scripts/verify.sh && ./scripts/verify.sh --runtime dotnet --skip-web --coverage
+        run: ./scripts/verify.sh --runtime dotnet --skip-web --coverage
 
       - name: Merge Coverage & Generate Summary
         id: coverage
@@ -240,7 +246,7 @@ jobs:
           "$HOME/.modular-monolith-tools/reportgenerator/reportgenerator" \
             -reports:"coverage/**/coverage.cobertura.xml" \
             -targetdir:"coverage/report" \
-            -reporttypes:"JsonSummary;MarkdownSummaryGithub;Cobertura" \
+            -reporttypes:"JsonSummary;MarkdownSummaryGithub" \
             -title:"Modular Monolith (.NET 11)"
 
           cat coverage/report/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY"
@@ -261,9 +267,6 @@ jobs:
           echo "badge_color=$COLOR" >> "$GITHUB_OUTPUT"
           echo "Merged .NET 11 coverage -> line=${LINE_COV}% branch=${BRANCH_COV}% color=${COLOR}"
 
-  # ---------------------------------------------------------------------------
-  # 2b. Publish GitHub-Native Code Coverage Badge (main branch only)
-  # ---------------------------------------------------------------------------
   publish-coverage-badge:
     name: Update Coverage Badge
     needs: verify-dotnet
@@ -277,8 +280,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
 
       - name: Update coverage.json on Orphan badges Branch
         env:
@@ -321,9 +322,6 @@ jobs:
             git push origin badges
           fi
 
-  # ---------------------------------------------------------------------------
-  # 3. React 19 UI + Traefik v3 Gateway (parallel tests, build & gateway probe)
-  # ---------------------------------------------------------------------------
   verify-web:
     name: Verify React 19 Operations UI & Traefik Gateway
     needs: changes
@@ -391,9 +389,6 @@ jobs:
 
           exit "$FAIL"
 
-  # ---------------------------------------------------------------------------
-  # 4. Scaffolding CLI Gate (NuGet + Go + npm cached, concurrent skeleton tests)
-  # ---------------------------------------------------------------------------
   verify-cli:
     name: Verify create-modular-monolith CLI
     needs: changes
@@ -406,35 +401,16 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "26"
-          cache: "npm"
-          cache-dependency-path: runtimes/typescript/package-lock.json
-
-      - uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: runtimes/dotnet/global.json
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: runtimes/go/go.mod
-          cache-dependency-path: runtimes/go/go.sum
-
-      - uses: actions/cache@v6
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('runtimes/dotnet/Directory.*.props', 'tests/Directory.*.props', '**/*.csproj') }}
-          restore-keys: |
-            nuget-${{ runner.os }}-
 
       - name: Run CLI Test Suite (>= 98% Line Coverage) & Package Dry-Run
         working-directory: cli/create-modular-monolith
+        env:
+          SKIP_SKELETON_BUILDS: "true"
         run: |
           npm run test:coverage
           npm pack --dry-run
 
-  # ---------------------------------------------------------------------------
-  # 4a. Module manifest gate (~10s): boundaries and schema-per-module SQL in all
-  #     seven runtimes, checked from modular-monolith.json on every change.
-  # ---------------------------------------------------------------------------
+  # Boundaries and schema-per-module SQL in all seven runtimes, checked from modular-monolith.json on every change.
   verify-module-manifest:
     name: Check Module Boundaries (modular-monolith.json)
     runs-on: ubuntu-latest
@@ -449,10 +425,7 @@ jobs:
       - name: Run create-modular-monolith check
         run: node cli/create-modular-monolith/bin/create-modular-monolith.mjs check
 
-  # ---------------------------------------------------------------------------
-  # 4b. Runtime schemas: every runtime embeds the SQL of the module's single
-  #     cumulative EF Core migration; fail when a copy drifts from the source.
-  # ---------------------------------------------------------------------------
+  # Every runtime embeds the SQL of the module's single cumulative EF Core migration; fail when a copy drifts from it.
   verify-runtime-schemas:
     name: Verify Runtime Schemas Match the EF Core Migrations
     needs: changes
@@ -462,25 +435,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: runtimes/dotnet/global.json
-
-      - uses: actions/cache@v6
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('runtimes/dotnet/Directory.*.props', 'tests/Directory.*.props', '**/*.csproj') }}
-          restore-keys: |
-            nuget-${{ runner.os }}-
+      - uses: ./.github/actions/setup-dotnet
 
       - name: Check Generated Runtime Schema Files
         run: dotnet run scripts/SyncRuntimeSchemas.cs -- --check
 
-  # ---------------------------------------------------------------------------
-  # 4c. Generated skeletons: scaffold each runtime and run the verify command of the project's own
-  #     ci.yml, with the toolchain and PostgreSQL service that workflow sets up, so a user's first
-  #     push is green. The project lives outside the checkout: it must not lean on template files.
-  # ---------------------------------------------------------------------------
+  # Scaffold each runtime and run the verify command of the project's own ci.yml, with the toolchain and PostgreSQL
+  # service that workflow sets up, so a user's first push is green. The project lives outside the checkout: it must
+  # not lean on template files.
   verify-generated-skeleton:
     name: Verify Generated ${{ matrix.runtime }} Skeleton
     needs: changes
@@ -500,7 +462,7 @@ jobs:
           POSTGRES_DB: modular_monolith_test
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U modular_monolith -d modular_monolith_test"
+          --health-cmd "pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith_test"
           --health-interval 3s --health-timeout 3s --health-retries 20
     env:
       APP_TEST_DATABASE_URL: postgres://modular_monolith:modular_monolith_ci@localhost:5432/modular_monolith_test
@@ -520,23 +482,15 @@ jobs:
             --runtime "${{ matrix.runtime }}" --mode skeleton --no-ui --yes --from-local "$GITHUB_WORKSPACE"
           echo "PROJECT=$RUNNER_TEMP/acme" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-dotnet@v6
+      - uses: ./.github/actions/setup-dotnet
         if: matrix.runtime == 'dotnet'
-        with:
-          global-json-file: runtimes/dotnet/global.json
-
-      - uses: actions/cache@v6
-        if: matrix.runtime == 'dotnet'
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('runtimes/dotnet/Directory.*.props', 'tests/Directory.*.props', '**/*.csproj') }}
-          restore-keys: |
-            nuget-${{ runner.os }}-
 
       - uses: Swatinem/rust-cache@v2
         if: matrix.runtime == 'rust'
         with:
           workspaces: "${{ env.PROJECT }} -> target"
+          # Cargo profile changes invalidate compiled dependencies even when Cargo.lock is unchanged.
+          key: ${{ hashFiles('runtimes/rust/Cargo.toml') }}
 
       - uses: actions/cache@v6
         if: matrix.runtime == 'rust'
@@ -548,7 +502,9 @@ jobs:
         if: matrix.runtime == 'go'
         with:
           go-version-file: runtimes/go/go.mod
-          cache-dependency-path: runtimes/go/go.sum
+          cache-dependency-path: |
+            runtimes/go/go.mod
+            runtimes/go/go.sum
 
       - uses: actions/setup-python@v7
         if: matrix.runtime == 'python'
@@ -598,19 +554,26 @@ jobs:
             fi
           fi
 
-      - name: Compile a Module Scaffolded by new-module.sh & Restore the dotnet-ef Tool
+      # AGENTS.md of the generated project tells users to do this for every schema change.
+      - name: Add a Second EF Core Migration & Rerun the Architecture Tests
+        if: matrix.runtime == 'dotnet'
+        run: |
+          set -euo pipefail
+          cd "$PROJECT"
+          dotnet tool restore && dotnet restore
+          dotnet ef migrations add SecondMigration --project src/Api/ModularMonolith.Api.csproj --context UsersDbContext \
+            --output-dir Modules/Users/Database/Migrations --namespace ModularMonolith.Modules.Users.Database.Migrations
+          test "$(ls src/Api/Modules/Users/Database/Migrations/*_SecondMigration.cs | wc -l)" = 1
+          dotnet test tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj -c Release --nologo
+
+      - name: Compile a Module Scaffolded by new-module.sh
         if: matrix.runtime == 'dotnet'
         run: |
           set -euo pipefail
           cd "$PROJECT"
           ./scripts/new-module.sh Billing
           dotnet build ModularMonolith.slnx -c Release --nologo /warnaserror
-          dotnet tool restore
 
-  # ---------------------------------------------------------------------------
-  # 5a. Polyglot Runtime Unit, Integration, Guardrails & >= 95% Coverage
-  #     Runs in PARALLEL with 5b (zero .NET overhead!)
-  # ---------------------------------------------------------------------------
   verify-polyglot-runtime:
     name: Verify ${{ matrix.runtime }} Guardrails & Coverage
     needs: changes
@@ -628,6 +591,8 @@ jobs:
         if: matrix.runtime == 'rust'
         with:
           workspaces: "runtimes/rust -> target"
+          # Cargo profile changes invalidate compiled dependencies even when Cargo.lock is unchanged.
+          key: ${{ hashFiles('runtimes/rust/Cargo.toml') }}
 
       - uses: actions/cache@v6
         if: matrix.runtime == 'rust'
@@ -639,7 +604,11 @@ jobs:
         if: matrix.runtime == 'go'
         with:
           go-version-file: runtimes/go/go.mod
-          cache-dependency-path: runtimes/go/go.sum
+          # Keep the race-instrumented runtime build separate from the generated module.
+          cache-dependency-path: |
+            runtimes/go/go.mod
+            runtimes/go/go.sum
+            runtimes/go/verify.sh
 
       - uses: actions/setup-node@v7
         if: matrix.runtime == 'typescript'
@@ -691,10 +660,6 @@ jobs:
       - name: Run ${{ matrix.runtime }} Guardrails, Unit + Integration Tests (>= 95% Coverage)
         run: bash "./runtimes/${{ matrix.runtime }}/verify.sh"
 
-  # ---------------------------------------------------------------------------
-  # 5b. Black-Box Docker Conformance & SQL Schema Audit (all 7 runtimes!)
-  #     Runs in PARALLEL with verify-dotnet & verify-polyglot-runtime
-  # ---------------------------------------------------------------------------
   verify-polyglot-conformance:
     name: Verify ${{ matrix.runtime }} Black-Box Conformance
     needs: changes
@@ -712,20 +677,27 @@ jobs:
         id: tag
         run: echo "hash=$(printf '%s' "$PWD" | sha256sum | cut -c1-20)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-dotnet@v6
-        with:
-          global-json-file: runtimes/dotnet/global.json
+      - uses: ./.github/actions/setup-dotnet
 
-      - uses: actions/cache@v6
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('runtimes/dotnet/Directory.*.props', 'tests/Directory.*.props', '**/*.csproj') }}
-          restore-keys: |
-            nuget-${{ runner.os }}-
+      # These need nothing from the image build below, so they run beside it. The suite step waits for them.
+      - name: Start Building the Conformance Suite in the Background
+        env:
+          TARGET_RUNTIME: ${{ matrix.runtime }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/background"
+          # start <name> <command...>: logs to <name>.log and writes the exit code to <name>.status.
+          start() {
+            local out="$RUNNER_TEMP/background/$1"
+            shift
+            ( status=0; "$@" || status=$?; echo "$status" > "$out.status" ) > "$out.log" 2>&1 < /dev/null &
+          }
+          start build dotnet build tests/ModularMonolith.ConformanceTests/ModularMonolith.ConformanceTests.csproj
+          if [ "$TARGET_RUNTIME" != "dotnet" ]; then
+            start sql dotnet run scripts/PolyglotCli.cs -- audit-sql --runtime "$TARGET_RUNTIME"
+          fi
 
-      - uses: docker/setup-buildx-action@v4
-        if: matrix.runtime == 'rust' || matrix.runtime == 'dotnet' || matrix.runtime == 'java' || matrix.runtime == 'kotlin'
-
+      # Uses the runner's own Docker builder: its containerd image store reads and writes the GitHub Actions cache, and
+      # docker/setup-buildx-action spends 15 to 20 s on starting and removing a second one.
       - name: Build ${{ matrix.runtime }} Container Image (BuildKit zstd GHA Cache)
         if: matrix.runtime == 'rust' || matrix.runtime == 'dotnet' || matrix.runtime == 'java' || matrix.runtime == 'kotlin'
         uses: docker/build-push-action@v7
@@ -734,9 +706,14 @@ jobs:
           file: runtimes/${{ matrix.runtime }}/Dockerfile
           tags: modular-monolith-api-${{ matrix.runtime }}:conformance-${{ steps.tag.outputs.hash }}
           load: true
-          build-args: ${{ matrix.runtime == 'rust' && 'CARGO_PROFILE=ci' || (matrix.runtime == 'dotnet' && 'RUN_ANALYZERS=false' || '') }}
+          build-args: |
+            ${{ matrix.runtime == 'rust' && 'CARGO_PROFILE=ci' || '' }}
+            ${{ matrix.runtime == 'dotnet' && 'RUN_ANALYZERS=false' || '' }}
+            ${{ matrix.runtime == 'dotnet' && 'READY_TO_RUN=false' || '' }}
           cache-from: type=gha,scope=modular-monolith-docker-${{ matrix.runtime }}
-          cache-to: type=gha,mode=max,scope=modular-monolith-docker-${{ matrix.runtime }},compression=zstd
+          # Only main saves the cache. A pull request's copy is readable by its own reruns alone, takes 10 to 15 s to
+          # export and evicts caches that every branch reads.
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope=modular-monolith-docker-{0},compression=zstd', matrix.runtime) || '' }}
 
       - name: Build Image(s), Run SQL Schema Audit & Black-Box Conformance Suite
         env:
@@ -746,11 +723,6 @@ jobs:
           set -euo pipefail
           LOG_DIR="$(mktemp -d)"
           trap "rm -rf '$LOG_DIR'" EXIT
-
-          docker pull -q postgres:18-alpine >/dev/null 2>&1 &
-          PID_PG=$!
-          docker pull -q testcontainers/ryuk:0.14.0 >/dev/null 2>&1 &
-          PID_RYUK=$!
 
           PID_IMG=""
           PID_TS_IMG=""
@@ -767,21 +739,18 @@ jobs:
             PID_TS_IMG=$!
           fi
 
-          dotnet build tests/ModularMonolith.ConformanceTests/ModularMonolith.ConformanceTests.csproj > "$LOG_DIR/build.log" 2>&1 &
-          PID_BUILD=$!
-
-          PID_SQL=""
-          if [ "$TARGET_RUNTIME" != "dotnet" ]; then
-            dotnet run scripts/PolyglotCli.cs -- audit-sql --runtime "$TARGET_RUNTIME" > "$LOG_DIR/sql.log" 2>&1 &
-            PID_SQL=$!
-          fi
-
           FAIL=0
-          wait "$PID_BUILD" || FAIL=1
-          cat "$LOG_DIR/build.log"
-          if [ -n "$PID_SQL" ]; then
-            wait "$PID_SQL" || FAIL=1
-            cat "$LOG_DIR/sql.log"
+          # finish <name>: waits for a command that the background step started, prints its log and returns its result.
+          finish() {
+            local out="$RUNNER_TEMP/background/$1"
+            for _ in $(seq 1500); do [ -s "$out.status" ] && break; sleep 0.2; done
+            echo "--- $1 ---"
+            cat "$out.log"
+            [ "$(cat "$out.status" 2>/dev/null)" = "0" ]
+          }
+          finish build || FAIL=1
+          if [ "$TARGET_RUNTIME" != "dotnet" ]; then
+            finish sql || FAIL=1
           fi
           if [ -n "$PID_IMG" ]; then
             wait "$PID_IMG" || { echo "--- Docker Build ($TARGET_RUNTIME) Failed ---"; cat "$LOG_DIR/img.log"; FAIL=1; }
@@ -789,8 +758,6 @@ jobs:
           if [ -n "$PID_TS_IMG" ]; then
             wait "$PID_TS_IMG" || { echo "--- Docker Build (typescript successor) Failed ---"; cat "$LOG_DIR/ts-img.log"; FAIL=1; }
           fi
-          wait "$PID_PG" 2>/dev/null || true
-          wait "$PID_RYUK" 2>/dev/null || true
 
           if [ "$FAIL" -ne 0 ]; then
             exit 1

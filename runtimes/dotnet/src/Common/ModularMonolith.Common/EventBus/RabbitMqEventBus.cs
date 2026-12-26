@@ -76,8 +76,9 @@ public sealed class RabbitMqEventBus(
         IChannel channel = await RentPublishChannelAsync(cancellationToken);
         try
         {
-            // Publisher confirms are enabled, so this throws unless the broker persisted the message.
-            await channel.BasicPublishAsync(_options.Exchange, topic, mandatory: false, properties, body, cancellationToken);
+            // Tracked confirms also throw on a mandatory return. Some topics intentionally have no subscribers.
+            bool mandatory = !subscriptions.For(eventType).IsEmpty;
+            await channel.BasicPublishAsync(_options.Exchange, topic, mandatory, properties, body, cancellationToken);
         }
         finally
         {
@@ -111,17 +112,18 @@ public sealed class RabbitMqEventBus(
             string deadLetterQueue = DeadLetterQueue(subscriptionName);
             QueueDeclareOk source = await channel.QueueDeclarePassiveAsync(deadLetterQueue, cancellationToken);
 
-            // A copy published to a missing queue would be confirmed and lost.
+            // Fail before reading the first message if the destination is already missing.
             await channel.QueueDeclarePassiveAsync(subscriptionName, cancellationToken);
 
             // Only what is there now: a message that fails again comes back to this queue.
             while (moved < source.MessageCount &&
                    await channel.BasicGetAsync(deadLetterQueue, autoAck: false, cancellationToken) is { } message)
             {
+                // The queue can disappear after the passive check. Require a route for every copy.
                 await channel.BasicPublishAsync(
                     exchange: string.Empty,
                     routingKey: subscriptionName,
-                    mandatory: false,
+                    mandatory: true,
                     CopyProperties(message.BasicProperties),
                     message.Body,
                     cancellationToken);
@@ -145,20 +147,31 @@ public sealed class RabbitMqEventBus(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
+        bool isRetry = false;
+        while (true)
         {
             try
             {
+                if (isRetry)
+                {
+                    await DropConnectionAsync(stoppingToken);
+                }
+
                 await EnsureConnectedAsync(stoppingToken);
-                break;
+                await StartConsumersAsync(stoppingToken);
+                return;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
+                isRetry = true;
                 logger.LogWarning(ex, "RabbitMQ is unreachable; retrying in 2s.");
                 await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
             }
         }
+    }
 
+    private async Task StartConsumersAsync(CancellationToken stoppingToken)
+    {
         // One channel per subscription: the broker hands it up to ConsumerConcurrency unacked deliveries and the
         // client runs that many handlers at the same time. Each delivery is acked once its own handler committed.
         ushort concurrency = (ushort)Math.Min(options.Value.EffectiveConsumerConcurrency, ushort.MaxValue);
@@ -359,6 +372,26 @@ public sealed class RabbitMqEventBus(
             // Publish only after every subscription queue exists, so no event is routed to nowhere.
             await DeclareTopologyAsync(channel, cancellationToken);
             _topologyChannel = channel;
+        }
+        finally
+        {
+            _connectLock.Release();
+        }
+    }
+
+    /// <summary>Closes the connection, and with it every channel and consumer that a failed attempt left behind.</summary>
+    private async Task DropConnectionAsync(CancellationToken cancellationToken)
+    {
+        await _connectLock.WaitAsync(cancellationToken);
+        try
+        {
+            IConnection? connection = _connection;
+            _topologyChannel = null;
+            _connection = null;
+            if (connection is not null)
+            {
+                await connection.DisposeAsync();
+            }
         }
         finally
         {

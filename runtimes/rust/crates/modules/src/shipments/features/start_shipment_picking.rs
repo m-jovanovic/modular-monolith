@@ -18,7 +18,6 @@ use modular_monolith_common::web::api_problem;
 use modular_monolith_common::web::parse_uuid_param;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::AuthOutcome;
-use modular_monolith_common::web::RawIdPath;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -40,19 +39,14 @@ impl StartShipmentPickingHandler {
 pub(crate) async fn start_picking(
     State(module): State<Arc<ShipmentsModule>>,
     auth: Option<Extension<AuthOutcome>>,
-    axum::extract::Path(raw_id): RawIdPath,
-) -> Response {
-    if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), PERM_MANAGE_SHIPMENTS) {
-        return resp;
-    }
-    let id = match parse_uuid_param(&raw_id, "id") {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    match StartShipmentPickingHandler::handle(&module.db, &module.clock, id).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => api_problem(err),
-    }
+    axum::extract::Path(raw_id): axum::extract::Path<String>,
+) -> Result<Response, Response> {
+    require_permission(auth.as_ref().map(|e| &e.0), PERM_MANAGE_SHIPMENTS)?;
+    let id = parse_uuid_param(&raw_id, "id")?;
+    StartShipmentPickingHandler::handle(&module.db, &module.clock, id)
+        .await
+        .map_err(api_problem)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 pub struct ShipmentFulfilmentStartedDomainEventHandler;

@@ -1,4 +1,9 @@
 
+/** The key an identity's permissions are cached under. */
+export function permissionCacheKey(identityId: string): string {
+  return `auth:permissions:${identityId}`;
+}
+
 interface CacheEntry {
   readonly value: unknown;
   readonly expiresAtMs: number;

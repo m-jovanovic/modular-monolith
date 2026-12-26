@@ -1,6 +1,5 @@
 use crate::inventory::database::InventoryDb;
 use crate::inventory::domain::ReservationStatus;
-use crate::inventory::domain::StockItem;
 use crate::shipments::contracts::ShipmentDispatchedIntegrationEvent;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::Clock;
@@ -10,6 +9,16 @@ pub struct CommitDispatchedStockHandler;
 
 impl CommitDispatchedStockHandler {
     pub async fn handle(
+        db: &InventoryDb,
+        clock: &Clock,
+        order_id: Uuid,
+        shipment_number: &str,
+    ) -> AppResult<()> {
+        db.in_tx(Self::commit(db, clock, order_id, shipment_number))
+            .await
+    }
+
+    async fn commit(
         db: &InventoryDb,
         clock: &Clock,
         order_id: Uuid,
@@ -25,14 +34,9 @@ impl CommitDispatchedStockHandler {
         };
 
         let utc_now = clock.utc_now();
-        let mut product_ids: Vec<Uuid> = reservation.lines.iter().map(|l| l.product_id).collect();
-        product_ids.sort();
-        product_ids.dedup();
-
+        let product_ids: Vec<Uuid> = reservation.lines.iter().map(|l| l.product_id).collect();
         let mut locked_items = db.get_by_product_ids_for_update(&product_ids).await?;
-        if !reservation.mark_committed(utc_now) {
-            return Ok(());
-        }
+        reservation.mark_committed(utc_now);
 
         let mut movements = Vec::new();
         let mut events = Vec::new();
@@ -49,10 +53,7 @@ impl CommitDispatchedStockHandler {
         }
         events.extend(reservation.take_domain_events());
 
-        let updated_items: Vec<StockItem> = product_ids
-            .iter()
-            .filter_map(|id| locked_items.remove(id))
-            .collect();
+        let updated_items: Vec<_> = locked_items.into_values().collect();
 
         db.update_existing_reservation_atomic(&updated_items, &movements, &reservation, &events)
             .await

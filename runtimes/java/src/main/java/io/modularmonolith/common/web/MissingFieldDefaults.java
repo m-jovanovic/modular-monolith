@@ -1,5 +1,6 @@
 package io.modularmonolith.common.web;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -13,6 +14,7 @@ import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpInputMessage;
 import org.springframework.http.converter.HttpMessageConverter;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.servlet.mvc.method.annotation.RequestBodyAdviceAdapter;
 import tools.jackson.core.JacksonException;
@@ -72,6 +74,9 @@ public final class MissingFieldDefaults extends RequestBodyAdviceAdapter {
             return replay(input.getHeaders(), body);
         }
         if (tree instanceof ObjectNode object) {
+            if (hasUnstorableText(object)) {
+                throw new HttpMessageNotReadableException("The body holds text PostgreSQL cannot store.", input);
+            }
             fillDefaults(object, (Class<?>) targetType);
             body = mapper.writeValueAsBytes(object);
         }
@@ -81,13 +86,13 @@ public final class MissingFieldDefaults extends RequestBodyAdviceAdapter {
     static void fillDefaults(ObjectNode object, Class<?> recordType) {
         for (RecordComponent component : recordType.getRecordComponents()) {
             String name = component.getName();
-            boolean present = object.propertyNames().stream().anyMatch(name::equalsIgnoreCase);
             Class<?> type = component.getType();
-            if (!present) {
+            if (!object.has(name)) {
                 if (type == int.class || type == long.class) {
                     object.put(name, 0);
                 } else if (type == boolean.class) {
-                    object.put(name, false);
+                    JsonProperty property = component.getAccessor().getAnnotation(JsonProperty.class);
+                    object.put(name, property != null && Boolean.parseBoolean(property.defaultValue()));
                 } else if (type == BigDecimal.class) {
                     object.put(name, BigDecimal.ZERO);
                 } else if (type == UUID.class) {
@@ -105,6 +110,18 @@ public final class MissingFieldDefaults extends RequestBodyAdviceAdapter {
                 }
             }
         }
+    }
+
+    /** Passwords are exempt: they are hashed, never stored. */
+    private static boolean hasUnstorableText(JsonNode node) {
+        if (node.isString()) {
+            return UnstorableText.isIn(node.stringValue());
+        }
+        if (node instanceof ObjectNode object) {
+            return object.properties().stream()
+                    .anyMatch(p -> !p.getKey().equals("password") && hasUnstorableText(p.getValue()));
+        }
+        return node.valueStream().anyMatch(MissingFieldDefaults::hasUnstorableText);
     }
 
     private static Class<?> listItemType(RecordComponent component) {

@@ -110,14 +110,6 @@ func ReceivePurchaseOrderEndpoint(h *ReceivePurchaseOrderHandler) http.HandlerFu
 			return
 		}
 		result, err := h.Handle(r.Context(), ReceivePurchaseOrderCommand{ID: id, Quantity: req.Quantity, ReceiptReference: req.ReceiptReference})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if result.IsFailure() {
-			web.WriteProblem(w, result.Error())
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+		web.WriteNoContent(w, result, err)
 	}
 }

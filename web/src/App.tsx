@@ -8,7 +8,6 @@ import {
   CalendarDays,
   ChevronRight,
   ChevronsUpDown,
-  ClipboardList,
   LayoutDashboard,
   Menu,
   PackageOpen,
@@ -19,14 +18,14 @@ import {
   Warehouse,
   X
 } from 'lucide-react';
-import { api, type ArchitectureSnapshot, type AuthSession, type DemoPersona } from './api';
+import { api, sessionRejected, type ArchitectureSnapshot, type AuthSession, type DemoPersona } from './api';
 import Catalog from './Catalog';
 import Fulfillment from './Fulfillment';
-import { Inventory, Purchasing } from './Inventory';
+import { Inventory, Overview, Purchasing } from './Inventory';
 import System from './System';
 import Users from './Users';
 import { ActionForm, field, Modal, Notice, words, type Page, type ScreenProps } from './ui';
-import { useWorkspace } from './workspace';
+import { FirstPages } from './workspace';
 
 const sessionKey = 'modular_monolith_auth_session_v1';
 const signedOutKey = 'modular_monolith_signed_out';
@@ -84,11 +83,16 @@ function Workspace({
   const visible = pages.filter((p) => !p.permission || can(p.permission));
   const [requested, filter = ''] = route.split('/');
   const page = visible.find((p) => p.page === requested) ?? pages[0];
-  const { data, refresh, loading, error, hasSnapshot } = useWorkspace(session, page.page);
-  const refreshCurrentView = useRef(refresh);
-  useEffect(() => {
-    refreshCurrentView.current = refresh;
-  }, [refresh]);
+  const token = session?.accessToken ?? '';
+  const [version, setVersion] = useState(0);
+  const [firstPages] = useState(() => new Map());
+  const refresh = () => setVersion((v) => v + 1);
+  // The same account signed in again: its open forms stay, and the lists are read with the new token.
+  const [loadedWith, setLoadedWith] = useState(token);
+  if (token !== loadedWith) {
+    setLoadedWith(token);
+    refresh();
+  }
   useEffect(() => () => window.clearTimeout(followup.current), [page.page]);
   useEffect(() => {
     if (!notice) return;
@@ -97,13 +101,13 @@ function Workspace({
   }, [notice]);
   function done(message: string) {
     setNotice(message);
-    void refreshCurrentView.current();
+    refresh();
     window.clearTimeout(followup.current);
-    followup.current = window.setTimeout(() => void refreshCurrentView.current(), 650);
+    followup.current = window.setTimeout(refresh, 650);
   }
-  const props: ScreenProps = { data, token: session?.accessToken ?? '', can, filter, done };
+  const props: ScreenProps = { version, token, can, filter, done };
   const views: Record<Page, React.ReactNode> = {
-    overview: <Inventory key="overview" {...props} overview />,
+    overview: <Overview {...props} />,
     inventory: <Inventory key={route} {...props} />,
     purchasing: <Purchasing key={route} {...props} />,
     orders: <Fulfillment key={route} shipping={false} {...props} />,
@@ -210,26 +214,13 @@ function Workspace({
           <button
             className="icon-button refresh"
             aria-label="Refresh workspace"
-            disabled={loading}
-            onClick={() => void refresh()}
+            onClick={refresh}
           >
             <RefreshCw size={16} />
           </button>
         </header>
         <main id="main" tabIndex={-1}>
-          {error && (
-            <div className="load-error" role="alert">
-              {error} {hasSnapshot && 'Showing the last loaded data.'}
-              <button onClick={() => void refresh()}>Retry</button>
-            </div>
-          )}
-          {!hasSnapshot && !error && (
-            <div className="loading" role="status">
-              <ClipboardList size={21} />
-              Loading workspace…
-            </div>
-          )}
-          {hasSnapshot && views[page.page]}
+          <FirstPages value={firstPages}>{views[page.page]}</FirstPages>
         </main>
       </div>
       {notice && <Notice message={notice} dismiss={() => setNotice('')} />}
@@ -250,6 +241,7 @@ export default function App() {
     localStorage.setItem(sessionKey, JSON.stringify(next));
     localStorage.removeItem(signedOutKey);
     setSession(next);
+    setSignInError('');
     setAccount(false);
   }
   useEffect(() => {
@@ -293,6 +285,18 @@ export default function App() {
       active = false;
     };
   }, []);
+  useEffect(() => {
+    const reject = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== session?.accessToken) return;
+      localStorage.removeItem(sessionKey);
+      // An open form stays with its values, so signing in to the same account can finish it.
+      if (!document.querySelector('dialog')) setSession(null);
+      setSignInError('Your session has expired. Sign in again.');
+      setAccount(true);
+    };
+    window.addEventListener(sessionRejected, reject);
+    return () => window.removeEventListener(sessionRejected, reject);
+  }, [session]);
   return (
     <>
       {booting ? (
@@ -302,7 +306,7 @@ export default function App() {
         </div>
       ) : (
         <Workspace
-          key={session?.accessToken ?? 'guest'}
+          key={session?.userId ?? 'guest'}
           session={session}
           account={() => setAccount(true)}
           seeded={personas.length > 0}
@@ -327,6 +331,7 @@ export default function App() {
                     localStorage.removeItem(sessionKey);
                     localStorage.setItem(signedOutKey, '1');
                     setSession(null);
+                    setSignInError('');
                     setAccount(false);
                   }}
                 >

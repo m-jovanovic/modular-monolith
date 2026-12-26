@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using Dapper;
 using Npgsql;
 using Xunit;
@@ -13,24 +14,12 @@ public sealed partial class PolyglotRuntimeConformanceTests
     /// 12.345 -> 12.34 (half-up: 12.35), 0.125 -> 0.12 (float half-up: 0.13), 2.675 -> 2.68 (float: 2.67),
     /// and 3 x 2.68 = 8.04 (float: 8.040000000000001).
     /// </summary>
-    private static async Task VerifyMoneyAsync(string runtime, Uri baseUri, HttpClient anonClient, NpgsqlConnection db)
+    private static async Task VerifyMoneyAsync(string runtime, SeededUsers seeded, HttpClient anonClient, NpgsqlConnection db)
     {
         CategoryDto[] categories = (await anonClient.GetFromJsonAsync<CategoryDto[]>("/api/catalog/categories"))!;
-        using HttpClient admin = await CreateAuthenticatedClientAsync(baseUri, "admin@example.com", "Demo!Admin123");
+        HttpClient admin = await seeded.AdminAsync();
 
-        using HttpResponseMessage created = await admin.PostAsJsonAsync("/api/catalog/products", new
-        {
-            categoryId = categories[0].Id,
-            sku = $"MONEY-{Guid.NewGuid():N}"[..20],
-            name = "Banker's Rounding Probe",
-            description = "Exact decimal money conformance SKU",
-            unitPrice = 12.345m,
-            currency = "USD",
-            weightGrams = 100,
-            publishImmediately = true
-        });
-        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        Guid productId = (await created.Content.ReadFromJsonAsync<CreatedProductDto>())!.ProductId;
+        Guid productId = await CreateProductAsync(admin, categories[0].Id, "MONEY", 12.345m);
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
         await StockProductAsync(admin, productId, 10, 1);
 
@@ -44,6 +33,23 @@ public sealed partial class PolyglotRuntimeConformanceTests
         }
 
         await ExpectPriceAsync(12.34m, "create with 12.345");
+
+        // A product created without a currency is priced in USD.
+        using (HttpResponseMessage draft = await admin.PostAsJsonAsync("/api/catalog/products", new
+        {
+            categoryId = categories[0].Id,
+            sku = $"NOCUR-{Guid.NewGuid():N}"[..20],
+            name = "Default Currency Probe",
+            unitPrice = 1m,
+            weightGrams = 100,
+            publishImmediately = false
+        }))
+        {
+            Assert.Equal(HttpStatusCode.Created, draft.StatusCode);
+            Guid draftId = (await draft.Content.ReadFromJsonAsync<CreatedProductDto>())!.ProductId;
+            JsonElement stored = await GetJsonAsync(runtime, anonClient, $"/api/catalog/products/{draftId}");
+            Assert.Equal("USD", stored.GetProperty("currency").GetString());
+        }
 
         foreach ((decimal input, decimal expected) in new[] { (0.125m, 0.12m), (2.675m, 2.68m) })
         {
@@ -70,18 +76,8 @@ public sealed partial class PolyglotRuntimeConformanceTests
 
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
 
-        using HttpClient buyer = await CreateAuthenticatedClientAsync(baseUri, "buyer@example.com", "Demo!Buyer123");
-        using HttpResponseMessage placed = await buyer.PostAsJsonAsync("/api/orders", new
-        {
-            recipientName = "Money Probe",
-            shippingStreet = "1 Decimal Way",
-            shippingCity = "Austin",
-            shippingCountry = "USA",
-            shippingPostalCode = "78701",
-            items = new[] { new { productId, quantity = 3 } }
-        });
-        Assert.Equal(HttpStatusCode.Created, placed.StatusCode);
-        Guid orderId = (await placed.Content.ReadFromJsonAsync<CreatedOrderDto>())!.OrderId;
+        HttpClient buyer = await seeded.BuyerAsync();
+        Guid orderId = await PlaceOrderAsync(buyer, productId, 3);
 
         OrderDto order = (await buyer.GetFromJsonAsync<OrderDto>($"/api/orders/{orderId}"))!;
         (decimal total, decimal unit, decimal line) = await db.QuerySingleAsync<(decimal, decimal, decimal)>("""
@@ -93,19 +89,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
             $"[{runtime}] 3 x 2.68: API total {order.TotalAmount}, stored total {total}, unit {unit}, line {line}; expected 8.04 / 2.68 / 8.04.");
 
         // A price that fits numeric(18,2) can still give a line total that does not: the order is refused, never a 500.
-        using HttpResponseMessage huge = await admin.PostAsJsonAsync("/api/catalog/products", new
-        {
-            categoryId = categories[0].Id,
-            sku = $"HUGE-{Guid.NewGuid():N}"[..20],
-            name = "Overflow Probe",
-            description = "Order total range conformance SKU",
-            unitPrice = 5_000_000_000_000_000m,
-            currency = "USD",
-            weightGrams = 100,
-            publishImmediately = true
-        });
-        Assert.Equal(HttpStatusCode.Created, huge.StatusCode);
-        Guid hugeId = (await huge.Content.ReadFromJsonAsync<CreatedProductDto>())!.ProductId;
+        Guid hugeId = await CreateProductAsync(admin, categories[0].Id, "HUGE", 5_000_000_000_000_000m);
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
         using (HttpResponseMessage overflow = await buyer.PostAsJsonAsync("/api/orders", new
         {
@@ -121,7 +105,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
         }
 
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
-        await VerifyRevenuePerCurrencyAsync(runtime, baseUri, anonClient, db, admin, categories[0].Id);
+        await VerifyRevenuePerCurrencyAsync(runtime, anonClient.BaseAddress!, anonClient, db, admin, categories[0].Id);
     }
 
     /// <summary>
@@ -138,25 +122,8 @@ public sealed partial class PolyglotRuntimeConformanceTests
             Assert.Equal(HttpStatusCode.Created, registered.StatusCode);
         }
 
-        async Task<Guid> ProductAsync(string currency)
-        {
-            using HttpResponseMessage created = await admin.PostAsJsonAsync("/api/catalog/products", new
-            {
-                categoryId,
-                sku = $"FX-{currency}-{Guid.NewGuid():N}"[..20],
-                name = $"Currency Probe {currency}",
-                description = "Revenue per currency conformance SKU",
-                unitPrice = 10m,
-                currency,
-                weightGrams = 100,
-                publishImmediately = true
-            });
-            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-            return (await created.Content.ReadFromJsonAsync<CreatedProductDto>())!.ProductId;
-        }
-
-        Guid usd = await ProductAsync("USD");
-        Guid eur = await ProductAsync("EUR");
+        Guid usd = await CreateProductAsync(admin, categoryId, "FX-USD", 10m);
+        Guid eur = await CreateProductAsync(admin, categoryId, "FX-EUR", 10m, "EUR");
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
         await StockProductAsync(admin, usd, 10, 1);
         await StockProductAsync(admin, eur, 10, 1);
@@ -164,16 +131,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
         using HttpClient customer = await CreateAuthenticatedClientAsync(baseUri, email, "Demo!Revenue123");
         foreach (Guid productId in new[] { usd, usd, eur })
         {
-            using HttpResponseMessage placed = await customer.PostAsJsonAsync("/api/orders", new
-            {
-                recipientName = "Revenue Probe",
-                shippingStreet = "1 Ledger Way",
-                shippingCity = "Austin",
-                shippingCountry = "USA",
-                shippingPostalCode = "78701",
-                items = new[] { new { productId, quantity = 1 } }
-            });
-            Assert.Equal(HttpStatusCode.Created, placed.StatusCode);
+            await PlaceOrderAsync(customer, productId, 1);
         }
 
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
@@ -182,5 +140,38 @@ public sealed partial class PolyglotRuntimeConformanceTests
         string revenue = string.Join(", ", overview.ConfirmedRevenueByCurrency.Select(r => $"{r.Currency} {r.Amount:0.00}"));
         Assert.True(revenue == "EUR 10.00, USD 20.00",
             $"[{runtime}] Confirmed revenue must be grouped by currency and sorted by it: expected [EUR 10.00, USD 20.00], got [{revenue}].");
+    }
+
+    private static async Task<Guid> CreateProductAsync(
+        HttpClient catalogClient, Guid categoryId, string skuPrefix, decimal unitPrice, string currency = "USD")
+    {
+        using HttpResponseMessage created = await catalogClient.PostAsJsonAsync("/api/catalog/products", new
+        {
+            categoryId,
+            sku = $"{skuPrefix}-{Guid.NewGuid():N}"[..20],
+            name = $"{skuPrefix} Probe",
+            description = "Conformance SKU",
+            unitPrice,
+            currency,
+            weightGrams = 100,
+            publishImmediately = true
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        return (await created.Content.ReadFromJsonAsync<CreatedProductDto>())!.ProductId;
+    }
+
+    private static async Task<Guid> PlaceOrderAsync(HttpClient customer, Guid productId, int quantity)
+    {
+        using HttpResponseMessage placed = await customer.PostAsJsonAsync("/api/orders", new
+        {
+            recipientName = "Conformance Dock",
+            shippingStreet = "1 Conformance Way",
+            shippingCity = "Austin",
+            shippingCountry = "USA",
+            shippingPostalCode = "78701",
+            items = new[] { new { productId, quantity } }
+        });
+        Assert.Equal(HttpStatusCode.Created, placed.StatusCode);
+        return (await placed.Content.ReadFromJsonAsync<CreatedOrderDto>())!.OrderId;
     }
 }

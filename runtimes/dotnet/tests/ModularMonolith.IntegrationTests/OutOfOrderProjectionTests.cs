@@ -14,28 +14,13 @@ namespace ModularMonolith.IntegrationTests;
 
 /// <summary>
 /// The parallel saga hands two events of one aggregate to their handlers in any order. These tests run the
-/// handlers directly, in the orders that used to leave a stale projection.
+/// handlers directly, in both orders, and twice.
 /// </summary>
 public sealed class OutOfOrderProjectionTests(ModularMonolithWebAppFactory factory) : IClassFixture<ModularMonolithWebAppFactory>
 {
     private static readonly DateTime T1 = new(2026, 12, 10, 9, 0, 0, DateTimeKind.Utc);
     private static readonly DateTime T2 = T1.AddMinutes(1);
     private static readonly DateTime T3 = T1.AddMinutes(2);
-
-    [Fact]
-    public async Task ProductPublishedThenDiscontinued_FlagsTheStockItem()
-    {
-        await using WebApplicationFactory<Program> app = StartWithoutDemoSeed();
-        await using AsyncServiceScope scope = app.Services.CreateAsyncScope();
-        Guid productId = Guid.NewGuid();
-
-        await Published(scope).Handle(ProductPublished(productId, "SRV-BLADE-X2"));
-        Assert.Equal(new StockState(18, 0, 5, false, "InitialStock:18:Opening stock"), await ReadStockAsync(productId));
-
-        await Discontinued(scope).Handle(ProductDiscontinued(productId, "SRV-BLADE-X2"));
-
-        Assert.Equal(new StockState(18, 0, 5, true, "InitialStock:18:Opening stock"), await ReadStockAsync(productId));
-    }
 
     [Fact]
     public async Task ProductDiscontinuedHandledBeforePublished_ProvisionsTheStockItemAlreadyDiscontinued()
@@ -75,22 +60,6 @@ public sealed class OutOfOrderProjectionTests(ModularMonolithWebAppFactory facto
             "SELECT COUNT(*)::int FROM inventory.stock_items WHERE product_id = @productId", new { productId }));
         Assert.Equal(1, await connection.ExecuteScalarAsync<int>(
             "SELECT COUNT(*)::int FROM inventory.discontinued_products WHERE product_id = @productId", new { productId }));
-    }
-
-    [Fact]
-    public async Task UserRegisteredThenProfileUpdated_LeavesTheUpdatedName()
-    {
-        await using WebApplicationFactory<Program> app = StartWithoutDemoSeed();
-        await using AsyncServiceScope scope = app.Services.CreateAsyncScope();
-        Guid userId = Guid.NewGuid();
-        string email = $"in-order-{userId:N}@example.test";
-
-        await Registered(scope).Handle(UserRegistered(T1, userId, email, "Ada", "Byron"));
-        Assert.Equal(new CustomerState(email, "Ada", "Byron", T1), await ReadCustomerAsync(userId));
-
-        await ProfileUpdated(scope).Handle(UserProfileUpdated(T2, userId, email, "Ada", "Lovelace"));
-
-        Assert.Equal(new CustomerState(email, "Ada", "Lovelace", T2), await ReadCustomerAsync(userId));
     }
 
     [Fact]

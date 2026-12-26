@@ -16,24 +16,17 @@ class ShipmentsDb(ModuleDatabase):
     def __init__(self, pool: Any) -> None:
         super().__init__(pool, "Shipments", SHIPMENTS_SCHEMA, "ShipmentsDbContext")
 
-    _SHIPMENT_SELECT_BY_ID = """
+    _SHIPMENT_SELECT = """
         SELECT id, shipment_number, order_id, order_number, recipient_name,
                shipping_street, shipping_city, shipping_country, shipping_postal_code,
                status, carrier, tracking_code, created_at_utc, updated_at_utc,
                dispatched_at_utc, delivered_at_utc
         FROM shipments.shipments
-        WHERE id = %s
     """
 
-    _SHIPMENT_SELECT_BY_ORDER_ID = """
-        SELECT id, shipment_number, order_id, order_number, recipient_name,
-               shipping_street, shipping_city, shipping_country, shipping_postal_code,
-               status, carrier, tracking_code, created_at_utc, updated_at_utc,
-               dispatched_at_utc, delivered_at_utc
-        FROM shipments.shipments
-        WHERE order_id = %s
-        FOR UPDATE
-    """
+    _SHIPMENT_SELECT_BY_ID = _SHIPMENT_SELECT + "WHERE id = %s"
+
+    _SHIPMENT_SELECT_BY_ORDER_ID = _SHIPMENT_SELECT + "WHERE order_id = %s FOR UPDATE"
 
     _SHIPMENT_INSERT_HEAD = """
         INSERT INTO shipments.shipments (
@@ -65,16 +58,7 @@ class ShipmentsDb(ModuleDatabase):
 
     # The status is compared through an expression so that only the primary key can find the row: a plan
     # cached while the table is still small could otherwise read every shipment with that status instead.
-    _SHIPMENT_UPDATE_HEAD_IF_STATUS = """
-        UPDATE shipments.shipments
-        SET status = %s,
-            carrier = %s,
-            tracking_code = %s,
-            updated_at_utc = %s,
-            dispatched_at_utc = %s,
-            delivered_at_utc = %s
-        WHERE id = %s AND (status || '') = %s
-    """
+    _SHIPMENT_UPDATE_HEAD_IF_STATUS = _SHIPMENT_UPDATE_HEAD + "AND (status || '') = %s"
 
     @staticmethod
     def _map(head: dict[str, Any]) -> Shipment:
@@ -223,14 +207,7 @@ class ShipmentsDb(ModuleDatabase):
         scope.stage(_op)
 
     def update_shipment(self, shipment: Shipment) -> None:
-        scope = self.require_scope()
-        scope.track(shipment)
-
-        async def _op(conn: Any) -> None:
-            async with conn.cursor() as cur:
-                await cur.execute(self._SHIPMENT_UPDATE_HEAD, self._update_params(shipment))
-
-        scope.stage(_op)
+        self.write(self._SHIPMENT_UPDATE_HEAD, self._update_params(shipment), shipment)
 
     @staticmethod
     def _update_params(shipment: Shipment) -> tuple[Any, ...]:
