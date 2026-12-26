@@ -15,33 +15,33 @@ use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::Utc;
-use modular_monolith_api::{AppConfig, ModularMonolithApp, build_app};
+use modular_monolith_api::{build_app, AppConfig, ModularMonolithApp};
 use modular_monolith_common::auth::AuthConfig;
-use modular_monolith_common::auth::{JwtClaims, issue_hs512_jwt};
-use modular_monolith_common::database::OutboxWakeupSignal;
+use modular_monolith_common::auth::{issue_hs512_jwt, JwtClaims};
 use modular_monolith_common::database::check_schema_health;
 use modular_monolith_common::database::create_pg_pool;
 use modular_monolith_common::database::insert_outbox_events;
 use modular_monolith_common::database::run_in_module_tx;
 use modular_monolith_common::database::verify_zero_public_schema_tables;
+use modular_monolith_common::database::OutboxWakeupSignal;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::DomainEventEnvelope;
 use modular_monolith_common::domain::ErrorType;
+use modular_monolith_common::event_bus::create_event_bus;
+use modular_monolith_common::event_bus::publish_integration_event;
 use modular_monolith_common::event_bus::EventBusConfig;
 use modular_monolith_common::event_bus::EventBusOptions;
 use modular_monolith_common::event_bus::EventBusTransport;
 use modular_monolith_common::event_bus::RabbitMqOptions;
 use modular_monolith_common::event_bus::RawIntegrationEvent;
-use modular_monolith_common::event_bus::create_event_bus;
-use modular_monolith_common::event_bus::publish_integration_event;
 use modular_monolith_common::inbox::Inbox;
-use modular_monolith_common::metrics::OUTBOX_PARKED;
 use modular_monolith_common::metrics::metrics;
+use modular_monolith_common::metrics::OUTBOX_PARKED;
+use modular_monolith_common::outbox::list_failed;
+use modular_monolith_common::outbox::retry_failed;
 use modular_monolith_common::outbox::OutboxOptions;
 use modular_monolith_common::outbox::OutboxProcessor;
 use modular_monolith_common::outbox::OutboxRoutes;
-use modular_monolith_common::outbox::list_failed;
-use modular_monolith_common::outbox::retry_failed;
 use modular_monolith_common::telemetry::SpanSink;
 use modular_monolith_common::telemetry::W3cTraceContext;
 use modular_monolith_common::web::TrustedProxies;
@@ -84,7 +84,7 @@ use modular_monolith_modules::users::features::update_user_profile::UpdateUserPr
 use modular_monolith_modules::users::features::update_user_profile::UpdateUserProfileHandler;
 use reqwest::Client;
 use rust_decimal::Decimal;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::sync::{Barrier, OnceCell, Semaphore, SemaphorePermit};
 use uuid::Uuid;
 
@@ -1234,14 +1234,13 @@ StatusCode::NO_CONTENT,
     .await;
 
     // CatalogPublicApi empty slice & active filter check
-    assert!(
-        app.catalog
-            .public_api
-            .get_active_products_by_ids(&[])
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(app
+        .catalog
+        .public_api
+        .get_active_products_by_ids(&[])
+        .await
+        .unwrap()
+        .is_empty());
     let snap_map = app
         .catalog
         .public_api
@@ -1641,12 +1640,10 @@ StatusCode::NO_CONTENT,
     .unwrap();
     let rejected_order =
         poll_order_status(&client, &base, &buyer_token, order_b_id, "StockRejected").await;
-    assert!(
-        rejected_order["rejectionReason"]
-            .as_str()
-            .unwrap()
-            .contains("GPU-MOD-H200")
-    );
+    assert!(rejected_order["rejectionReason"]
+        .as_str()
+        .unwrap()
+        .contains("GPU-MOD-H200"));
 
     // Saga C: Order Cancellation with empty body (OptionalJson) -> Releases stock & cancels shipment
     let order_c_id = Uuid::parse_str(
@@ -1705,13 +1702,11 @@ StatusCode::NO_CONTENT,
         .json()
         .await
         .unwrap();
-    assert!(
-        cancelled_shipments["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s["orderId"].as_str() == Some(&order_c_id.to_string()))
-    );
+    assert!(cancelled_shipments["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["orderId"].as_str() == Some(&order_c_id.to_string())));
 
     // Saga D: Fallback customer creation when orders.customers projection row is missing
     sqlx::query("DELETE FROM orders.customers WHERE id = $1")
@@ -2138,11 +2133,9 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     let app = build_app(cfg).await.expect("build app");
 
     // 1. Schema health & public schema isolation verification (both Ok and Err paths)
-    assert!(
-        check_schema_health(&app.pool, "nonexistent_schema_xyz")
-            .await
-            .is_err()
-    );
+    assert!(check_schema_health(&app.pool, "nonexistent_schema_xyz")
+        .await
+        .is_err());
     verify_zero_public_schema_tables(&app.pool)
         .await
         .expect("0 public tables");
@@ -2405,16 +2398,14 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         }],
         idempotency_key: None,
     };
-    assert!(
-        PlaceOrderHandler::handle(
-            &app.orders.db,
-            app.orders.catalog_public_api.as_ref(),
-            &app.orders.clock,
-            order(Uuid::now_v7()),
-        )
-        .await
-        .is_err()
-    );
+    assert!(PlaceOrderHandler::handle(
+        &app.orders.db,
+        app.orders.catalog_public_api.as_ref(),
+        &app.orders.clock,
+        order(Uuid::now_v7()),
+    )
+    .await
+    .is_err());
 
     let tx_order_id = run_in_module_tx(&app.pool, "orders", &wakeup, async {
         let fixed =
@@ -2590,11 +2581,9 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     assert!(!insert_outbox_events(&mut tx, "users", &[]).await.unwrap());
     let env = DomainEventEnvelope::new("SyntheticLongErrorEvent", Utc::now(), &json!({ "a": 1 }));
     let env_id = env.id;
-    assert!(
-        insert_outbox_events(&mut tx, "users", &[env])
-            .await
-            .unwrap()
-    );
+    assert!(insert_outbox_events(&mut tx, "users", &[env])
+        .await
+        .unwrap());
     tx.commit().await.unwrap();
     // A row without the `.v1` suffix is never dispatched by a versioned route.
     let unversioned_id = Uuid::now_v7();
@@ -2679,11 +2668,9 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         .await
         .unwrap();
     assert!(unversioned_processed.is_none());
-    assert!(
-        unversioned_error
-            .unwrap_or_default()
-            .contains("Unsupported")
-    );
+    assert!(unversioned_error
+        .unwrap_or_default()
+        .contains("Unsupported"));
     assert_eq!(parked_messages() - parked_before, 2);
 
     // Both parked messages are listed, newest first, without a next attempt.
@@ -2900,12 +2887,10 @@ async fn operators_can_list_and_recover_failed_events_over_http() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     assert_eq!(parked_again["attempts"], 10);
-    assert!(
-        parked_again["error"]
-            .as_str()
-            .unwrap()
-            .contains("Unsupported")
-    );
+    assert!(parked_again["error"]
+        .as_str()
+        .unwrap()
+        .contains("Unsupported"));
     sqlx::query("DELETE FROM orders.outbox_messages WHERE id = $1")
         .bind(parked_id)
         .execute(&app.pool)
@@ -2932,11 +2917,9 @@ async fn operators_can_list_and_recover_failed_events_over_http() {
     let (_, snapshot) = call_system(Method::GET, format!("{system}/architecture"), None).await;
     let subscriptions = snapshot["eventBus"]["subscriptions"].as_array().unwrap();
     assert!(!subscriptions.is_empty());
-    assert!(
-        subscriptions
-            .iter()
-            .all(|s| s["deadLetterQueueMessages"] == 0)
-    );
+    assert!(subscriptions
+        .iter()
+        .all(|s| s["deadLetterQueueMessages"] == 0));
     server_handle.abort();
     offline.shutdown().await;
     app.pool.close().await;
@@ -2998,11 +2981,9 @@ async fn insert_users_outbox_rows(pool: &sqlx::PgPool, event_type: &str, count: 
         })
         .collect();
     let mut tx = pool.begin().await.unwrap();
-    assert!(
-        insert_outbox_events(&mut tx, "users", &events)
-            .await
-            .unwrap()
-    );
+    assert!(insert_outbox_events(&mut tx, "users", &events)
+        .await
+        .unwrap());
     tx.commit().await.unwrap();
     events.iter().map(|event| event.id).collect()
 }

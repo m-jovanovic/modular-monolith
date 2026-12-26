@@ -4,11 +4,11 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use axum::http::StatusCode;
-use modular_monolith_api::{ModularMonolithApp, build_app};
+use modular_monolith_api::{build_app, ModularMonolithApp};
 use reqwest::Client;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
-use super::{TestDatabase, default_test_config, login, spawn_http_server, spawn_mock_oidc_idp};
+use super::{default_test_config, login, spawn_http_server, spawn_mock_oidc_idp, TestDatabase};
 
 const EMAIL: &str = "owner@example.com";
 const PASSWORD: &str = "Owner!Passw0rd";

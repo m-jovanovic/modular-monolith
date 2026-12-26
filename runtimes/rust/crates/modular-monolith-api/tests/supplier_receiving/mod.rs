@@ -1,6 +1,6 @@
 use super::assert_status;
 use reqwest::{Client, StatusCode};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 pub async fn verify(client: &Client, base: &str, token: &str, buyer_token: &str, product_id: Uuid) {

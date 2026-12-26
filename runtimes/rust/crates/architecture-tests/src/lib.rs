@@ -452,7 +452,7 @@ mod tests {
         assert!(
             !manifests
                 .iter()
-                .any(|m| m.rel_dir.starts_with("crates/modules/") && m.rel_dir != "crates/modules"),
+                .any(|m| m.rel_dir.starts_with("crates/modules/")),
             "Modules are folders in crates/modules/src, not separate crates: {names:?}"
         );
         for manifest in &manifests {
@@ -712,35 +712,7 @@ mod tests {
                 let paths = crate_paths(&rel, &source);
                 let own = |part: &str| paths.iter().any(|p| p.reaches(module, part));
                 let forbidden: Vec<&str> = match part.as_str() {
-                    "domain" => {
-                        let mut bad = Vec::new();
-                        for token in [
-                            "sqlx::",
-                            "axum::",
-                            "tokio::",
-                            "modular_monolith_common::database",
-                            "modular_monolith_common::web",
-                            "modular_monolith_common::event_bus",
-                            "modular_monolith_common::outbox",
-                            "modular_monolith_common::inbox",
-                            "modular_monolith_common::module",
-                        ] {
-                            if code.contains(token) {
-                                bad.push(token);
-                            }
-                        }
-                        if own("features") || own("database") || own("contracts") {
-                            bad.push("module features/database/contracts");
-                        }
-                        if all.iter().any(|m| {
-                            m.name != module
-                                && paths.iter().any(|p| p.segments.first() == Some(&m.name))
-                        }) {
-                            bad.push("another module");
-                        }
-                        bad
-                    }
-                    "contracts" => {
+                    "domain" | "contracts" => {
                         let mut bad = Vec::new();
                         for token in [
                             "sqlx::",
@@ -754,7 +726,26 @@ mod tests {
                                 bad.push(token);
                             }
                         }
-                        if own("domain") || own("features") || own("database") {
+                        if part == "domain" {
+                            for token in [
+                                "tokio::",
+                                "modular_monolith_common::event_bus",
+                                "modular_monolith_common::module",
+                            ] {
+                                if code.contains(token) {
+                                    bad.push(token);
+                                }
+                            }
+                            if own("features") || own("database") || own("contracts") {
+                                bad.push("module features/database/contracts");
+                            }
+                            if all.iter().any(|m| {
+                                m.name != module
+                                    && paths.iter().any(|p| p.segments.first() == Some(&m.name))
+                            }) {
+                                bad.push("another module");
+                            }
+                        } else if own("domain") || own("features") || own("database") {
                             bad.push("module internals");
                         }
                         bad
@@ -830,7 +821,6 @@ mod tests {
         let mut out = Vec::new();
 
         for (rel, source) in module_files(root, name) {
-            // Scan string literals containing SQL keywords
             for literal in split_source(&source).1 {
                 if !sql_re.is_match(&literal) {
                     continue;

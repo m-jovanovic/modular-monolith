@@ -2,7 +2,7 @@
 //! permission set.
 
 use chrono::Utc;
-use modular_monolith_api::{ModularMonolithApp, build_app};
+use modular_monolith_api::{build_app, ModularMonolithApp};
 use modular_monolith_common::auth::permissions_cache_key;
 use modular_monolith_common::event_bus::publish_integration_event;
 use modular_monolith_common::kernel::Clock;
@@ -22,10 +22,10 @@ use modular_monolith_modules::users::features::provision_external_user::{
 };
 use reqwest::{Client, Method, StatusCode};
 use rust_decimal::Decimal;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{TestDatabase, default_test_config, login, spawn_http_server, wait_for_async_drain};
+use super::{default_test_config, login, spawn_http_server, wait_for_async_drain, TestDatabase};
 
 struct Harness {
     app: ModularMonolithApp,
@@ -203,11 +203,9 @@ async fn idempotency_key_returns_the_first_order(h: &Harness) {
     let product_id = h.create_product(10).await;
     let key = format!("checkout-{}", Uuid::now_v7());
     let attempts = futures_join(h, product_id, &key).await;
-    assert!(
-        attempts
-            .iter()
-            .all(|(status, _)| *status == StatusCode::CREATED)
-    );
+    assert!(attempts
+        .iter()
+        .all(|(status, _)| *status == StatusCode::CREATED));
     assert!(
         attempts
             .iter()

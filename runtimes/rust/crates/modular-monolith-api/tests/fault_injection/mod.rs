@@ -4,12 +4,12 @@
 
 use std::time::Duration;
 
-use modular_monolith_api::{ModularMonolithApp, build_app};
+use modular_monolith_api::{build_app, ModularMonolithApp};
 use reqwest::{Client, Method, StatusCode};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{TestDatabase, default_test_config, spawn_http_server};
+use super::{default_test_config, spawn_http_server, TestDatabase};
 
 /// The message every injected database failure raises; it must never reach a client.
 const INJECTED_FAULT: &str = "injected database fault";

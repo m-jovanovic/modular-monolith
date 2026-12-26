@@ -44,76 +44,47 @@ impl GetStockItemsHandler {
         pool: &PgPool,
         query: StockQueryParams,
     ) -> AppResult<PagedList<StockItemResponse>> {
-        query_get_stock_items(pool, query).await
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StockQueryParams {
-    low_stock_only: Option<bool>,
-    status: Option<String>,
-    search: Option<String>,
-    low_stock_first: Option<bool>,
-    page: Option<i32>,
-    page_size: Option<i32>,
-}
-
-pub(crate) async fn get_stock_items(
-    State(module): State<Arc<InventoryModule>>,
-    ApiQuery(params): ApiQuery<StockQueryParams>,
-) -> Response {
-    match GetStockItemsHandler::handle(&module.pool, params).await {
-        Ok(items) => (StatusCode::OK, Json(items)).into_response(),
-        Err(err) => api_problem(err),
-    }
-}
-
-pub(crate) async fn query_get_stock_items(
-    pool: &PgPool,
-    query: StockQueryParams,
-) -> AppResult<PagedList<StockItemResponse>> {
-    let (page, page_size, offset) = normalize_paging(query.page, query.page_size);
-    let status = query
-        .status
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let search = query
-        .search
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| format!("%{s}%"));
-    let mut filters = Vec::new();
-    if query.low_stock_only.unwrap_or(false) {
-        filters.push("(s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued");
-    }
-    if status.is_some() {
-        // Each item has one status. "Low stock" elsewhere (lowStockOnly, isLowStock) also covers what is out of stock.
-        filters.push(
+        let (page, page_size, offset) = normalize_paging(query.page, query.page_size);
+        let status = query
+            .status
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let search = query
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{s}%"));
+        let mut filters = Vec::new();
+        if query.low_stock_only.unwrap_or(false) {
+            filters.push("(s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued");
+        }
+        if status.is_some() {
+            // Each item has one status. "Low stock" elsewhere (lowStockOnly, isLowStock) also covers what is out of stock.
+            filters.push(
             "(CASE WHEN s.is_discontinued THEN 'Discontinued'
                    WHEN s.quantity_on_hand = s.quantity_reserved THEN 'OutOfStock'
                    WHEN s.quantity_on_hand - s.quantity_reserved <= s.reorder_threshold THEN 'LowStock'
                    ELSE 'InStock' END) = $4",
         );
-    }
-    if search.is_some() {
-        filters.push("(s.sku || ' ' || s.product_name) COLLATE pg_c_utf8 ILIKE $3");
-    }
-    let filter = where_clause(&filters);
-    let (inner_order, order) = if query.low_stock_first.unwrap_or(false) {
-        (
-            "is_low_stock DESC, s.product_name ASC, s.sku ASC",
-            "p.is_low_stock DESC, p.product_name ASC, p.sku ASC",
-        )
-    } else {
-        ("s.sku ASC", "p.sku ASC")
-    };
-    // The count and the page in one statement: one round trip, one snapshot. A page past the end
-    // still returns the single count row, with NULL stock columns.
-    let sql = format!(
-        r#"SELECT t.total_count, p.*
+        }
+        if search.is_some() {
+            filters.push("(s.sku || ' ' || s.product_name) COLLATE pg_c_utf8 ILIKE $3");
+        }
+        let filter = where_clause(&filters);
+        let (inner_order, order) = if query.low_stock_first.unwrap_or(false) {
+            (
+                "is_low_stock DESC, s.product_name ASC, s.sku ASC",
+                "p.is_low_stock DESC, p.product_name ASC, p.sku ASC",
+            )
+        } else {
+            ("s.sku ASC", "p.sku ASC")
+        };
+        // The count and the page in one statement: one round trip, one snapshot. A page past the end
+        // still returns the single count row, with NULL stock columns.
+        let sql = format!(
+            r#"SELECT t.total_count, p.*
         FROM (
             SELECT COUNT(*)::int AS total_count
             FROM inventory.stock_items s
@@ -138,24 +109,46 @@ pub(crate) async fn query_get_stock_items(
             LIMIT $1 OFFSET $2
         ) p ON true
         ORDER BY {order}"#
-    );
-    let rows = sqlx::query(AssertSqlSafe(sql))
-        .bind(i64::from(page_size))
-        .bind(offset)
-        .bind(search)
-        .bind(status)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
+        );
+        let rows = sqlx::query(AssertSqlSafe(sql))
+            .bind(i64::from(page_size))
+            .bind(offset)
+            .bind(search)
+            .bind(status)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
 
-    let total_count: i32 = rows.first().map_or(0, |r| r.get("total_count"));
-    Ok(PagedList::new(
-        rows.iter()
-            .filter(|r| r.get::<Option<uuid::Uuid>, _>("id").is_some())
-            .map(map_stock_response)
-            .collect(),
-        page,
-        page_size,
-        total_count,
-    ))
+        let total_count: i32 = rows.first().map_or(0, |r| r.get("total_count"));
+        Ok(PagedList::new(
+            rows.iter()
+                .filter(|r| r.get::<Option<uuid::Uuid>, _>("id").is_some())
+                .map(map_stock_response)
+                .collect(),
+            page,
+            page_size,
+            total_count,
+        ))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StockQueryParams {
+    low_stock_only: Option<bool>,
+    status: Option<String>,
+    search: Option<String>,
+    low_stock_first: Option<bool>,
+    page: Option<i32>,
+    page_size: Option<i32>,
+}
+
+pub(crate) async fn get_stock_items(
+    State(module): State<Arc<InventoryModule>>,
+    ApiQuery(params): ApiQuery<StockQueryParams>,
+) -> Response {
+    match GetStockItemsHandler::handle(&module.pool, params).await {
+        Ok(items) => (StatusCode::OK, Json(items)).into_response(),
+        Err(err) => api_problem(err),
+    }
 }

@@ -365,7 +365,6 @@ async fn a_failing_subscription_gets_one_attempt_per_delivery_until_it_succeeds(
     bus.stop().await;
 }
 
-/// How long a test waits for something that must happen before it fails.
 const WAIT: Duration = Duration::from_secs(10);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -513,12 +512,15 @@ async fn in_memory_keeps_further_deliveries_queued_while_every_consumer_is_busy(
 }
 
 /// Runs against a real broker when `APP_TEST_RABBITMQ_URL` is set (CI and `verify.sh` start one).
+fn test_broker_url() -> Option<String> {
+    std::env::var("APP_TEST_RABBITMQ_URL")
+        .ok()
+        .filter(|url| !url.is_empty())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rabbitmq_handles_the_deliveries_of_one_queue_concurrently() {
-    if std::env::var("APP_TEST_RABBITMQ_URL")
-        .unwrap_or_default()
-        .is_empty()
-    {
+    if test_broker_url().is_none() {
         return;
     }
     const CONCURRENCY: usize = 3;
@@ -574,13 +576,9 @@ async fn rabbitmq_without_a_broker_has_no_dead_letters_and_cannot_redrive() {
     runtime.bus.stop().await;
 }
 
-/// Runs against a real broker when `APP_TEST_RABBITMQ_URL` is set (CI and `verify.sh` start one).
 #[tokio::test]
 async fn rabbitmq_delivers_retries_and_dead_letters_through_the_broker() {
-    if std::env::var("APP_TEST_RABBITMQ_URL")
-        .unwrap_or_default()
-        .is_empty()
-    {
+    if test_broker_url().is_none() {
         return;
     }
     let sink = SpanSink::in_memory();
@@ -652,13 +650,9 @@ async fn rabbitmq_delivers_retries_and_dead_letters_through_the_broker() {
     runtime.bus.stop().await;
 }
 
-/// Runs against a real broker when `APP_TEST_RABBITMQ_URL` is set (CI and `verify.sh` start one).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rabbitmq_stop_lets_the_delivery_in_flight_finish_and_ack() {
-    if std::env::var("APP_TEST_RABBITMQ_URL")
-        .unwrap_or_default()
-        .is_empty()
-    {
+    if test_broker_url().is_none() {
         return;
     }
     let cfg = config(EventBusTransport::RabbitMq, 1);
@@ -758,13 +752,11 @@ impl BrokerLink {
     }
 }
 
-/// Runs against a real broker when `APP_TEST_RABBITMQ_URL` is set (CI and `verify.sh` start one).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rabbitmq_reconnects_and_handles_the_delivery_the_lost_connection_cut_off() {
-    let broker_url = std::env::var("APP_TEST_RABBITMQ_URL").unwrap_or_default();
-    if broker_url.is_empty() {
+    let Some(broker_url) = test_broker_url() else {
         return;
-    }
+    };
     let link = BrokerLink::open(&broker_url).await;
     let mut cfg = config(EventBusTransport::RabbitMq, 1);
     cfg.rabbitmq.connection_string.clone_from(&link.url);
