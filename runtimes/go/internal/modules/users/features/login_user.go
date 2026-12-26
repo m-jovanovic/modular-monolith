@@ -60,10 +60,16 @@ func (h *LoginUserHandler) Handle(ctx context.Context, cmd LoginUserCommand) (do
 	}
 	const dummyArgon2idHash = "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"
 	if user == nil || user.PasswordHash == nil || *user.PasswordHash == "" {
-		_ = h.passwordHasher.Verify(cmd.Password, dummyArgon2idHash)
+		if _, err := h.passwordHasher.Verify(ctx, cmd.Password, dummyArgon2idHash); err != nil {
+			return domain.Result[AuthTokenResponse]{}, err
+		}
 		return domain.Failure[AuthTokenResponse](usersdomain.ErrInvalidCredentials), nil
 	}
-	if !h.passwordHasher.Verify(cmd.Password, *user.PasswordHash) {
+	verified, err := h.passwordHasher.Verify(ctx, cmd.Password, *user.PasswordHash)
+	if err != nil {
+		return domain.Result[AuthTokenResponse]{}, err
+	}
+	if !verified {
 		return domain.Failure[AuthTokenResponse](usersdomain.ErrInvalidCredentials), nil
 	}
 	if !user.IsActive {
