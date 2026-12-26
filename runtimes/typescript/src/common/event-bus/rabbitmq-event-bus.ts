@@ -192,7 +192,11 @@ export class RabbitMqEventBus implements IEventBus {
     while (!this.stopping) {
       let connection: ChannelModel | null = null;
       try {
-        const connected = await amqp.connect(this.options.connectionString, { clientProperties: { connection_name: "modular-monolith" } });
+        const connected = await amqp.connect(this.options.connectionString, {
+          clientProperties: { connection_name: "modular-monolith" },
+          // Without it a publish or an ack can wait about 40 ms in the socket for the broker's TCP acknowledgement.
+          noDelay: true,
+        });
         connection = connected;
         connection.on("error", () => undefined);
         const closed = new Promise<void>((resolve) => {
