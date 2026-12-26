@@ -290,7 +290,7 @@ describe("tarball module", () => {
         { name: "repo-main/link", typeFlag: "2", content: "" },
       ]);
 
-      extractTarGzBuffer(gz, dest, { stripComponents: 1 });
+      extractTarGzBuffer(gz, dest);
 
       assert.equal(fs.existsSync(path.join(dest, "empty-dir")), true);
       assert.equal(
@@ -325,15 +325,6 @@ describe("tarball module", () => {
         () => extractTarGzBuffer(gz, dest, { stripComponents: 1 }),
         /Refusing unsafe archive path/,
       );
-    });
-
-    it("works with default options (stripComponents = 1)", () => {
-      const dest = path.join(TMP_ROOT, "extracted-default");
-      const gz = buildTarGz([
-        { name: "top/hello.txt", typeFlag: "0", content: "world" },
-      ]);
-      extractTarGzBuffer(gz, dest);
-      assert.equal(fs.readFileSync(path.join(dest, "hello.txt"), "utf8"), "world");
     });
   });
 

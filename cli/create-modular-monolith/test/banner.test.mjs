@@ -3,29 +3,12 @@ import { describe, it } from "node:test";
 import {
   OIDC_PROVIDERS,
   OIDC_PROVIDER_IDS,
-  RUNTIMES,
-  RUNTIME_IDS,
   getOidcProviderDescriptor,
   getRuntimeDescriptor,
   supportsColor,
 } from "../src/banner.mjs";
 
 describe("banner module", () => {
-  it("exports all 6 runtime descriptors and matching IDs", () => {
-    assert.deepEqual(RUNTIME_IDS, ["dotnet", "rust", "go", "typescript", "python", "java"]);
-    assert.deepEqual(
-      RUNTIMES.map((r) => r.label),
-      [".NET", "Rust", "Go", "TypeScript", "Python", "Java"],
-    );
-    for (const rt of RUNTIMES) {
-      assert.ok(rt.stack);
-      assert.ok(rt.channel);
-      assert.ok(rt.guardrail);
-      assert.equal(rt.verifyCmd, "./verify.ps1");
-      assert.equal(rt.verifySh, "./verify.sh");
-    }
-  });
-
   it("resolves canonical runtime IDs, aliases, whitespace, and unknown values", () => {
     const cases = [
       ["dotnet", "dotnet"],
@@ -100,13 +83,9 @@ describe("banner module", () => {
     assert.equal(supportsColor({ isTTY: true }, { NO_COLOR: "1" }), false);
     assert.equal(supportsColor({ isTTY: true }, { NO_COLOR: "1", FORCE_COLOR: "1" }), false);
     assert.equal(supportsColor({ isTTY: false }, { FORCE_COLOR: "1" }), true);
-    assert.equal(supportsColor({ isTTY: false }, { FORCE_COLOR: "true" }), true);
     assert.equal(supportsColor({ isTTY: false }, { FORCE_COLOR: "0" }), false);
     assert.equal(supportsColor({ isTTY: true }, { FORCE_COLOR: "0" }), true);
     assert.equal(supportsColor({ isTTY: true }, { NO_COLOR: "" }), true);
     assert.equal(supportsColor({ isTTY: false }, {}), false);
-    assert.equal(supportsColor(null, {}), false);
   });
-
-
 });

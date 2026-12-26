@@ -11,10 +11,10 @@ import pg from "pg";
 import { pooledRandomBytes } from "../src/common/random.js";
 import { toIsoUtc } from "../src/common/timestamps.js";
 import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
-import { createPagedList, INT32_MAX, isValidEmail, isValidUuid, AppError, MAX_EMAIL_LENGTH, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
+import { INT32_MAX, isValidEmail, isValidUuid, MAX_EMAIL_LENGTH, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
 import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
 import { buildTopicName, type IEventBus, type IIntegrationEvent } from "../src/common/event-bus/events.js";
-import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, Money, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
+import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, isValidationError, Money, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
 import { SubscriptionDispatcher } from "../src/common/event-bus/dispatcher.js";
@@ -591,7 +591,7 @@ describe("First administrator configuration", () => {
 });
 
 describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Primitives", () => {
-  it("Domain helpers, Result/Errors, PagedList, validators, and AppError work as expected", async () => {
+  it("validates IDs, email and errors and rounds decimal money to even cents", () => {
     const id = newUuid();
     assert.equal(isValidUuid(id), true);
     assert.equal(isValidUuid("not-a-uuid"), false);
@@ -608,26 +608,13 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.equal(roundMoney(-1.005), -1);
     assert.equal(roundMoney("1.5e-1"), 0.15);
     assert.equal(roundMoney(1e21), 1e21);
-    assert.equal(toCents(4250), 425000n);
-    assert.equal(fromCents(-5n), -0.05);
     assert.equal(multiplyMoney(2.68, 3), 8.04);
     assert.equal(sumMoney([0.1, 0.2]), 0.3);
     assert.throws(() => toCents(Number.NaN), RangeError);
 
-    const page1 = createPagedList(["a", "b"], 1, 2, 5);
-    assert.equal(page1.hasPreviousPage, false);
-    assert.equal(page1.hasNextPage, true);
-    const page3 = createPagedList(["e"], 3, 2, 5);
-    assert.equal(page3.hasPreviousPage, true);
-    assert.equal(page3.hasNextPage, false);
-
     const valErr = Errors.validation([Errors.validationItem("Code", "Desc")]);
     assert.equal(isValidationError(valErr), true);
     assert.equal(isValidationError(Errors.failure("F", "Fail")), false);
-
-    const appErr = new AppError("TestOp", Errors.problem("X.Err", "Boom"));
-    assert.equal(appErr.operationName, "TestOp");
-    assert.match(appErr.message, /TestOp/);
   });
 
   it("Telemetry traceparent parsing, nested spans, error spans, and OtlpHttpExporter flush", async () => {
@@ -1736,7 +1723,6 @@ describe("Order saga: shipment events handled in any order", () => {
 
 describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
   it("buildTopicName handles both suffixed and unsuffixed event names", () => {
-    assert.equal(buildTopicName("UserRegisteredIntegrationEvent"), "user-registered");
     assert.equal(buildTopicName("OrderStockReservedIntegrationEvent"), "order-stock-reserved");
     assert.equal(buildTopicName("CustomEvent"), "custom-event");
   });

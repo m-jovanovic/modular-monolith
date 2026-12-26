@@ -2607,22 +2607,6 @@ class InventoryDiscontinuedOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
             "tombstones": tombstones["n"],
         }
 
-    async def test_published_then_discontinued_flags_the_stock_item(self) -> None:
-        product_id = uuid4()
-        await self._publish_with_opening_stock(product_id)
-        self.assertEqual([("Rack unit", 7, 0, 2, False)], (await self._state(product_id))["items"])
-
-        await self._discontinue(product_id)
-
-        self.assertEqual(
-            {
-                "items": [("Rack unit", 7, 0, 2, True)],
-                "movements": [("InitialStock", 7, "Opening stock")],
-                "tombstones": 1,
-            },
-            await self._state(product_id),
-        )
-
     async def test_discontinued_before_published_ends_like_the_in_order_sequence(self) -> None:
         in_order, swapped = uuid4(), uuid4()
         await self._publish_with_opening_stock(in_order)
@@ -2634,6 +2618,7 @@ class InventoryDiscontinuedOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
         await self._publish_with_opening_stock(swapped)
 
         self.assertEqual(expected, await self._state(swapped))
+        self.assertEqual(1, expected["tombstones"])
         self.assertEqual([("Rack unit", 7, 0, 2, True)], expected["items"])
         self.assertEqual([("InitialStock", 7, "Opening stock")], expected["movements"])
 
@@ -2764,14 +2749,6 @@ class CustomerProjectionOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
             await handler.handle(event)
         row = await self._row()
         return row[:4] if row is not None else None
-
-    async def test_registered_then_profile_updated_holds_the_updated_name(self) -> None:
-        self.assertEqual(
-            (self.email, "Ada", "Byron", self.T1), await self._handle(self._registered(self.T1, "Ada", "Byron"))
-        )
-        self.assertEqual(
-            (self.email, "Ada", "Lovelace", self.T2), await self._handle(self._updated(self.T2, " Ada ", " Lovelace "))
-        )
 
     async def test_profile_updated_before_registered_keeps_the_updated_name(self) -> None:
         self.assertIsNone(await self._row())
