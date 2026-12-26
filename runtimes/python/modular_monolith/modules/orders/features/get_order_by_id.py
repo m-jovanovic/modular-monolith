@@ -55,29 +55,30 @@ def map_order_head(h: dict[str, Any], items: list[OrderItemResponse]) -> OrderRe
     return OrderResponse(**h, items=items)
 
 
+ORDER_SELECT = """
+    SELECT
+        o.id,
+        o.order_number,
+        o.customer_id,
+        o.customer_name,
+        o.customer_email,
+        o.shipping_street,
+        o.shipping_city,
+        o.shipping_country,
+        o.shipping_postal_code,
+        o.currency,
+        o.total_amount,
+        o.status,
+        o.carrier,
+        o.tracking_code,
+        o.rejection_reason,
+        o.cancellation_reason,
+        o.created_at_utc,
+        o.updated_at_utc
+    FROM orders.orders o
+"""
+
 class GetOrderByIdQueryHandler:
-    _HEAD_SQL = """
-        SELECT
-            o.id,
-            o.order_number,
-            o.customer_id,
-            o.customer_name,
-            o.customer_email,
-            o.shipping_street,
-            o.shipping_city,
-            o.shipping_country,
-            o.shipping_postal_code,
-            o.currency,
-            o.total_amount,
-            o.status,
-            o.carrier,
-            o.tracking_code,
-            o.rejection_reason,
-            o.cancellation_reason,
-            o.created_at_utc,
-            o.updated_at_utc
-        FROM orders.orders o
-    """
     _ITEMS_SQL = """
         SELECT
             oi.id,
@@ -101,7 +102,7 @@ class GetOrderByIdQueryHandler:
             filters.append(("o.customer_id = %s", (customer_id,)))
         where, head_params = where_clause(filters)
         head_rows, item_rows = await self._db.fetch_batch(
-            (self._HEAD_SQL + where, head_params), (self._ITEMS_SQL, (order_id,))
+            (ORDER_SELECT + where, head_params), (self._ITEMS_SQL, (order_id,))
         )
         if not head_rows:
             return Result.failure(OrderErrors.not_found(order_id))

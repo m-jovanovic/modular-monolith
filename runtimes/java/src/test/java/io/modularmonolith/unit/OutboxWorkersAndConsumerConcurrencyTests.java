@@ -129,7 +129,11 @@ class OutboxWorkersAndConsumerConcurrencyTests {
         CommonInfrastructureConfiguration configuration = new CommonInfrastructureConfiguration();
         try (HikariDataSource pool = new HikariDataSource()) {
             pool.setMaximumPoolSize(64);
-            assertEquals(4, configuration.outboxOptions(config(Map.of()), pool, modules).workers());
+            AppEnvironmentConfig defaults = config(Map.of());
+            assertEquals(1024, defaults.eventBusOptions().channelCapacity());
+            assertEquals(4, defaults.rabbitMqOptions().consumerConcurrency());
+            assertEquals(4, defaults.outboxOptions().dispatchConcurrency());
+            assertEquals(4, configuration.outboxOptions(defaults, pool, modules).workers());
             assertEquals(6, configuration.outboxOptions(config(Map.of("Outbox__Workers", "9")), pool, modules).workers());
             pool.setMaximumPoolSize(10);
             OutboxOptions guarded = configuration.outboxOptions(
@@ -207,21 +211,13 @@ class OutboxWorkersAndConsumerConcurrencyTests {
 
         EventBusSubscriptions registry = new EventBusSubscriptions();
         registry.subscribe(ParallelProbeIntegrationEvent.class, "probe.parallel", "ParallelProbe",
-                new IIntegrationEventHandler<>() {
-                    @Override
-                    public Class<ParallelProbeIntegrationEvent> eventType() {
-                        return ParallelProbeIntegrationEvent.class;
+                probe(event -> {
+                    allInFlight.countDown();
+                    await(gates.get(event.payload()));
+                    if (event.payload().equals("poison")) {
+                        throw new IllegalStateException("Simulated poison message");
                     }
-
-                    @Override
-                    public void handle(ParallelProbeIntegrationEvent event) {
-                        allInFlight.countDown();
-                        await(gates.get(event.payload()));
-                        if (event.payload().equals("poison")) {
-                            throw new IllegalStateException("Simulated poison message");
-                        }
-                    }
-                });
+                }));
 
         Logger dispatcherLogger = (Logger) org.slf4j.LoggerFactory.getLogger(SubscriptionDispatcher.class);
         Level previousLevel = dispatcherLogger.getLevel();
@@ -349,21 +345,13 @@ class OutboxWorkersAndConsumerConcurrencyTests {
         CountDownLatch releaseFirst = new CountDownLatch(1);
         EventBusSubscriptions registry = new EventBusSubscriptions();
         registry.subscribe(ParallelProbeIntegrationEvent.class, "probe.serial", "SerialProbe",
-                new IIntegrationEventHandler<>() {
-                    @Override
-                    public Class<ParallelProbeIntegrationEvent> eventType() {
-                        return ParallelProbeIntegrationEvent.class;
+                probe(event -> {
+                    if (event.payload().equals("first")) {
+                        firstInFlight.countDown();
+                        await(releaseFirst);
                     }
-
-                    @Override
-                    public void handle(ParallelProbeIntegrationEvent event) {
-                        if (event.payload().equals("first")) {
-                            firstInFlight.countDown();
-                            await(releaseFirst);
-                        }
-                        handled.add(event.payload());
-                    }
-                });
+                    handled.add(event.payload());
+                }));
 
         SubscriptionDispatcher dispatcher = new SubscriptionDispatcher(new EventBusOptions(64, 2, 1, 1));
         try (InMemoryEventBus bus = new InMemoryEventBus(registry, dispatcher, 64, 1);
@@ -397,21 +385,13 @@ class OutboxWorkersAndConsumerConcurrencyTests {
         List<String> handled = new CopyOnWriteArrayList<>();
         EventBusSubscriptions registry = new EventBusSubscriptions();
         registry.subscribe(ParallelProbeIntegrationEvent.class, "probe.faulty", "FaultyProbe",
-                new IIntegrationEventHandler<>() {
-                    @Override
-                    public Class<ParallelProbeIntegrationEvent> eventType() {
-                        return ParallelProbeIntegrationEvent.class;
+                probe(event -> {
+                    switch (event.payload()) {
+                        case "error" -> throw new AssertionError("Simulated handler error");
+                        case "stuck" -> await(releaseStuck);
+                        default -> handled.add(event.payload());
                     }
-
-                    @Override
-                    public void handle(ParallelProbeIntegrationEvent event) {
-                        switch (event.payload()) {
-                            case "error" -> throw new AssertionError("Simulated handler error");
-                            case "stuck" -> await(releaseStuck);
-                            default -> handled.add(event.payload());
-                        }
-                    }
-                });
+                }));
 
         Logger busLogger = (Logger) org.slf4j.LoggerFactory.getLogger(InMemoryEventBus.class);
         Level previousLevel = busLogger.getLevel();

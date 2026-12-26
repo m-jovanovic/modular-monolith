@@ -27,8 +27,6 @@ public sealed partial class PolyglotRuntimeConformanceTests
 
     private static string Json(object value) => JsonSerializer.Serialize(value);
 
-    private static string Chars(char c, int count) => new(c, count);
-
     private static string Boxes(int count) => string.Concat(Enumerable.Repeat("\U0001F4E6", count));
 
     private static IReadOnlyList<ErrorCase> ErrorCases(Guid productId, Guid categoryId, string seededSku, string seededSlug)
@@ -63,13 +61,13 @@ public sealed partial class PolyglotRuntimeConformanceTests
                 Json(new { email = "", password = "", firstName = "", lastName = "" }), HttpStatusCode.BadRequest, Validation,
                 ["Email.NotEmpty", "FirstName.NotEmpty", "LastName.NotEmpty", "Password.NotEmpty"]),
             new("register format and lengths", post, "/api/users/register", Anonymous,
-                Json(new { email = "not-an-email", password = "short", firstName = Chars('a', 101), lastName = "B" }),
+                Json(new { email = "not-an-email", password = "short", firstName = new string('a', 101), lastName = "B" }),
                 HttpStatusCode.BadRequest, Validation, ["Email.InvalidFormat", "FirstName.MaxLength", "Password.MinLength"]),
             new("register max lengths", post, "/api/users/register", Anonymous,
-                Json(new { email = Chars('e', 250) + "@example.com", password = Chars('P', 129), firstName = "A", lastName = Chars('b', 101) }),
+                Json(new { email = new string('e', 250) + "@example.com", password = new string('P', 129), firstName = "A", lastName = new string('b', 101) }),
                 HttpStatusCode.BadRequest, Validation, ["Email.MaxLength", "LastName.MaxLength", "Password.MaxLength"]),
             new("overlong malformed email", post, "/api/users/register", Anonymous,
-                Json(new { email = Chars('e', 257), password = "Valid!Pass123", firstName = "A", lastName = "B" }),
+                Json(new { email = new string('e', 257), password = "Valid!Pass123", firstName = "A", lastName = "B" }),
                 HttpStatusCode.BadRequest, Validation, ["Email.MaxLength"]),
             // Lengths count characters (code points), not bytes or UTF-16 units.
             new("multi-byte names", post, "/api/users/register", Anonymous,
@@ -79,24 +77,24 @@ public sealed partial class PolyglotRuntimeConformanceTests
                 HttpStatusCode.BadRequest, Validation, ["Email.NotEmpty", "Password.NotEmpty"]),
             new("login bad email", post, "/api/users/login", Anonymous, Json(new { email = "nope", password = "x" }),
                 HttpStatusCode.BadRequest, Validation, ["Email.InvalidFormat"]),
-            new("profile", put, "/api/users/me/profile", "Customer", Json(new { firstName = "", lastName = Chars('b', 101) }),
+            new("profile", put, "/api/users/me/profile", "Customer", Json(new { firstName = "", lastName = new string('b', 101) }),
                 HttpStatusCode.BadRequest, Validation, ["FirstName.NotEmpty", "LastName.MaxLength"]),
             new("role empty", put, $"/api/users/{id}/role", "Admin", Json(new { roleName = "" }),
                 HttpStatusCode.BadRequest, Validation, ["RoleName.NotEmpty"]),
-            new("role too long", put, $"/api/users/{id}/role", "Admin", Json(new { roleName = Chars('r', 51) }),
+            new("role too long", put, $"/api/users/{id}/role", "Admin", Json(new { roleName = new string('r', 51) }),
                 HttpStatusCode.BadRequest, Validation, ["RoleName.MaxLength"]),
             new("status empty", put, $"/api/users/{id}/status", "Admin", "{}",
                 HttpStatusCode.BadRequest, Validation, ["IsActive.NotEmpty"]),
 
             // ---- Validation: catalog
             new("category empty", post, "/api/catalog/categories", "Admin",
-                Json(new { slug = "", name = "", description = Chars('d', 501) }), HttpStatusCode.BadRequest, Validation,
+                Json(new { slug = "", name = "", description = new string('d', 501) }), HttpStatusCode.BadRequest, Validation,
                 ["Description.MaxLength", "Name.NotEmpty", "Slug.NotEmpty"]),
             new("category format", post, "/api/catalog/categories", "Admin",
-                Json(new { slug = "Bad Slug!", name = Chars('n', 121), description = (string?)null }), HttpStatusCode.BadRequest, Validation,
+                Json(new { slug = "Bad Slug!", name = new string('n', 121), description = (string?)null }), HttpStatusCode.BadRequest, Validation,
                 ["Name.MaxLength", "Slug.InvalidFormat"]),
             new("category slug length", post, "/api/catalog/categories", "Admin",
-                Json(new { slug = Chars('s', 81), name = "N", description = (string?)null }), HttpStatusCode.BadRequest, Validation,
+                Json(new { slug = new string('s', 81), name = "N", description = (string?)null }), HttpStatusCode.BadRequest, Validation,
                 ["Slug.MaxLength"]),
             new("product empty", post, "/api/catalog/products", "Admin",
                 Json(new
@@ -110,10 +108,10 @@ public sealed partial class PolyglotRuntimeConformanceTests
                     "WeightGrams.GreaterThan"
                 ]),
             new("product format and lengths", post, "/api/catalog/products", "Admin",
-                Product(sku: "BAD SKU!", name: Chars('x', 201), description: Chars('d', 2001), currency: "US"),
+                Product(sku: "BAD SKU!", name: new string('x', 201), description: new string('d', 2001), currency: "US"),
                 HttpStatusCode.BadRequest, Validation, ["Currency.Length", "Description.MaxLength", "Name.MaxLength", "Sku.InvalidFormat"]),
             new("product sku length", post, "/api/catalog/products", "Admin",
-                Product(sku: Chars('S', 41)),
+                Product(sku: new string('S', 41)),
                 HttpStatusCode.BadRequest, Validation, ["Sku.MaxLength"]),
             new("price", put, $"/api/catalog/products/{id}/price", "Admin", Json(new { unitPrice = 0m }),
                 HttpStatusCode.BadRequest, Validation, ["UnitPrice.GreaterThan"]),
@@ -137,25 +135,25 @@ public sealed partial class PolyglotRuntimeConformanceTests
 
             // ---- Validation: inventory
             new("restock", post, $"/api/inventory/stock/{productId}/restock", "WarehouseOperator",
-                Json(new { quantity = 0, reference = Chars('r', 251) }), HttpStatusCode.BadRequest, Validation,
+                Json(new { quantity = 0, reference = new string('r', 251) }), HttpStatusCode.BadRequest, Validation,
                 ["Quantity.GreaterThan", "Reference.MaxLength"]),
             new("adjust empty reason", put, $"/api/inventory/stock/{productId}/adjust", "WarehouseOperator",
                 Json(new { quantityDelta = 1, reorderThreshold = (int?)null, reason = "" }), HttpStatusCode.BadRequest, Validation,
                 ["Reason.NotEmpty"]),
             new("adjust long reason", put, $"/api/inventory/stock/{productId}/adjust", "WarehouseOperator",
-                Json(new { quantityDelta = 1, reorderThreshold = (int?)null, reason = Chars('r', 251) }), HttpStatusCode.BadRequest, Validation,
+                Json(new { quantityDelta = 1, reorderThreshold = (int?)null, reason = new string('r', 251) }), HttpStatusCode.BadRequest, Validation,
                 ["Reason.MaxLength"]),
             new("purchase order empty", post, "/api/inventory/purchase-orders", "WarehouseOperator",
                 Json(new { productId = EmptyId, supplier = "   ", quantity = 0 }), HttpStatusCode.BadRequest, Validation,
                 ["ProductId.NotEmpty", "Quantity.OutOfRange", "Supplier.NotEmpty"]),
             new("purchase order limits", post, "/api/inventory/purchase-orders", "WarehouseOperator",
-                Json(new { productId, supplier = Chars('s', 121), quantity = 1_000_001 }), HttpStatusCode.BadRequest, Validation,
+                Json(new { productId, supplier = new string('s', 121), quantity = 1_000_001 }), HttpStatusCode.BadRequest, Validation,
                 ["Quantity.OutOfRange", "Supplier.MaxLength"]),
             new("receipt empty", post, $"/api/inventory/purchase-orders/{id}/receive", "WarehouseOperator",
                 Json(new { quantity = 0, receiptReference = "" }), HttpStatusCode.BadRequest, Validation,
                 ["Quantity.OutOfRange", "ReceiptReference.NotEmpty"]),
             new("receipt long reference", post, $"/api/inventory/purchase-orders/{id}/receive", "WarehouseOperator",
-                Json(new { quantity = 1, receiptReference = Chars('x', 101) }), HttpStatusCode.BadRequest, Validation,
+                Json(new { quantity = 1, receiptReference = new string('x', 101) }), HttpStatusCode.BadRequest, Validation,
                 ["ReceiptReference.MaxLength"]),
 
             // ---- Validation: orders and shipments
@@ -170,8 +168,8 @@ public sealed partial class PolyglotRuntimeConformanceTests
             new("order limits", post, "/api/orders", "Customer",
                 Json(new
                 {
-                    recipientName = Chars('r', 201), shippingStreet = Chars('s', 251), shippingCity = Chars('c', 101),
-                    shippingCountry = Chars('c', 101), shippingPostalCode = Chars('p', 31),
+                    recipientName = new string('r', 201), shippingStreet = new string('s', 251), shippingCity = new string('c', 101),
+                    shippingCountry = new string('c', 101), shippingPostalCode = new string('p', 31),
                     items = new object[] { new { productId = EmptyId, quantity = 0 }, new { productId, quantity = 10_001 } }
                 }),
                 HttpStatusCode.BadRequest, Validation,
@@ -180,13 +178,13 @@ public sealed partial class PolyglotRuntimeConformanceTests
                     "RecipientName.MaxLength", "ShippingCity.MaxLength", "ShippingCountry.MaxLength", "ShippingPostalCode.MaxLength",
                     "ShippingStreet.MaxLength"
                 ]),
-            new("cancel reason", post, $"/api/orders/{id}/cancel", "Customer", Json(new { reason = Chars('x', 501) }),
+            new("cancel reason", post, $"/api/orders/{id}/cancel", "Customer", Json(new { reason = new string('x', 501) }),
                 HttpStatusCode.BadRequest, Validation, ["Reason.MaxLength"]),
             new("dispatch", post, $"/api/shipments/{id}/dispatch", "WarehouseOperator",
-                Json(new { carrier = "", trackingCode = Chars('t', 81) }), HttpStatusCode.BadRequest, Validation,
+                Json(new { carrier = "", trackingCode = new string('t', 81) }), HttpStatusCode.BadRequest, Validation,
                 ["Carrier.NotEmpty", "TrackingCode.MaxLength"]),
             new("dispatch carrier length", post, $"/api/shipments/{id}/dispatch", "WarehouseOperator",
-                Json(new { carrier = Chars('c', 81), trackingCode = (string?)null }), HttpStatusCode.BadRequest, Validation,
+                Json(new { carrier = new string('c', 81), trackingCode = (string?)null }), HttpStatusCode.BadRequest, Validation,
                 ["Carrier.MaxLength"]),
 
             // ---- Missing fields take their defaults and null strings mean "": both are then validated

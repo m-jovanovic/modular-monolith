@@ -1,5 +1,3 @@
-using ModularMonolith.Common;
-using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Outbox;
 using ModularMonolith.Modules.Orders.Contracts;
@@ -15,17 +13,17 @@ internal sealed class CancelShipmentByOrderCommandHandler(
     TimeProvider timeProvider,
     ShipmentsDb db)
 {
-    public async Task<Result> Handle(
+    public Task Handle(
         CancelShipmentByOrderCommand command,
         CancellationToken cancellationToken = default)
     {
-        return await db.Session.InTransactionAsync(
+        return db.Session.InTransactionAsync(
             async () =>
             {
                 await db.LockOrderAsync(command.OrderId, cancellationToken);
                 if (await db.WasOrderCancelledAsync(command.OrderId, cancellationToken))
                 {
-                    return Result.Success();
+                    return;
                 }
 
                 // The order lock serializes cancellation with creation. The shipment row lock
@@ -38,7 +36,7 @@ internal sealed class CancelShipmentByOrderCommandHandler(
                     timeProvider.GetUtcNow().UtcDateTime);
                 if (accepted is null)
                 {
-                    return Result.Success();
+                    return;
                 }
 
                 if (shipment is not null)
@@ -47,7 +45,6 @@ internal sealed class CancelShipmentByOrderCommandHandler(
                 }
 
                 await db.RecordCancellationAsync(accepted, cancellationToken);
-                return Result.Success();
             },
             cancellationToken);
     }
@@ -57,19 +54,12 @@ internal sealed class OrderCancelledIntegrationEventHandler(
     CancelShipmentByOrderCommandHandler handler)
     : IntegrationEventHandler<OrderCancelledIntegrationEvent>
 {
-    public override async Task Handle(
+    public override Task Handle(
         OrderCancelledIntegrationEvent integrationEvent,
-        CancellationToken cancellationToken = default)
-    {
-        Result result = await handler.Handle(
+        CancellationToken cancellationToken = default) =>
+        handler.Handle(
             new CancelShipmentByOrderCommand(integrationEvent.OrderId, integrationEvent.OrderNumber),
             cancellationToken);
-
-        if (result.IsFailure)
-        {
-            throw new AppException(nameof(CancelShipmentByOrderCommand), result.Error);
-        }
-    }
 }
 
 internal sealed class OrderCancellationAcceptedDomainEventHandler(IEventBus eventBus)

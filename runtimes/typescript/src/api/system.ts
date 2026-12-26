@@ -93,44 +93,27 @@ export function createSystemRouter(deps: {
       error: string | null;
     }> = [];
 
-    let allHealthy = true;
-
     for (const schemaName of READINESS_SCHEMAS) {
       const checkStart = performance.now();
+      let error: string | null = null;
       try {
         const res = await deps.pool.query<{ schema_name: string }>(
           "SELECT schema_name FROM information_schema.schemata WHERE schema_name = $1",
           [schemaName],
         );
-        const durationMs = Math.round((performance.now() - checkStart) * 100) / 100;
-        if (res.rows.length > 0) {
-          checks.push({
-            name: `schema:${schemaName}`,
-            status: "Healthy",
-            durationMs,
-            error: null,
-          });
-        } else {
-          allHealthy = false;
-          checks.push({
-            name: `schema:${schemaName}`,
-            status: "Unhealthy",
-            durationMs,
-            error: `Schema '${schemaName}' does not exist.`,
-          });
-        }
+        if (res.rows.length === 0) error = `Schema '${schemaName}' does not exist.`;
       } catch {
-        allHealthy = false;
-        const durationMs = Math.round((performance.now() - checkStart) * 100) / 100;
-        checks.push({
-          name: `schema:${schemaName}`,
-          status: "Unhealthy",
-          durationMs,
-          error: "Database readiness check failed.",
-        });
+        error = "Database readiness check failed.";
       }
+      checks.push({
+        name: `schema:${schemaName}`,
+        status: error === null ? "Healthy" : "Unhealthy",
+        durationMs: Math.round((performance.now() - checkStart) * 100) / 100,
+        error,
+      });
     }
 
+    const allHealthy = checks.every((check) => check.status === "Healthy");
     const totalDurationMs = Math.round((performance.now() - totalStart) * 100) / 100;
     return c.json(
       {

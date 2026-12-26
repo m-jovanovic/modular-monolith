@@ -6,8 +6,6 @@ using Npgsql;
 
 namespace ModularMonolith.Modules.Catalog.Features.Categories;
 
-public sealed record GetCategoriesQuery;
-
 public sealed record CategoryResponse(
     Guid Id,
     string Slug,
@@ -19,7 +17,6 @@ public sealed record CategoryResponse(
 internal sealed class GetCategoriesQueryHandler(NpgsqlDataSource dataSource)
 {
     public async Task<Result<IReadOnlyCollection<CategoryResponse>>> Handle(
-        GetCategoriesQuery query,
         CancellationToken cancellationToken = default)
     {
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
@@ -52,7 +49,7 @@ internal static class GetCategoriesEndpoint
             CancellationToken cancellationToken) =>
         {
             Result<IReadOnlyCollection<CategoryResponse>> result =
-                await handler.Handle(new GetCategoriesQuery(), cancellationToken);
+                await handler.Handle(cancellationToken);
 
             return result.Match(Results.Ok, ApiResults.Problem);
         })

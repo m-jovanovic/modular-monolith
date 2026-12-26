@@ -1,6 +1,5 @@
 use chrono::{DateTime, Utc};
 use modular_monolith_common::domain::iso_utc;
-use modular_monolith_common::event_bus::IntegrationEvent;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -20,14 +19,7 @@ pub struct ProductPriceUpdatedIntegrationEvent {
     pub currency: String,
 }
 
-impl IntegrationEvent for ProductPriceUpdatedIntegrationEvent {
-    const EVENT_TYPE_NAME: &'static str = "ProductPriceUpdatedIntegrationEvent";
-
-    fn event_id(&self) -> Uuid {
-        self.id
-    }
-
-    fn occurred_on_utc(&self) -> DateTime<Utc> {
-        self.occurred_on_utc
-    }
-}
+impl_integration_event!(
+    ProductPriceUpdatedIntegrationEvent,
+    "ProductPriceUpdatedIntegrationEvent"
+);

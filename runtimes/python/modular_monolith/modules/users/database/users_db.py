@@ -96,7 +96,7 @@ class UsersDb(ModuleDatabase):
         async with scope.conn.cursor() as cur:
             await cur.execute(self._USER_SELECT_BY_ID, (user_id,))
             rows = await cur.fetchall()
-        return self._rehydrate(list(rows))
+        return self._rehydrate(rows)
 
     async def get_user_for_update(self, user_id: UUID) -> User | None:
         """The user under a row lock: a concurrent change of the same user waits for this transaction."""
@@ -111,13 +111,13 @@ class UsersDb(ModuleDatabase):
         async with self.read_connection() as conn, conn.cursor() as cur:
             await cur.execute(self._USER_SELECT_BY_IDENTITY, (identity_id,))
             rows = await cur.fetchall()
-        return self._rehydrate(list(rows))
+        return self._rehydrate(rows)
 
     async def get_user_by_email(self, email: str) -> User | None:
         async with self.read_connection() as conn, conn.cursor() as cur:
             await cur.execute(self._USER_SELECT_BY_EMAIL, (email,))
             rows = await cur.fetchall()
-        return self._rehydrate(list(rows))
+        return self._rehydrate(rows)
 
     async def user_exists_by_email(self, email: str) -> bool:
         async with self.read_connection() as conn, conn.cursor() as cur:

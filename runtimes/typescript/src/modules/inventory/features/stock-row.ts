@@ -43,3 +43,9 @@ export function mapStockRow(r: StockSqlRow): StockItemResponse {
     updatedAtUtc: toIsoUtc(r.updated_at_utc),
   };
 }
+
+export const STOCK_COLUMNS = `
+  s.id, s.product_id, s.sku, s.product_name, s.quantity_on_hand, s.quantity_reserved,
+  (s.quantity_on_hand - s.quantity_reserved) AS available_quantity, s.reorder_threshold,
+  ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued) AS is_low_stock,
+  s.is_discontinued, s.updated_at_utc`;

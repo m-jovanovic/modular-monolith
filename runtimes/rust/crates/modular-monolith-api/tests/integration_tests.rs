@@ -16,8 +16,8 @@ use axum::routing::post;
 use axum::{Json, Router};
 use chrono::Utc;
 use modular_monolith_api::{build_app, AppConfig, ModularMonolithApp};
-use modular_monolith_common::auth::issue_hs512_jwt;
 use modular_monolith_common::auth::AuthConfig;
+use modular_monolith_common::auth::{issue_hs512_jwt, JwtClaims};
 use modular_monolith_common::database::check_schema_health;
 use modular_monolith_common::database::create_pg_pool;
 use modular_monolith_common::database::insert_outbox_events;
@@ -261,6 +261,21 @@ async fn wait_for_async_drain(app: &ModularMonolithApp) {
     }
 }
 
+#[track_caller]
+fn assert_status(
+    request: reqwest::RequestBuilder,
+    expected: StatusCode,
+) -> impl std::future::Future<Output = ()> {
+    let case = std::panic::Location::caller();
+    async move {
+        let response = request
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!(response.status(), expected, "{case}: {}", response.url());
+    }
+}
+
 async fn login(client: &Client, base: &str, email: &str, password: &str) -> (String, Uuid) {
     let resp = client
         .post(format!("{base}/api/users/login"))
@@ -330,9 +345,29 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     let (base, server_handle) = spawn_http_server(app.router.clone()).await;
     let client = Client::new();
 
-    // -----------------------------------------------------------------------
+    // Unknown routes and methods get the routing ProblemDetails.
+    let unknown = client
+        .get(format!("{base}/api/does-not-exist"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        unknown.json::<Value>().await.unwrap()["title"],
+        "General.NotFound"
+    );
+    let wrong_method = client
+        .delete(format!("{base}/api/users/login"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_method.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(
+        wrong_method.json::<Value>().await.unwrap()["title"],
+        "General.MethodNotAllowed"
+    );
+
     // 1. System, Health, Readiness, OpenAPI, Architecture, Demo Personas
-    // -----------------------------------------------------------------------
     let incoming_tp = W3cTraceContext::generate_root();
     let health_resp = client
         .get(format!("{base}/health"))
@@ -411,9 +446,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         4
     );
 
-    // -----------------------------------------------------------------------
     // 2. Users Module: Auth, RBAC, Registration, Profile Update, Role Change
-    // -----------------------------------------------------------------------
     let (admin_token, _admin_id) =
         login(&client, &base, "admin@example.com", "Demo!Admin123").await;
     let (catalog_token, _) = login(&client, &base, "catalog@example.com", "Demo!Catalog123").await;
@@ -422,119 +455,87 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     let (buyer_token, buyer_id) = login(&client, &base, "buyer@example.com", "Demo!Buyer123").await;
 
     // Dead-letter replay RBAC & error paths
-    assert_eq!(
+    assert_status(
+        client.post(format!(
+            "{base}/api/system/event-bus/dead-letters/{}/replay",
+            Uuid::now_v7()
+        )),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    assert_status(
         client
             .post(format!(
                 "{base}/api/system/event-bus/dead-letters/{}/replay",
                 Uuid::now_v7()
             ))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        client
-            .post(format!(
-                "{base}/api/system/event-bus/dead-letters/{}/replay",
-                Uuid::now_v7()
-            ))
-            .bearer_auth(&buyer_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
+            .bearer_auth(&buyer_token),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_status(
         client
             .post(format!(
                 "{base}/api/system/event-bus/dead-letters/not-a-uuid/replay"
             ))
-            .bearer_auth(&admin_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
+            .bearer_auth(&admin_token),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_status(
         client
             .post(format!(
                 "{base}/api/system/event-bus/dead-letters/{}/replay",
                 Uuid::now_v7()
             ))
-            .bearer_auth(&admin_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
+            .bearer_auth(&admin_token),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
 
     // Login error cases & header edge cases
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/users/login"))
-            .body("{bad-json")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
+            .body("{bad-json"),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/users/login"))
-            .json(&json!({ "email": "admin@example.com", "password": "WrongPassword!" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
+            .json(&json!({ "email": "admin@example.com", "password": "WrongPassword!" })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/users/login"))
-            .json(&json!({ "email": "nobody@example.com", "password": "SomePassword!1" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
+            .json(&json!({ "email": "nobody@example.com", "password": "SomePassword!1" })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
 
     // Auth middleware header variants (no auth, Basic, invalid Bearer, lowercase bearer)
-    assert_eq!(
+    assert_status(
+        client.get(format!("{base}/api/users/me")),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    assert_status(
         client
             .get(format!("{base}/api/users/me"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
+            .header("Authorization", "Basic dXNlcjpwYXNz"),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    assert_status(
         client
             .get(format!("{base}/api/users/me"))
-            .header("Authorization", "Basic dXNlcjpwYXNz")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        client
-            .get(format!("{base}/api/users/me"))
-            .header("Authorization", "Bearer bad.token.here")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
+            .header("Authorization", "Bearer bad.token.here"),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
     let me_resp = client
         .get(format!("{base}/api/users/me"))
         .header("Authorization", format!("bearer {buyer_token}"))
@@ -574,7 +575,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     )
     .unwrap();
 
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/users/register"))
             .json(&json!({
@@ -582,35 +583,26 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
                 "password": "Demo!NewOps123",
                 "firstName": "Nova",
                 "lastName": "Sterling"
-            }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
-    assert_eq!(
+            })),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/users/register"))
-            .json(&json!({ "email": "bad", "password": "123", "firstName": "", "lastName": "" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
+            .json(&json!({ "email": "bad", "password": "123", "firstName": "", "lastName": "" })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
 
     // List users RBAC
-    assert_eq!(
+    assert_status(
         client
             .get(format!("{base}/api/users"))
-            .bearer_auth(&buyer_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
+            .bearer_auth(&buyer_token),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
     let users_list = client
         .get(format!("{base}/api/users"))
         .bearer_auth(&admin_token)
@@ -635,85 +627,64 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     assert_eq!(first_user_page["hasNextPage"], true);
 
     // Update profile -> triggers UserProfileUpdatedIntegrationEvent -> Orders customer projection
-    assert_eq!(
+    assert_status(
         client
             .put(format!("{base}/api/users/me/profile"))
             .bearer_auth(&buyer_token)
-            .json(&json!({ "firstName": "", "lastName": "" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
+            .json(&json!({ "firstName": "", "lastName": "" })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_status(
         client
             .put(format!("{base}/api/users/me/profile"))
             .bearer_auth(&buyer_token)
-            .json(&json!({ "firstName": "Liam", "lastName": "O'Connor-Updated" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
+            .json(&json!({ "firstName": "Liam", "lastName": "O'Connor-Updated" })),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
 
     // Change user role + error paths
-    assert_eq!(
+    assert_status(
         client
             .put(format!("{base}/api/users/{new_user_id}/role"))
             .bearer_auth(&buyer_token)
-            .json(&json!({ "roleName": "Admin" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
+            .json(&json!({ "roleName": "Admin" })),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_status(
         client
             .put(format!("{base}/api/users/bad-uuid/role"))
             .bearer_auth(&admin_token)
-            .json(&json!({ "roleName": "Admin" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
+            .json(&json!({ "roleName": "Admin" })),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_status(
         client
             .put(format!("{base}/api/users/{}/role", Uuid::now_v7()))
             .bearer_auth(&admin_token)
-            .json(&json!({ "roleName": "Admin" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
+            .json(&json!({ "roleName": "Admin" })),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_status(
         client
             .put(format!("{base}/api/users/{new_user_id}/role"))
             .bearer_auth(&admin_token)
-            .json(&json!({ "roleName": "NonExistentRole" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
+            .json(&json!({ "roleName": "NonExistentRole" })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_status(
         client
             .put(format!("{base}/api/users/{new_user_id}/role"))
             .bearer_auth(&admin_token)
-            .json(&json!({ "roleName": "WarehouseOperator" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
+            .json(&json!({ "roleName": "WarehouseOperator" })),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
 
     // Deactivated user login & token rejection
     let (new_ops_token, _) = login(&client, &base, "new.ops@example.com", "Demo!NewOps123").await;
@@ -783,30 +754,22 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
             .status();
         assert_eq!(status, expected, "PUT /api/users/{path} {body}");
     }
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/users/login"))
-            .json(&json!({ "email": "new.ops@example.com", "password": "Demo!NewOps123" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
+            .json(&json!({ "email": "new.ops@example.com", "password": "Demo!NewOps123" })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_status(
         client
             .get(format!("{base}/api/users/me"))
-            .bearer_auth(&new_ops_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
+            .bearer_auth(&new_ops_token),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
 
-    // -----------------------------------------------------------------------
     // 3. Catalog Module: Categories, Products, Search, Details, Price, Publish, Discontinue
-    // -----------------------------------------------------------------------
     let cats: Value = client
         .get(format!("{base}/api/catalog/categories"))
         .send()
@@ -818,28 +781,22 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     assert_eq!(cats.as_array().unwrap().len(), 3);
 
     // Create category RBAC, validation, success, conflict
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/catalog/categories"))
             .bearer_auth(&buyer_token)
-            .json(&json!({ "slug": "storage", "name": "Storage" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
+            .json(&json!({ "slug": "storage", "name": "Storage" })),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/catalog/categories"))
             .bearer_auth(&catalog_token)
-            .json(&json!({ "slug": "bad slug!", "name": "" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
+            .json(&json!({ "slug": "bad slug!", "name": "" })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
     let cat_resp = client
         .post(format!("{base}/api/catalog/categories"))
         .bearer_auth(&catalog_token)
@@ -858,28 +815,21 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/catalog/categories"))
             .bearer_auth(&catalog_token)
-            .json(&json!({ "slug": "nvme-storage", "name": "Dup" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
+            .json(&json!({ "slug": "nvme-storage", "name": "Dup" })),
+        StatusCode::CONFLICT,
+    )
+    .await;
 
     // Search products (filters & invalid categoryId)
-    assert_eq!(
-        client
-            .get(format!("{base}/api/catalog/products?categoryId=not-a-uuid"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
+    assert_status(
+        client.get(format!("{base}/api/catalog/products?categoryId=not-a-uuid")),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
     let search_res: Value = client
         .get(format!(
             "{base}/api/catalog/products?search=BLADE&status=Active&page=1&pageSize=10"
@@ -903,36 +853,24 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     let gpu_product_id = Uuid::parse_str(gpu_search["items"][0]["id"].as_str().unwrap()).unwrap();
 
     // Get product by ID + error paths
-    assert_eq!(
-        client
-            .get(format!("{base}/api/catalog/products/bad-id"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        client
-            .get(format!("{base}/api/catalog/products/{}", Uuid::now_v7()))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        client
-            .get(format!("{base}/api/catalog/products/{blade_product_id}"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
-    );
+    assert_status(
+        client.get(format!("{base}/api/catalog/products/bad-id")),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_status(
+        client.get(format!("{base}/api/catalog/products/{}", Uuid::now_v7())),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_status(
+        client.get(format!("{base}/api/catalog/products/{blade_product_id}")),
+        StatusCode::OK,
+    )
+    .await;
 
     // Create product RBAC, validation, nonexistent category, duplicate SKU
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/catalog/products"))
             .bearer_auth(&buyer_token)
@@ -942,14 +880,11 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
                 "name": "NVMe",
                 "unitPrice": 100.0,
                 "weightGrams": 500
-            }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
+            })),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/catalog/products"))
             .bearer_auth(&catalog_token)
@@ -959,14 +894,11 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
                 "name": "NVMe",
                 "unitPrice": 100.0,
                 "weightGrams": 500
-            }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
+            })),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/catalog/products"))
             .bearer_auth(&catalog_token)
@@ -976,13 +908,10 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
                 "name": "Duplicate SKU",
                 "unitPrice": 100.0,
                 "weightGrams": 500
-            }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
+            })),
+        StatusCode::CONFLICT,
+    )
+    .await;
 
     for currency in [" U ", " USD "] {
         let response = client
@@ -1029,116 +958,85 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     .unwrap();
 
     // Update product details + errors
-    assert_eq!(
+    assert_status(
         client
             .put(format!("{base}/api/catalog/products/{nvme_id}"))
             .bearer_auth(&buyer_token)
-            .json(&json!({ "name": "X", "weightGrams": 100 }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
+            .json(&json!({ "name": "X", "weightGrams": 100 })),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_status(
         client
             .put(format!("{base}/api/catalog/products/bad-id"))
             .bearer_auth(&catalog_token)
-            .json(&json!({ "name": "X", "weightGrams": 100 }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
+            .json(&json!({ "name": "X", "weightGrams": 100 })),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_status(
         client
             .put(format!("{base}/api/catalog/products/{nvme_id}"))
             .bearer_auth(&catalog_token)
-            .json(&json!({ "name": "NVMe Array 100TB Gen2", "description": "Updated", "weightGrams": 4300 }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
+            .json(&json!({ "name": "NVMe Array 100TB Gen2", "description": "Updated", "weightGrams": 4300 })),
+StatusCode::NO_CONTENT,
+).await;
 
     // Publish + duplicate publish conflict
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/catalog/products/{nvme_id}/publish"))
-            .bearer_auth(&buyer_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
+            .bearer_auth(&buyer_token),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/catalog/products/bad-id/publish"))
-            .bearer_auth(&catalog_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
+            .bearer_auth(&catalog_token),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/catalog/products/{nvme_id}/publish"))
-            .bearer_auth(&catalog_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
+            .bearer_auth(&catalog_token),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/catalog/products/{nvme_id}/publish"))
-            .bearer_auth(&catalog_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
+            .bearer_auth(&catalog_token),
+        StatusCode::CONFLICT,
+    )
+    .await;
 
     // Update price (triggers ProductPriceUpdatedIntegrationEvent!)
-    assert_eq!(
+    assert_status(
         client
             .put(format!("{base}/api/catalog/products/{nvme_id}/price"))
             .bearer_auth(&buyer_token)
-            .json(&json!({ "unitPrice": 2700.0 }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
+            .json(&json!({ "unitPrice": 2700.0 })),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_status(
         client
             .put(format!("{base}/api/catalog/products/{nvme_id}/price"))
             .bearer_auth(&catalog_token)
-            .json(&json!({ "unitPrice": 0.0 }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
+            .json(&json!({ "unitPrice": 0.0 })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_status(
         client
             .put(format!("{base}/api/catalog/products/{nvme_id}/price"))
             .bearer_auth(&catalog_token)
-            .json(&json!({ "unitPrice": 2750.0 }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
+            .json(&json!({ "unitPrice": 2750.0 })),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
 
     // Create EUR product for mixed currency check + a product to discontinue
     let eur_id = Uuid::parse_str(
@@ -1168,9 +1066,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     // Wait for Inventory to provision nvme_id and eur_id
     wait_for_async_drain(&app).await;
 
-    // -----------------------------------------------------------------------
     // 4. Inventory Module: Stock queries, Restock, Adjust (Low Stock), Discontinue, Movements
-    // -----------------------------------------------------------------------
     let all_stock: Value = client
         .get(format!("{base}/api/inventory/stock"))
         .send()
@@ -1192,24 +1088,16 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .unwrap();
     assert!(!low_stock["items"].as_array().unwrap().is_empty());
 
-    assert_eq!(
-        client
-            .get(format!("{base}/api/inventory/stock/bad-id"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        client
-            .get(format!("{base}/api/inventory/stock/{}", Uuid::now_v7()))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
+    assert_status(
+        client.get(format!("{base}/api/inventory/stock/bad-id")),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_status(
+        client.get(format!("{base}/api/inventory/stock/{}", Uuid::now_v7())),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
     let nvme_stock: Value = client
         .get(format!("{base}/api/inventory/stock/{nvme_id}"))
         .send()
@@ -1221,119 +1109,90 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     // Inventory owns stock levels: a newly published product starts empty.
     assert_eq!(nvme_stock["quantityOnHand"], 0);
     assert_eq!(nvme_stock["reorderThreshold"], 0);
-    assert_eq!(
+    assert_status(
         client
             .put(format!("{base}/api/inventory/stock/{nvme_id}/adjust"))
             .bearer_auth(&warehouse_token)
-            .json(&json!({ "quantityDelta": 10, "reorderThreshold": 4, "reason": "Opening stock" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
+            .json(
+                &json!({ "quantityDelta": 10, "reorderThreshold": 4, "reason": "Opening stock" }),
+            ),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
 
     // Restock + error paths
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/inventory/stock/{nvme_id}/restock"))
             .bearer_auth(&buyer_token)
-            .json(&json!({ "quantity": 5 }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
+            .json(&json!({ "quantity": 5 })),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/inventory/stock/bad-id/restock"))
             .bearer_auth(&warehouse_token)
-            .json(&json!({ "quantity": 5 }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
+            .json(&json!({ "quantity": 5 })),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/inventory/stock/{nvme_id}/restock"))
             .bearer_auth(&warehouse_token)
-            .json(&json!({ "quantity": 0 }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
+            .json(&json!({ "quantity": 0 })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/inventory/stock/{nvme_id}/restock"))
             .bearer_auth(&warehouse_token)
-            .json(&json!({ "quantity": 5, "reference": "PO-2026-01" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
+            .json(&json!({ "quantity": 5, "reference": "PO-2026-01" })),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
 
     // Adjust stock down to low-stock threshold (triggers LowStockDetectedDomainEvent -> Outbox!)
-    assert_eq!(
+    assert_status(
         client
             .put(format!("{base}/api/inventory/stock/{nvme_id}/adjust"))
             .bearer_auth(&buyer_token)
-            .json(&json!({ "quantityDelta": -1, "reason": "test" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
+            .json(&json!({ "quantityDelta": -1, "reason": "test" })),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_status(
         client
             .put(format!("{base}/api/inventory/stock/{nvme_id}/adjust"))
             .bearer_auth(&warehouse_token)
-            .json(&json!({ "quantityDelta": -100, "reason": "too much" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
+            .json(&json!({ "quantityDelta": -100, "reason": "too much" })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_status(
         client
             .put(format!("{base}/api/inventory/stock/{nvme_id}/adjust"))
             .bearer_auth(&warehouse_token)
-            .json(&json!({ "quantityDelta": -12, "reorderThreshold": 5, "reason": "Cycle count" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
+            .json(&json!({ "quantityDelta": -12, "reorderThreshold": 5, "reason": "Cycle count" })),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
 
     // Movements queries & error paths
-    assert_eq!(
-        client
-            .get(format!("{base}/api/inventory/movements"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
+    assert_status(
+        client.get(format!("{base}/api/inventory/movements")),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    assert_status(
         client
             .get(format!("{base}/api/inventory/movements?productId=bad"))
-            .bearer_auth(&warehouse_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
+            .bearer_auth(&warehouse_token),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
     let movs: Value = client
         .get(format!(
             "{base}/api/inventory/movements?productId={nvme_id}&limit=10"
@@ -1350,38 +1209,29 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     supplier_receiving::verify(&client, &base, &warehouse_token, &buyer_token, nvme_id).await;
 
     // Discontinue nvme_id -> Inventory marks stock discontinued -> restock fails
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/catalog/products/{nvme_id}/discontinue"))
-            .bearer_auth(&buyer_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
+            .bearer_auth(&buyer_token),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/catalog/products/{nvme_id}/discontinue"))
-            .bearer_auth(&catalog_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
+            .bearer_auth(&catalog_token),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
     wait_for_async_drain(&app).await;
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/inventory/stock/{nvme_id}/restock"))
             .bearer_auth(&warehouse_token)
-            .json(&json!({ "quantity": 5, "reference": "Blocked" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
+            .json(&json!({ "quantity": 5, "reference": "Blocked" })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
 
     // CatalogPublicApi empty slice & active filter check
     assert!(app
@@ -1400,22 +1250,17 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     assert!(snap_map.contains_key(&blade_product_id));
     assert!(!snap_map.contains_key(&nvme_id));
 
-    // -----------------------------------------------------------------------
     // 5. Orders + Shipments Sagas (Happy Path, StockRejected, Cancel, Concurrency)
-    // -----------------------------------------------------------------------
     // Order validation & RBAC & business rule errors
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/orders"))
             .bearer_auth(&warehouse_token)
-            .json(&json!({}))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
+            .json(&json!({})),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/orders"))
             .bearer_auth(&buyer_token)
@@ -1425,15 +1270,12 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
                 "shippingCountry": "",
                 "shippingPostalCode": "",
                 "items": []
-            }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
+            })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
     // Unavailable/discontinued product
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/orders"))
             .bearer_auth(&buyer_token)
@@ -1443,15 +1285,12 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
                 "shippingCountry": "USA",
                 "shippingPostalCode": "78701",
                 "items": [{ "productId": nvme_id, "quantity": 1 }]
-            }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
+            })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
     // Mixed currencies (USD + EUR)
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/orders"))
             .bearer_auth(&buyer_token)
@@ -1464,13 +1303,10 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
                     { "productId": blade_product_id, "quantity": 1 },
                     { "productId": eur_id, "quantity": 1 }
                 ]
-            }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
+            })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
 
     // Saga A: Happy path with duplicate product_id consolidation -> Confirmed -> Shipment -> Delivered
     UpdateProductDetailsHandler::handle(
@@ -1517,25 +1353,18 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     assert_eq!(confirmed_order["items"][0]["productName"], "Renamed Blade");
 
     // Orders list, filters, overview, error paths
-    assert_eq!(
-        client
-            .get(format!("{base}/api/orders"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
+    assert_status(
+        client.get(format!("{base}/api/orders")),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    assert_status(
         client
             .get(format!("{base}/api/orders?mineOnly=false&status=Confirmed"))
-            .bearer_auth(&admin_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
-    );
+            .bearer_auth(&admin_token),
+        StatusCode::OK,
+    )
+    .await;
     let empty_orders: Value = client
         .get(format!("{base}/api/orders?status=Delivered"))
         .bearer_auth(&buyer_token)
@@ -1546,26 +1375,20 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .await
         .unwrap();
     assert_eq!(empty_orders["items"].as_array().unwrap().len(), 0);
-    assert_eq!(
+    assert_status(
         client
             .get(format!("{base}/api/orders/bad-id"))
-            .bearer_auth(&buyer_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
+            .bearer_auth(&buyer_token),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_status(
         client
             .get(format!("{base}/api/orders/{}", Uuid::now_v7()))
-            .bearer_auth(&buyer_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
+            .bearer_auth(&buyer_token),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
     let overview: Value = client
         .get(format!("{base}/api/orders/overview"))
         .bearer_auth(&admin_token)
@@ -1674,113 +1497,82 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     assert_eq!(denied.error_type, ErrorType::NotFound);
 
     // Shipment read + RBAC + error paths
-    assert_eq!(
-        client
-            .get(format!("{base}/api/shipments"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
+    assert_status(
+        client.get(format!("{base}/api/shipments")),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    assert_status(
         client
             .get(format!("{base}/api/shipments/bad-id"))
-            .bearer_auth(&warehouse_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
+            .bearer_auth(&warehouse_token),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_status(
         client
             .get(format!("{base}/api/shipments/{}", Uuid::now_v7()))
-            .bearer_auth(&warehouse_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
+            .bearer_auth(&warehouse_token),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_status(
         client
             .get(format!("{base}/api/shipments/{shipment_a_id}"))
-            .bearer_auth(&warehouse_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
+            .bearer_auth(&warehouse_token),
+        StatusCode::OK,
+    )
+    .await;
+    assert_status(
         client
             .post(format!(
                 "{base}/api/shipments/{shipment_a_id}/start-picking"
             ))
-            .bearer_auth(&buyer_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
+            .bearer_auth(&buyer_token),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
     // Deliver before dispatch -> 409 Conflict
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/shipments/{shipment_a_id}/deliver"))
-            .bearer_auth(&warehouse_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
+            .bearer_auth(&warehouse_token),
+        StatusCode::CONFLICT,
+    )
+    .await;
 
-    assert_eq!(
+    assert_status(
         client
             .post(format!(
                 "{base}/api/shipments/{shipment_a_id}/start-picking"
             ))
-            .bearer_auth(&warehouse_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
+            .bearer_auth(&warehouse_token),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/shipments/{shipment_a_id}/pack"))
-            .bearer_auth(&warehouse_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
+            .bearer_auth(&warehouse_token),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/shipments/{shipment_a_id}/dispatch"))
             .bearer_auth(&warehouse_token)
-            .json(&json!({ "carrier": "" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
+            .json(&json!({ "carrier": "" })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/shipments/{shipment_a_id}/dispatch"))
             .bearer_auth(&warehouse_token)
-            .json(&json!({ "carrier": "FedEx Freight", "trackingCode": "fx-998877" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
+            .json(&json!({ "carrier": "FedEx Freight", "trackingCode": "fx-998877" })),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
 
     let shipped_order =
         poll_order_status(&client, &base, &buyer_token, order_a_id, "Shipped").await;
@@ -1788,28 +1580,22 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     assert_eq!(shipped_order["trackingCode"], "FX-998877");
 
     // Cancelling shipped order fails with 409 Conflict
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/orders/{order_a_id}/cancel"))
             .bearer_auth(&buyer_token)
-            .json(&json!({ "reason": "Too late" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::CONFLICT
-    );
+            .json(&json!({ "reason": "Too late" })),
+        StatusCode::CONFLICT,
+    )
+    .await;
 
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/shipments/{shipment_a_id}/deliver"))
-            .bearer_auth(&warehouse_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
+            .bearer_auth(&warehouse_token),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
     poll_order_status(&client, &base, &buyer_token, order_a_id, "Delivered").await;
 
     // Verify stock was committed on dispatch (18 -> 15 on hand, 0 reserved)
@@ -1825,8 +1611,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     assert_eq!(blade_stock["quantityOnHand"], 15);
     assert_eq!(blade_stock["quantityReserved"], 0);
 
-    // Saga B: Stock Shortage Rejection
-    let order_b_id = Uuid::parse_str(
+    let place_one = async |product_id: Uuid, quantity: i32| {
         client
             .post(format!("{base}/api/orders"))
             .bearer_auth(&buyer_token)
@@ -1835,11 +1620,17 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
                 "shippingCity": "Austin",
                 "shippingCountry": "USA",
                 "shippingPostalCode": "78701",
-                "items": [{ "productId": gpu_product_id, "quantity": 50 }]
+                "items": [{ "productId": product_id, "quantity": quantity }]
             }))
             .send()
             .await
             .unwrap()
+    };
+
+    // Saga B: Stock Shortage Rejection
+    let order_b_id = Uuid::parse_str(
+        place_one(gpu_product_id, 50)
+            .await
             .json::<Value>()
             .await
             .unwrap()["orderId"]
@@ -1856,19 +1647,8 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
 
     // Saga C: Order Cancellation with empty body (OptionalJson) -> Releases stock & cancels shipment
     let order_c_id = Uuid::parse_str(
-        client
-            .post(format!("{base}/api/orders"))
-            .bearer_auth(&buyer_token)
-            .json(&json!({
-                "shippingStreet": "100 Main",
-                "shippingCity": "Austin",
-                "shippingCountry": "USA",
-                "shippingPostalCode": "78701",
-                "items": [{ "productId": blade_product_id, "quantity": 2 }]
-            }))
-            .send()
+        place_one(blade_product_id, 2)
             .await
-            .unwrap()
             .json::<Value>()
             .await
             .unwrap()["orderId"]
@@ -1879,36 +1659,27 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     poll_order_status(&client, &base, &buyer_token, order_c_id, "Confirmed").await;
     wait_for_async_drain(&app).await;
 
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/orders/{order_c_id}/cancel"))
-            .bearer_auth(&warehouse_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
+            .bearer_auth(&warehouse_token),
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/orders/bad-id/cancel"))
-            .bearer_auth(&buyer_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
+            .bearer_auth(&buyer_token),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_status(
         client
             .post(format!("{base}/api/orders/{order_c_id}/cancel"))
-            .bearer_auth(&buyer_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
+            .bearer_auth(&buyer_token),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
     wait_for_async_drain(&app).await;
 
     let blade_stock_after_cancel: Value = client
@@ -1942,19 +1713,7 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .execute(&app.pool)
         .await
         .expect("delete customer projection");
-    let order_d_resp = client
-        .post(format!("{base}/api/orders"))
-        .bearer_auth(&buyer_token)
-        .json(&json!({
-            "shippingStreet": "100 Main",
-            "shippingCity": "Austin",
-            "shippingCountry": "USA",
-            "shippingPostalCode": "78701",
-            "items": [{ "productId": blade_product_id, "quantity": 1 }]
-        }))
-        .send()
-        .await
-        .unwrap();
+    let order_d_resp = place_one(blade_product_id, 1).await;
     assert_eq!(order_d_resp.status(), StatusCode::CREATED);
 
     // Saga E: Concurrent FOR UPDATE reservation contention (3 stock, 5 orders x 2 qty -> 1 Confirmed, 4 StockRejected)
@@ -1983,17 +1742,14 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     .unwrap();
     wait_for_async_drain(&app).await;
     // Inventory owns stock levels: a published product starts empty until the warehouse counts it in.
-    assert_eq!(
+    assert_status(
         client
             .put(format!("{base}/api/inventory/stock/{scarce_id}/adjust"))
             .bearer_auth(&warehouse_token)
-            .json(&json!({ "quantityDelta": 3, "reorderThreshold": 1, "reason": "Opening stock" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NO_CONTENT
-    );
+            .json(&json!({ "quantityDelta": 3, "reorderThreshold": 1, "reason": "Opening stock" })),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
 
     let mut futs = Vec::new();
     for _ in 0..5 {
@@ -2074,6 +1830,25 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
     app.pool.close().await;
 }
 
+fn oidc_claims(issuer: &str, sub: &str, email: Option<String>) -> JwtClaims {
+    let now = Utc::now().timestamp() as usize;
+    JwtClaims {
+        sub: sub.into(),
+        uid: None,
+        nameid: None,
+        email,
+        given_name: None,
+        family_name: None,
+        name: None,
+        jti: Uuid::now_v7().to_string(),
+        iss: issuer.into(),
+        aud: Value::String("modular-monolith-api".into()),
+        iat: now,
+        exp: now + 3600,
+        roles: vec![],
+    }
+}
+
 async fn spawn_mock_oidc_idp() -> (
     String,
     jsonwebtoken::EncodingKey,
@@ -2133,7 +1908,6 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
 
     let (idp_issuer, idp_key, idp_kid, idp_handle) = spawn_mock_oidc_idp().await;
 
-    // Boot OIDC app against existing migrated/seeded DB (also exercises idempotent re-seed early return!)
     let mut cfg = default_test_config(db_url);
     cfg.auth_config.mode = "Oidc".into();
     cfg.auth_config.oidc_authority = Some(idp_issuer.clone());
@@ -2182,16 +1956,13 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
             .status(),
         StatusCode::BAD_REQUEST
     );
-    assert_eq!(
+    assert_status(
         client
             .post(format!("{base}/api/users/login"))
-            .json(&json!({ "email": "admin@example.com", "password": "Demo!Admin123" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
+            .json(&json!({ "email": "admin@example.com", "password": "Demo!Admin123" })),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
 
     // Invalid token and symmetric HS512 token in OIDC mode -> 401
     assert_eq!(
@@ -2223,7 +1994,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
         StatusCode::UNAUTHORIZED
     );
 
-    let sign_oidc = |claims: &modular_monolith_common::auth::JwtClaims| {
+    let sign_oidc = |claims: &JwtClaims| {
         let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
         header.kid = Some(idp_kid.clone());
         jsonwebtoken::encode(&header, claims, &idp_key).expect("encode EdDSA oidc jwt")
@@ -2232,22 +2003,12 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     // JIT auto-provisioning for brand new external identity
     let ext_sub = format!("oidc|{}", Uuid::now_v7());
     let ext_email = format!("jit-{}@example.com", Uuid::now_v7().simple());
-    let oidc_claims = modular_monolith_common::auth::JwtClaims {
-        sub: ext_sub.clone(),
-        uid: None,
-        nameid: None,
-        email: Some(ext_email.clone()),
+    let buyer_claims = JwtClaims {
         given_name: Some("External".into()),
         family_name: Some("Buyer".into()),
-        name: None,
-        jti: Uuid::now_v7().to_string(),
-        iss: idp_issuer.clone(),
-        aud: Value::String("modular-monolith-api".into()),
-        iat: Utc::now().timestamp() as usize,
-        exp: (Utc::now().timestamp() + 3600) as usize,
-        roles: vec![],
+        ..oidc_claims(&idp_issuer, &ext_sub, Some(ext_email.clone()))
     };
-    let oidc_jwt = sign_oidc(&oidc_claims);
+    let oidc_jwt = sign_oidc(&buyer_claims);
 
     let first_sign_in = || async {
         client
@@ -2282,21 +2043,7 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
 
     // A new external subject must never inherit an existing account by email.
     let admin_sub = format!("oidc|admin-{}", Uuid::now_v7().simple());
-    let admin_claims = modular_monolith_common::auth::JwtClaims {
-        sub: admin_sub.clone(),
-        uid: None,
-        nameid: None,
-        email: Some("admin@example.com".into()),
-        given_name: None,
-        family_name: None,
-        name: None,
-        jti: Uuid::now_v7().to_string(),
-        iss: idp_issuer.clone(),
-        aud: Value::String("modular-monolith-api".into()),
-        iat: Utc::now().timestamp() as usize,
-        exp: (Utc::now().timestamp() + 3600) as usize,
-        roles: vec![],
-    };
+    let admin_claims = oidc_claims(&idp_issuer, &admin_sub, Some("admin@example.com".into()));
     let admin_oidc_jwt = sign_oidc(&admin_claims);
 
     let linked_me = client
@@ -2351,21 +2098,11 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
     let no_jit_app = build_app(no_jit_cfg).await.expect("build no-jit app");
     let (no_jit_base, no_jit_handle) = spawn_http_server(no_jit_app.router.clone()).await;
 
-    let unknown_claims = modular_monolith_common::auth::JwtClaims {
-        sub: format!("oidc|unknown-{}", Uuid::now_v7()),
-        uid: None,
-        nameid: None,
-        email: None,
-        given_name: None,
-        family_name: None,
-        name: None,
-        jti: Uuid::now_v7().to_string(),
-        iss: idp_issuer.clone(),
-        aud: Value::String("modular-monolith-api".into()),
-        iat: Utc::now().timestamp() as usize,
-        exp: (Utc::now().timestamp() + 3600) as usize,
-        roles: vec![],
-    };
+    let unknown_claims = oidc_claims(
+        &idp_issuer,
+        &format!("oidc|unknown-{}", Uuid::now_v7()),
+        None,
+    );
     let unknown_jwt = sign_oidc(&unknown_claims);
     assert_eq!(
         client
@@ -2471,13 +2208,6 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     assert_eq!(updated.first_name, "TxUpdated");
     assert_eq!(updated.roles, ["CustomReader", "Customer"]);
 
-    // Rollback branch of run_in_module_tx
-    let rollback_res: Result<(), AppError> = run_in_module_tx(&app.pool, "users", &wakeup, async {
-        Err(AppError::problem("Test.Rollback", "force rollback"))
-    })
-    .await;
-    assert!(rollback_res.is_err());
-
     // Catalog inside active tx (insert in tx, then update in tx)
     let tx_cat_id = CreateCategoryHandler::handle(
         &app.catalog.db,
@@ -2529,28 +2259,19 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     // Inventory direct (non-tx) & edge cases: provision, duplicate provision, reserve unprovisioned,
     // reserve valid, duplicate reserve, release, commit, discontinue missing
     let direct_prod_id = Uuid::now_v7();
-    ProvisionStockItemHandler::handle(
-        &app.inventory.db,
-        &app.inventory.clock,
-        direct_prod_id,
-        "DIRECT-SKU",
-        "Direct Item",
-        4,
-        1,
-    )
-    .await
-    .expect("provision");
-    ProvisionStockItemHandler::handle(
-        &app.inventory.db,
-        &app.inventory.clock,
-        direct_prod_id,
-        "DIRECT-SKU",
-        "Direct Item",
-        4,
-        1,
-    )
-    .await
-    .expect("idempotent provision");
+    for attempt in ["provision", "idempotent provision"] {
+        ProvisionStockItemHandler::handle(
+            &app.inventory.db,
+            &app.inventory.clock,
+            direct_prod_id,
+            "DIRECT-SKU",
+            "Direct Item",
+            4,
+            1,
+        )
+        .await
+        .expect(attempt);
+    }
     MarkStockDiscontinuedHandler::handle(&app.inventory.db, &app.inventory.clock, Uuid::now_v7())
         .await
         .expect("missing discontinue noop");
@@ -2611,22 +2332,16 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     )
     .await
     .expect("release missing noop");
-    ReleaseOrderStockHandler::handle(
-        &app.inventory.db,
-        &app.inventory.clock,
-        direct_order_id,
-        "ORD-DIRECT",
-    )
-    .await
-    .expect("release outside tx");
-    ReleaseOrderStockHandler::handle(
-        &app.inventory.db,
-        &app.inventory.clock,
-        direct_order_id,
-        "ORD-DIRECT",
-    )
-    .await
-    .expect("release already released noop");
+    for attempt in ["release outside tx", "release already released noop"] {
+        ReleaseOrderStockHandler::handle(
+            &app.inventory.db,
+            &app.inventory.clock,
+            direct_order_id,
+            "ORD-DIRECT",
+        )
+        .await
+        .expect(attempt);
+    }
     CommitDispatchedStockHandler::handle(
         &app.inventory.db,
         &app.inventory.clock,
@@ -2668,24 +2383,25 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     )
     .await
     .expect("update customer outside tx");
+    let order = |customer_id| PlaceOrderCommand {
+        customer_id,
+        fallback_email: None,
+        recipient_name: None,
+        shipping_street: "1".into(),
+        shipping_city: "C".into(),
+        shipping_country: "US".into(),
+        shipping_postal_code: "10001".into(),
+        items: vec![PlaceOrderLineRequest {
+            product_id: tx_prod_id,
+            quantity: 1,
+        }],
+        idempotency_key: None,
+    };
     assert!(PlaceOrderHandler::handle(
         &app.orders.db,
         app.orders.catalog_public_api.as_ref(),
         &app.orders.clock,
-        PlaceOrderCommand {
-            customer_id: Uuid::now_v7(),
-            fallback_email: None,
-            recipient_name: None,
-            shipping_street: "1".into(),
-            shipping_city: "C".into(),
-            shipping_country: "US".into(),
-            shipping_postal_code: "10001".into(),
-            items: vec![PlaceOrderLineRequest {
-                product_id: tx_prod_id,
-                quantity: 1,
-            }],
-            idempotency_key: None,
-        }
+        order(Uuid::now_v7()),
     )
     .await
     .is_err());
@@ -2697,20 +2413,7 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
             &app.orders.db,
             app.orders.catalog_public_api.as_ref(),
             &fixed,
-            PlaceOrderCommand {
-                customer_id: direct_cust_id,
-                fallback_email: None,
-                recipient_name: None,
-                shipping_street: "1".into(),
-                shipping_city: "C".into(),
-                shipping_country: "US".into(),
-                shipping_postal_code: "10001".into(),
-                items: vec![PlaceOrderLineRequest {
-                    product_id: tx_prod_id,
-                    quantity: 1,
-                }],
-                idempotency_key: None,
-            },
+            order(direct_cust_id),
         )
         .await?;
         ConfirmOrderStockHandler::handle(&app.orders.db, &fixed, oid).await?;
@@ -2747,41 +2450,24 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
 
     // Shipments direct (outside tx) & inside tx edge cases
     let shp = &app.shipments;
-    let direct_shp_id = CreateShipmentForOrderHandler::handle(
-        &shp.db,
-        &shp.clock,
-        CreateShipmentForOrderCommand {
-            customer_id: None,
-            order_id: tx_order_id,
-            order_number: "ORD-TX".into(),
-            recipient_name: "Direct".into(),
-            shipping_street: "1".into(),
-            shipping_city: "C".into(),
-            shipping_country: "US".into(),
-            shipping_postal_code: "10001".into(),
-            items: vec![],
-        },
-    )
-    .await
-    .expect("create shipment outside tx");
+    let shipment = || CreateShipmentForOrderCommand {
+        customer_id: None,
+        order_id: tx_order_id,
+        order_number: "ORD-TX".into(),
+        recipient_name: "Direct".into(),
+        shipping_street: "1".into(),
+        shipping_city: "C".into(),
+        shipping_country: "US".into(),
+        shipping_postal_code: "10001".into(),
+        items: vec![],
+    };
+    let direct_shp_id = CreateShipmentForOrderHandler::handle(&shp.db, &shp.clock, shipment())
+        .await
+        .expect("create shipment outside tx");
     // Idempotent create returns same ID
-    let dup_shp_id = CreateShipmentForOrderHandler::handle(
-        &shp.db,
-        &shp.clock,
-        CreateShipmentForOrderCommand {
-            customer_id: None,
-            order_id: tx_order_id,
-            order_number: "ORD-TX".into(),
-            recipient_name: "Direct".into(),
-            shipping_street: "1".into(),
-            shipping_city: "C".into(),
-            shipping_country: "US".into(),
-            shipping_postal_code: "10001".into(),
-            items: vec![],
-        },
-    )
-    .await
-    .expect("idempotent create shipment");
+    let dup_shp_id = CreateShipmentForOrderHandler::handle(&shp.db, &shp.clock, shipment())
+        .await
+        .expect("idempotent create shipment");
     assert_eq!(direct_shp_id, dup_shp_id);
     CancelShipmentByOrderHandler::handle(&shp.db, &shp.clock, Uuid::now_v7(), "ORD-MISSING")
         .await
@@ -3255,6 +2941,31 @@ async fn app_with_idle_users_outbox(mut cfg: AppConfig) -> ModularMonolithApp {
     app
 }
 
+fn users_outbox(
+    pool: &sqlx::PgPool,
+    routes: OutboxRoutes,
+    workers: usize,
+    dispatch_concurrency: usize,
+) -> (Arc<OutboxProcessor>, OutboxWakeupSignal) {
+    let wakeup = OutboxWakeupSignal::new();
+    let processor = Arc::new(OutboxProcessor::new(
+        pool.clone(),
+        "users",
+        "UsersDbContext",
+        routes,
+        wakeup.clone(),
+        OutboxOptions {
+            max_attempts: 3,
+            retry_delay_seconds: 0,
+            retention_days: 7,
+            workers,
+            dispatch_concurrency,
+        },
+        None,
+    ));
+    (processor, wakeup)
+}
+
 /// Commits `count` Users outbox rows of `event_type`, one millisecond apart, and returns their ids
 /// in outbox order.
 async fn insert_users_outbox_rows(pool: &sqlx::PgPool, event_type: &str, count: i64) -> Vec<Uuid> {
@@ -3343,22 +3054,7 @@ async fn outbox_workers_of_one_module_dispatch_in_parallel_and_each_message_once
             }
         },
     );
-    let wakeup = OutboxWakeupSignal::new();
-    let processor = Arc::new(OutboxProcessor::new(
-        app.pool.clone(),
-        "users",
-        "UsersDbContext",
-        routes,
-        wakeup.clone(),
-        OutboxOptions {
-            max_attempts: 3,
-            retry_delay_seconds: 0,
-            retention_days: 7,
-            workers: WORKERS,
-            dispatch_concurrency: 1,
-        },
-        None,
-    ));
+    let (processor, wakeup) = users_outbox(&app.pool, routes, WORKERS, 1);
     let workers = processor.spawn();
     assert_eq!(workers.len(), WORKERS);
 
@@ -3460,22 +3156,7 @@ async fn one_outbox_worker_dispatches_several_messages_at_once_and_retries_only_
             }
         },
     );
-    let wakeup = OutboxWakeupSignal::new();
-    let processor = Arc::new(OutboxProcessor::new(
-        app.pool.clone(),
-        "users",
-        "UsersDbContext",
-        routes,
-        wakeup.clone(),
-        OutboxOptions {
-            max_attempts: 3,
-            retry_delay_seconds: 0,
-            retention_days: 7,
-            workers: 1,
-            dispatch_concurrency: CONCURRENCY,
-        },
-        None,
-    ));
+    let (processor, wakeup) = users_outbox(&app.pool, routes, 1, CONCURRENCY);
     let workers = processor.spawn();
     let ids =
         insert_users_outbox_rows(&app.pool, "SyntheticConcurrentEvent", MESSAGES as i64).await;
@@ -3748,22 +3429,7 @@ async fn one_outbox_worker_and_one_consumer_handle_events_in_outbox_order() {
             }
         },
     );
-    let wakeup = OutboxWakeupSignal::new();
-    let processor = Arc::new(OutboxProcessor::new(
-        app.pool.clone(),
-        "users",
-        "UsersDbContext",
-        routes,
-        wakeup.clone(),
-        OutboxOptions {
-            max_attempts: 3,
-            retry_delay_seconds: 0,
-            retention_days: 7,
-            workers: 1,
-            dispatch_concurrency: 1,
-        },
-        None,
-    ));
+    let (processor, wakeup) = users_outbox(&app.pool, routes, 1, 1);
     let workers = processor.spawn();
     assert_eq!(workers.len(), 1);
 

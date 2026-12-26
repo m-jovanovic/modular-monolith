@@ -20,34 +20,21 @@ public static class ApiResults
             throw new InvalidOperationException("Cannot convert Error.None into a problem response.");
         }
 
+        (int status, string section) = error.Type switch
+        {
+            ErrorType.Validation or ErrorType.Problem => (StatusCodes.Status400BadRequest, "6.5.1"),
+            ErrorType.NotFound => (StatusCodes.Status404NotFound, "6.5.4"),
+            ErrorType.Conflict => (StatusCodes.Status409Conflict, "6.5.8"),
+            ErrorType.Unavailable => (StatusCodes.Status503ServiceUnavailable, "6.6.4"),
+            _ => (StatusCodes.Status500InternalServerError, "6.6.1")
+        };
+
         return Microsoft.AspNetCore.Http.Results.Problem(
             title: error.Type == ErrorType.Failure ? "Server failure" : error.Code,
             detail: error.Type == ErrorType.Failure ? "An unexpected error occurred." : error.Description,
-            type: GetType(error.Type),
-            statusCode: GetStatusCode(error.Type),
+            type: $"https://tools.ietf.org/html/rfc7231#section-{section}",
+            statusCode: status,
             extensions: GetErrors(error));
-
-        static string GetType(ErrorType errorType) =>
-            errorType switch
-            {
-                ErrorType.Validation => "https://tools.ietf.org/html/rfc7231#section-6.5.1",
-                ErrorType.Problem => "https://tools.ietf.org/html/rfc7231#section-6.5.1",
-                ErrorType.NotFound => "https://tools.ietf.org/html/rfc7231#section-6.5.4",
-                ErrorType.Conflict => "https://tools.ietf.org/html/rfc7231#section-6.5.8",
-                ErrorType.Unavailable => "https://tools.ietf.org/html/rfc7231#section-6.6.4",
-                _ => "https://tools.ietf.org/html/rfc7231#section-6.6.1"
-            };
-
-        static int GetStatusCode(ErrorType errorType) =>
-            errorType switch
-            {
-                ErrorType.Validation => StatusCodes.Status400BadRequest,
-                ErrorType.Problem => StatusCodes.Status400BadRequest,
-                ErrorType.NotFound => StatusCodes.Status404NotFound,
-                ErrorType.Conflict => StatusCodes.Status409Conflict,
-                ErrorType.Unavailable => StatusCodes.Status503ServiceUnavailable,
-                _ => StatusCodes.Status500InternalServerError
-            };
 
         static Dictionary<string, object?>? GetErrors(Error err)
         {

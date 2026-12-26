@@ -3,7 +3,7 @@ package io.modularmonolith.modules.inventory.database;
 import java.time.Instant;
 import java.util.UUID;
 
-public record StockMovementRow(
+public record StockMovementResponse(
         UUID id,
         UUID productId,
         String sku,

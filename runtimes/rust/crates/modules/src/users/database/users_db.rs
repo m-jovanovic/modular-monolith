@@ -263,15 +263,7 @@ async fn write_user_insert(
         return Err(AppError::failure("Users.InsertFailed", err.to_string()));
     }
 
-    for role in &user.roles {
-        sqlx::query("INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, $2)")
-            .bind(user.id)
-            .bind(role.as_str())
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| AppError::failure("Users.RoleInsertFailed", e.to_string()))?;
-    }
-    Ok(())
+    insert_user_roles(tx, user).await
 }
 
 async fn write_user_roles(
@@ -284,6 +276,13 @@ async fn write_user_roles(
         .await
         .map_err(|e| AppError::failure("Users.RoleDeleteFailed", e.to_string()))?;
 
+    insert_user_roles(tx, user).await
+}
+
+async fn insert_user_roles(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user: &User,
+) -> AppResult<()> {
     for role in &user.roles {
         sqlx::query("INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, $2)")
             .bind(user.id)

@@ -6,9 +6,8 @@ import io.modularmonolith.common.auth.IPermissionService;
 import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.web.ApiResults;
-import io.modularmonolith.modules.shipments.database.ShipmentRow;
+import io.modularmonolith.modules.shipments.database.ShipmentResponse;
 import io.modularmonolith.modules.shipments.database.ShipmentsReadQueries;
-import io.modularmonolith.modules.shipments.features.GetShipmentById.ShipmentResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
@@ -16,7 +15,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The GetShipments use case: its request types, handler, endpoint and event handlers. */
 public final class GetShipments {
     private GetShipments() {
     }
@@ -38,10 +36,7 @@ public final class GetShipments {
             String clean = (query.status() == null || query.status().isBlank()) ? null : query.status().trim();
             String search = (query.search() == null || query.search().isBlank()) ? null : query.search().trim();
             PagedList.Paging paging = PagedList.normalize(query.page(), query.pageSize());
-            PagedList<ShipmentRow> found =
-                    readQueries.findShipments(clean, query.customerId(), search, paging.page(), paging.pageSize());
-            return Result.success(PagedList.of(
-                    found.items().stream().map(ShipmentResponse::fromRow).toList(), paging, found.totalCount()));
+            return Result.success(readQueries.findShipments(clean, query.customerId(), search, paging.page(), paging.pageSize()));
         }
     }
 

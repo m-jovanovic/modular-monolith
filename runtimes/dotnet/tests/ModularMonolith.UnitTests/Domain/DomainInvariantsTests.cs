@@ -21,7 +21,6 @@ public sealed class DomainInvariantsTests
         Assert.Equal(2, item.AvailableQuantity);
         Assert.Contains(item.DomainEvents, e => e is LowStockDetectedDomainEvent);
 
-        // Attempting to reserve 3 more fails with Conflict
         Result<StockMovement> overReserve = item.Reserve(3, "ORD-1002", Now);
         Assert.True(overReserve.IsFailure);
         Assert.Equal(ErrorType.Conflict, overReserve.Error.Type);

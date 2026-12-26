@@ -49,7 +49,6 @@ public sealed class OrdersAndShipmentsDomainTests
         Assert.Equal("buyer@example.com", customer.Email);
         Assert.Equal("Liam O'Connor", customer.FullName);
 
-        // Empty lines rejected
         Result<Order> empty = Order.Create(
             customer.Id, customer.FullName, customer.Email,
             "1 St", "Austin", "USA", "78701", "USD", [], Now);
@@ -321,14 +320,11 @@ public sealed class OrdersAndShipmentsDomainTests
         Assert.Single(shipment.Items);
         Assert.Equal(ShipmentStatus.Pending, shipment.Status);
 
-        // ConfirmDelivery while Pending fails
         Assert.True(shipment.ConfirmDelivery(Now).IsFailure);
 
-        // StartPicking succeeds once, second call fails
         Assert.True(shipment.StartPicking(Now.AddMinutes(1)).IsSuccess);
         Assert.True(shipment.StartPicking(Now.AddMinutes(2)).IsFailure);
 
-        // MarkPacked succeeds once, second call fails
         Assert.True(shipment.MarkPacked(Now.AddMinutes(3)).IsSuccess);
         Assert.True(shipment.MarkPacked(Now.AddMinutes(4)).IsFailure);
 
@@ -338,10 +334,8 @@ public sealed class OrdersAndShipmentsDomainTests
         Assert.StartsWith("TRK-", shipment.TrackingCode, StringComparison.Ordinal);
         Assert.True(shipment.CancelBeforeFulfilment(Now.AddMinutes(6)).IsFailure);
 
-        // Dispatch again fails
         Assert.True(shipment.Dispatch("UPS", "123", Now.AddMinutes(6)).IsFailure);
 
-        // ConfirmDelivery succeeds
         Assert.True(shipment.ConfirmDelivery(Now.AddMinutes(7)).IsSuccess);
         Assert.Equal(ShipmentStatus.Delivered, shipment.Status);
 

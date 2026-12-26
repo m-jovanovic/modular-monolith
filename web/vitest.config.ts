@@ -12,7 +12,7 @@ export default mergeConfig(
         provider: 'v8',
         reporter: ['text', 'html', 'lcov'],
         include: ['src/**/*.{ts,tsx}'],
-        exclude: ['src/**/*.test.{ts,tsx}', 'src/test/**', 'src/vite-env.d.ts'],
+        exclude: ['src/**/*.test.{ts,tsx}', 'src/test/**'],
         thresholds: {
           lines: 98,
           statements: 98,

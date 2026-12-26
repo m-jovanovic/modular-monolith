@@ -13,7 +13,6 @@ interface StockItemDbRow {
   reorder_threshold: number | string;
   is_discontinued: boolean;
   updated_at_utc: Date | string;
-  xmin?: string;
 }
 
 /** The inventory module database: runs a unit of work inside one `inventory` schema transaction. */
@@ -73,19 +72,9 @@ export class InventoryTransaction {
     );
   }
 
-  public async getByProductId(productId: string): Promise<StockItem | null> {
-    const res = await this.tx.client.query<StockItemDbRow>(
-      `SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved,
-              reorder_threshold, is_discontinued, updated_at_utc, xmin::text AS xmin
-       FROM inventory.stock_items
-       WHERE product_id = $1::uuid`,
-      [productId],
-    );
-    const row = res.rows[0];
-    if (!row) {
-      return null;
-    }
-    return this.mapStockItem(row);
+  public async stockItemExists(productId: string): Promise<boolean> {
+    const result = await this.tx.client.query("SELECT 1 FROM inventory.stock_items WHERE product_id = $1::uuid", [productId]);
+    return result.rows.length > 0;
   }
 
   public async getByProductIdsForUpdate(
@@ -356,7 +345,6 @@ export class InventoryTransaction {
       reorderThreshold: Number(row.reorder_threshold),
       isDiscontinued: Boolean(row.is_discontinued),
       updatedAtUtc: new Date(row.updated_at_utc),
-      rowXmin: row.xmin ?? null,
     });
   }
 

@@ -1,5 +1,3 @@
-using ModularMonolith.Common;
-using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Modules.Inventory.Database;
 using ModularMonolith.Modules.Inventory.Domain.Reservations;
@@ -14,7 +12,7 @@ internal sealed class CommitDispatchedStockCommandHandler(
     TimeProvider timeProvider,
     InventoryDb db)
 {
-    public Task<Result> Handle(
+    public Task Handle(
         CommitDispatchedStockCommand command,
         CancellationToken cancellationToken = default) =>
         db.Session.InTransactionAsync(
@@ -26,7 +24,7 @@ internal sealed class CommitDispatchedStockCommandHandler(
                 StockReservation? reservation = await db.GetReservationByOrderAsync(command.OrderId, cancellationToken);
                 if (reservation is null || reservation.Status is not (ReservationStatus.Reserved or ReservationStatus.Released))
                 {
-                    return Result.Success();
+                    return;
                 }
 
                 bool wasReleased = reservation.Status == ReservationStatus.Released;
@@ -50,7 +48,6 @@ internal sealed class CommitDispatchedStockCommandHandler(
 
                 await db.UpdateReservationStatusAsync(reservation, cancellationToken);
                 await db.SaveStockAsync([.. lockedItems.Values], movements, cancellationToken);
-                return Result.Success();
             },
             cancellationToken);
 }
@@ -59,17 +56,10 @@ internal sealed class ShipmentDispatchedIntegrationEventHandler(
     CommitDispatchedStockCommandHandler handler)
     : IntegrationEventHandler<ShipmentDispatchedIntegrationEvent>
 {
-    public override async Task Handle(
+    public override Task Handle(
         ShipmentDispatchedIntegrationEvent integrationEvent,
-        CancellationToken cancellationToken = default)
-    {
-        Result result = await handler.Handle(
+        CancellationToken cancellationToken = default) =>
+        handler.Handle(
             new CommitDispatchedStockCommand(integrationEvent.OrderId, integrationEvent.ShipmentNumber),
             cancellationToken);
-
-        if (result.IsFailure)
-        {
-            throw new AppException(nameof(CommitDispatchedStockCommand), result.Error);
-        }
-    }
 }

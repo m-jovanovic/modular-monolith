@@ -12,7 +12,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The GetInventoryOverview use case: its request types, handler, endpoint and event handlers. */
 public final class GetInventoryOverview {
     private GetInventoryOverview() {
     }

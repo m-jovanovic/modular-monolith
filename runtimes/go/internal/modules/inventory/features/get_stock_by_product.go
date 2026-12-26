@@ -41,14 +41,15 @@ func NewGetStockByProductHandler(pool *pgxpool.Pool) *GetStockByProductHandler {
 }
 
 func (h *GetStockByProductHandler) Handle(ctx context.Context, query GetStockByProductQuery) (domain.Result[StockItemResponse], error) {
-	item, err := queryStockByProductID(ctx, h.pool, query.ProductID)
+	const sql = selectStockItem + " WHERE s.product_id = $1"
+	item, err := scanStockItem(h.pool.QueryRow(ctx, sql, query.ProductID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Failure[StockItemResponse](invdomain.ErrStockItemNotFound(query.ProductID)), nil
+	}
 	if err != nil {
 		return domain.Result[StockItemResponse]{}, err
 	}
-	if item == nil {
-		return domain.Failure[StockItemResponse](invdomain.ErrStockItemNotFound(query.ProductID)), nil
-	}
-	return domain.Success(*item), nil
+	return domain.Success(item), nil
 }
 
 func GetStockByProductEndpoint(h *GetStockByProductHandler) http.HandlerFunc {
@@ -62,30 +63,26 @@ func GetStockByProductEndpoint(h *GetStockByProductHandler) http.HandlerFunc {
 	}
 }
 
-func queryStockByProductID(ctx context.Context, pool *pgxpool.Pool, productID uuid.UUID) (*StockItemResponse, error) {
-	const sql = `
+const selectStockItem = `
 		SELECT s.id, s.product_id, s.sku, s.product_name, s.quantity_on_hand, s.quantity_reserved,
 		       (s.quantity_on_hand - s.quantity_reserved), s.reorder_threshold,
 		       ((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued),
 		       s.is_discontinued, s.updated_at_utc
-		FROM inventory.stock_items s
-		WHERE s.product_id = $1`
+		FROM inventory.stock_items s`
 
+func scanStockItem(row pgx.Row) (StockItemResponse, error) {
 	var id, pid uuid.UUID
 	var r StockItemResponse
 	var updatedAt time.Time
-	err := pool.QueryRow(ctx, sql, productID).Scan(
+	err := row.Scan(
 		&id, &pid, &r.SKU, &r.ProductName, &r.QuantityOnHand, &r.QuantityReserved,
 		&r.AvailableQuantity, &r.ReorderThreshold, &r.IsLowStock, &r.IsDiscontinued, &updatedAt,
 	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
 	if err != nil {
-		return nil, err
+		return StockItemResponse{}, err
 	}
 	r.ID = id.String()
 	r.ProductID = pid.String()
 	r.UpdatedAtUTC = domain.FormatUTC(updatedAt)
-	return &r, nil
+	return r, nil
 }

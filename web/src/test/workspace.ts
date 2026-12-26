@@ -6,7 +6,6 @@ import type {
   DemoPersona,
   InventoryOverview,
   Order,
-  OrdersOverview,
   Product,
   PurchaseOrder,
   ReadinessReport,
@@ -258,18 +257,22 @@ const STOCK_MOVEMENTS: StockMovement[] = [
   }
 ];
 
+const orderDefaults = {
+  customerId: 'usr-customer',
+  customerEmail: 'customer@example.com',
+  shippingCountry: 'USA',
+  currency: 'USD'
+};
+
 export const ORDERS: Order[] = [
   {
+    ...orderDefaults,
     id: 'ord-1',
     orderNumber: 'ORD-1001',
-    customerId: 'usr-customer',
     customerName: 'Acme Corp',
-    customerEmail: 'customer@example.com',
     shippingStreet: '100 Main St',
     shippingCity: 'Austin',
-    shippingCountry: 'USA',
     shippingPostalCode: '78701',
-    currency: 'USD',
     totalAmount: 9000,
     status: 'Confirmed',
     createdAtUtc: '2026-01-06T00:00:00Z',
@@ -287,16 +290,13 @@ export const ORDERS: Order[] = [
     ]
   },
   {
+    ...orderDefaults,
     id: 'ord-2',
     orderNumber: 'ORD-1002',
-    customerId: 'usr-customer',
     customerName: 'Acme Labs',
-    customerEmail: 'customer@example.com',
     shippingStreet: '200 Congress Ave',
     shippingCity: 'Seattle',
-    shippingCountry: 'USA',
     shippingPostalCode: '98101',
-    currency: 'USD',
     totalAmount: 2200,
     status: 'Shipped',
     carrier: 'FedEx',
@@ -316,16 +316,13 @@ export const ORDERS: Order[] = [
     ]
   },
   {
+    ...orderDefaults,
     id: 'ord-3',
     orderNumber: 'ORD-1003',
-    customerId: 'usr-customer',
     customerName: 'Nova AI',
-    customerEmail: 'customer@example.com',
     shippingStreet: '300 Market St',
     shippingCity: 'San Francisco',
-    shippingCountry: 'USA',
     shippingPostalCode: '94105',
-    currency: 'USD',
     totalAmount: 4500,
     status: 'StockRejected',
     rejectionReason: 'Insufficient inventory for SKU-GPU-1',
@@ -344,16 +341,13 @@ export const ORDERS: Order[] = [
     ]
   },
   {
+    ...orderDefaults,
     id: 'ord-4',
     orderNumber: 'ORD-1004',
-    customerId: 'usr-customer',
     customerName: 'Helios',
-    customerEmail: 'customer@example.com',
     shippingStreet: '400 First St',
     shippingCity: 'Denver',
-    shippingCountry: 'USA',
     shippingPostalCode: '80202',
-    currency: 'USD',
     totalAmount: 2200,
     status: 'PendingStock',
     createdAtUtc: '2026-01-06T03:00:00Z',
@@ -361,16 +355,13 @@ export const ORDERS: Order[] = [
     items: []
   },
   {
+    ...orderDefaults,
     id: 'ord-5',
     orderNumber: 'ORD-1005',
-    customerId: 'usr-customer',
     customerName: 'Vertex',
-    customerEmail: 'customer@example.com',
     shippingStreet: '500 Pine St',
     shippingCity: 'Boston',
-    shippingCountry: 'USA',
     shippingPostalCode: '02108',
-    currency: 'USD',
     totalAmount: 4400,
     status: 'Delivered',
     createdAtUtc: '2026-01-06T04:00:00Z',
@@ -378,16 +369,13 @@ export const ORDERS: Order[] = [
     items: []
   },
   {
+    ...orderDefaults,
     id: 'ord-6',
     orderNumber: 'ORD-1006',
-    customerId: 'usr-customer',
     customerName: 'Echo Systems',
-    customerEmail: 'customer@example.com',
     shippingStreet: '600 Oak St',
     shippingCity: 'Chicago',
-    shippingCountry: 'USA',
     shippingPostalCode: '60601',
-    currency: 'USD',
     totalAmount: 2200,
     status: 'Cancelled',
     createdAtUtc: '2026-01-06T05:00:00Z',
@@ -395,16 +383,6 @@ export const ORDERS: Order[] = [
     items: []
   }
 ];
-
-const ORDERS_OVERVIEW: OrdersOverview = {
-  totalOrders: 6,
-  pendingStockCount: 1,
-  confirmedCount: 1,
-  shippedCount: 1,
-  deliveredCount: 1,
-  rejectedOrCancelledCount: 2,
-  confirmedRevenueByCurrency: [{ currency: 'USD', amount: 15600 }]
-};
 
 export const SHIPMENTS: Shipment[] = [
   {
@@ -660,7 +638,6 @@ export function installFetchMock(override?: RouteOverride) {
     if (url.startsWith('/api/inventory/movements')) return jsonResponse(STOCK_MOVEMENTS);
 
     if (url.startsWith('/api/orders?')) return withStatus(url, ORDERS);
-    if (url === '/api/orders/overview') return jsonResponse(ORDERS_OVERVIEW);
     if (url === '/api/orders' && method === 'POST') {
       return jsonResponse({ orderId: 'ord-created-1' }, 201);
     }

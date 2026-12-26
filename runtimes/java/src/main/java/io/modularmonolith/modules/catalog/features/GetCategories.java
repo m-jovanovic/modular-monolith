@@ -13,16 +13,13 @@ public final class GetCategories {
     private GetCategories() {
     }
 
-    public static record GetCategoriesQuery() {
-    }
-
     public static final class GetCategoriesQueryHandler {
         private final CatalogReadQueries readQueries;
 
         public GetCategoriesQueryHandler(CatalogReadQueries readQueries) {
             this.readQueries = readQueries;
         }
-        public Result<List<CategoryResponse>> handle(GetCategoriesQuery query) {
+        public Result<List<CategoryResponse>> handle() {
             return Result.success(readQueries.findAllCategories());
         }
     }
@@ -37,7 +34,7 @@ public final class GetCategories {
 
         @GetMapping("/api/catalog/categories")
         public ResponseEntity<Object> fetchCategories() {
-            return ApiResults.ok(getCategoriesHandler.handle(new GetCategoriesQuery()));
+            return ApiResults.ok(getCategoriesHandler.handle());
         }
     }
 }

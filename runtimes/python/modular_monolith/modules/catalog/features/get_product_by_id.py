@@ -31,21 +31,24 @@ class ProductResponse:
     updated_at_utc: datetime
 
 
+PRODUCT_SELECT = """
+    SELECT
+        p.id,
+        p.category_id,
+        c.name AS category_name,
+        p.sku,
+        p.name,
+        p.description,
+        p.unit_price,
+        p.currency,
+        p.weight_grams,
+        p.status,
+        p.created_at_utc,
+        p.updated_at_utc
+"""
+
 class GetProductByIdQueryHandler:
-    _SQL = """
-        SELECT
-            p.id,
-            p.category_id,
-            c.name AS category_name,
-            p.sku,
-            p.name,
-            p.description,
-            p.unit_price,
-            p.currency,
-            p.weight_grams,
-            p.status,
-            p.created_at_utc,
-            p.updated_at_utc
+    _SQL = PRODUCT_SELECT + """
         FROM catalog.products p
         JOIN catalog.categories c ON c.id = p.category_id
         WHERE p.id = %s

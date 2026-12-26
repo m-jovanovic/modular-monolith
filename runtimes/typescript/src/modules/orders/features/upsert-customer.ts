@@ -3,7 +3,7 @@ import { type Clock, AppError } from "../../../common/kernel.js";
 import { type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
 import { Result } from "../../../common/domain/index.js";
 import { Customer } from "../domain/index.js";
-import type { UserRegisteredIntegrationEvent } from "../../users/contracts/index.js";
+import type { UserProfileUpdatedIntegrationEvent, UserRegisteredIntegrationEvent } from "../../users/contracts/index.js";
 
 export interface UpsertCustomerCommand {
   readonly customerId: string;
@@ -37,22 +37,24 @@ export class UpsertCustomerCommandHandler {
   }
 }
 
+export async function upsertCustomerProfile(
+  handler: UpsertCustomerCommandHandler,
+  event: UserRegisteredIntegrationEvent | UserProfileUpdatedIntegrationEvent,
+): Promise<void> {
+  const res = await handler.handle({
+    customerId: event.userId,
+    email: event.email,
+    firstName: event.firstName,
+    lastName: event.lastName,
+    profileUpdatedAtUtc: event.occurredOnUtc,
+  });
+  if (res.isFailure) throw new AppError("UpsertCustomerCommand", res.error);
+}
 export function createOrdersUserRegisteredIntegrationEventHandler(
   handler: UpsertCustomerCommandHandler,
 ): IIntegrationEventHandler<UserRegisteredIntegrationEvent> {
   return {
     handlerTypeName: "UserRegisteredIntegrationEventHandler",
-    async handle(integrationEvent: UserRegisteredIntegrationEvent): Promise<void> {
-      const res = await handler.handle({
-        customerId: integrationEvent.userId,
-        email: integrationEvent.email,
-        firstName: integrationEvent.firstName,
-        lastName: integrationEvent.lastName,
-        profileUpdatedAtUtc: integrationEvent.occurredOnUtc,
-      });
-      if (res.isFailure) {
-        throw new AppError("UpsertCustomerCommand", res.error);
-      }
-    },
+    handle: (event) => upsertCustomerProfile(handler, event),
   };
 }

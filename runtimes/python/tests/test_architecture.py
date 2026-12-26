@@ -288,6 +288,16 @@ def _isolation_violations(root: Path, modules: dict[str, str]) -> list[str]:
     return violations
 
 
+def _abstractions(py_file: Path) -> list[str]:
+    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+    names: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            bases = {b.id if isinstance(b, ast.Name) else getattr(b, "attr", "") for b in node.bases}
+            if bases & {"Protocol", "ABC"}:
+                names.append(f"{_module_name_for_path(py_file)}.{node.name}")
+    return names
+
 class ArchitectureAndBoundaryTests(unittest.TestCase):
     def test_modules_have_root_contracts_domain_features_and_database(self) -> None:
         self.assertEqual([], _layout_violations(MODULES_DIR, MODULES))
@@ -384,13 +394,7 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
         for m in MODULES:
             internals = _iter_layer_files(MODULES_DIR / m, "features") + _iter_layer_files(MODULES_DIR / m, "database")
             for py_file in internals:
-                tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-                for node in ast.walk(tree):
-                    if not isinstance(node, ast.ClassDef):
-                        continue
-                    bases = {b.id if isinstance(b, ast.Name) else getattr(b, "attr", "") for b in node.bases}
-                    if bases & {"Protocol", "ABC"}:
-                        violations.append(f"{_module_name_for_path(py_file)}.{node.name}")
+                violations.extend(_abstractions(py_file))
 
         self.assertEqual([], violations, f"Use concrete classes instead of Protocol/ABC interfaces: {violations}")
 
@@ -399,12 +403,7 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
         allowed = {"modular_monolith.common.event_bus.events.EventBus"}  # InMemoryEventBus + RabbitMqEventBus
         found: list[str] = []
         for py_file in sorted((APP_DIR / "common").rglob("*.py")):
-            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
-            for node in ast.walk(tree):
-                if isinstance(node, ast.ClassDef):
-                    bases = {b.id if isinstance(b, ast.Name) else getattr(b, "attr", "") for b in node.bases}
-                    if bases & {"Protocol", "ABC"}:
-                        found.append(f"{_module_name_for_path(py_file)}.{node.name}")
+            found.extend(_abstractions(py_file))
         self.assertEqual([], sorted(set(found) - allowed), f"Single-implementation abstractions in common: {found}")
 
     def test_modules_have_no_repository_classes_or_application_facades(self) -> None:

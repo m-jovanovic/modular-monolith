@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/outbox"
 	orddomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/domain"
 )
@@ -124,12 +123,6 @@ func (s *DB) GetOrder(ctx context.Context, id uuid.UUID) (*orddomain.Order, erro
 	return &o, nil
 }
 
-// numericText is the amount as PostgreSQL reads a numeric, the form Money writes for a single parameter.
-func numericText(m domain.Money) string {
-	v, _ := m.Value()
-	return v.(string)
-}
-
 // EnsureCustomer adds a customer whose profile has not arrived from Users yet and returns the row that is there
 // afterwards, which is the real profile when that committed first.
 func (s *DB) EnsureCustomer(ctx context.Context, fallback *orddomain.Customer) (*orddomain.Customer, error) {
@@ -180,7 +173,7 @@ func (s *DB) InsertOrder(ctx context.Context, order *orddomain.Order) error {
 			itemIDs[i], productIDs[i] = it.ID, it.ProductID
 			skus[i], productNames[i] = it.SKU, it.ProductName
 			quantities[i] = int32(it.Quantity)
-			unitPrices[i], lineTotals[i] = numericText(it.UnitPrice), numericText(it.LineTotal)
+			unitPrices[i], lineTotals[i] = it.UnitPrice.String(), it.LineTotal.String()
 		}
 		batch.Queue(
 			orderSQL,

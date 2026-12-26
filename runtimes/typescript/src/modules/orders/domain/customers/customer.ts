@@ -3,8 +3,8 @@ import { Entity } from "../../../../common/domain/index.js";
 export interface CustomerProps {
   readonly id: string;
   readonly email: string;
-  firstName: string;
-  lastName: string;
+  readonly firstName: string;
+  readonly lastName: string;
   readonly createdAtUtc: Date;
 }
 
@@ -47,10 +47,5 @@ export class Customer extends Entity {
 
   public static rehydrate(props: CustomerProps): Customer {
     return new Customer(props);
-  }
-
-  public updateName(firstName: string, lastName: string): void {
-    this.props.firstName = firstName.trim();
-    this.props.lastName = lastName.trim();
   }
 }

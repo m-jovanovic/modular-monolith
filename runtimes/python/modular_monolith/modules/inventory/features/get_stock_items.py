@@ -56,25 +56,26 @@ def map_stock_row(r: dict[str, object]) -> StockItemResponse:
     )
 
 
+STOCK_SELECT = """
+    SELECT
+        s.id,
+        s.product_id,
+        s.sku,
+        s.product_name,
+        s.quantity_on_hand,
+        s.quantity_reserved,
+        (s.quantity_on_hand - s.quantity_reserved) AS available_quantity,
+        s.reorder_threshold,
+        (
+            (s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold
+            AND NOT s.is_discontinued
+        ) AS is_low_stock,
+        s.is_discontinued,
+        s.updated_at_utc
+    FROM inventory.stock_items s
+"""
+
 class GetStockItemsQueryHandler:
-    _SQL = """
-        SELECT
-            s.id,
-            s.product_id,
-            s.sku,
-            s.product_name,
-            s.quantity_on_hand,
-            s.quantity_reserved,
-            (s.quantity_on_hand - s.quantity_reserved) AS available_quantity,
-            s.reorder_threshold,
-            (
-                (s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold
-                AND NOT s.is_discontinued
-            ) AS is_low_stock,
-            s.is_discontinued,
-            s.updated_at_utc
-        FROM inventory.stock_items s
-    """
     _BY_SKU = " ORDER BY s.sku ASC"
     _LOW_FIRST = " ORDER BY is_low_stock DESC, s.product_name ASC, s.sku ASC"
     _PAGE_SQL = " LIMIT %s OFFSET %s"
@@ -106,7 +107,7 @@ class GetStockItemsQueryHandler:
         total, rows = await self._db.fetch_page(
             (self._COUNT_SQL + where, filter_params),
             (
-                self._SQL + where + (self._LOW_FIRST if query.low_stock_first else self._BY_SKU) + self._PAGE_SQL,
+                STOCK_SELECT + where + (self._LOW_FIRST if query.low_stock_first else self._BY_SKU) + self._PAGE_SQL,
                 (*filter_params, page_size, offset),
             ),
         )

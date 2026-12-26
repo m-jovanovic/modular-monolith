@@ -389,9 +389,6 @@ main:focus {
   display: flex;
   gap: 22px;
 }
-.stock-summary .buttons {
-  margin-top: 14px;
-}
 .summary-stats .fact {
   display: flex;
   flex-direction: column-reverse;
@@ -983,9 +980,6 @@ details[open] > summary {
   .notice {
     width: max-content;
   }
-}
-
-@media (max-width: 600px) {
   .stock-table :is(th, td):is(:nth-child(2), :nth-child(3), :last-child) {
     display: none;
   }

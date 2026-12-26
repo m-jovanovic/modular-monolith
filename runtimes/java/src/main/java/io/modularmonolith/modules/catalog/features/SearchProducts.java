@@ -4,9 +4,7 @@ import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.catalog.database.CatalogReadQueries;
-import io.modularmonolith.modules.catalog.database.ProductRow;
-import io.modularmonolith.modules.catalog.features.GetProductById.ProductResponse;
-import java.util.List;
+import io.modularmonolith.modules.catalog.database.ProductResponse;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -37,10 +35,8 @@ public final class SearchProducts {
                     ? null
                     : "%" + q.searchTerm().trim() + "%";
             String status = (q.status() == null || q.status().isBlank()) ? null : q.status().trim();
-            PagedList<ProductRow> rows = readQueries.searchProducts(
-                    pattern, q.categoryId(), status, paging.page(), paging.pageSize());
-            List<ProductResponse> items = rows.items().stream().map(ProductResponse::fromRow).toList();
-            return Result.success(PagedList.of(items, rows.page(), rows.pageSize(), rows.totalCount()));
+            return Result.success(readQueries.searchProducts(
+                    pattern, q.categoryId(), status, paging.page(), paging.pageSize()));
         }
     }
 

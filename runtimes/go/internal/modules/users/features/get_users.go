@@ -81,27 +81,15 @@ func GetUsersEndpoint(h *GetUsersHandler) http.HandlerFunc {
 			return
 		}
 		res, err := h.Handle(r.Context(), GetUsersQuery{Search: q.Get("search"), Role: q.Get("role"), Status: q.Get("status"), Page: page, PageSize: pageSize})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		web.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteOK(w, res, err)
 	}
 }
 
 // readUsersPage folds the page's rows (one per user and role) into one response per user.
 func readUsersPage(rows pgx.Rows) ([]UserResponse, error) {
-	type agg struct {
-		resp  UserResponse
-		roles map[string]struct{}
-	}
-	order := make([]uuid.UUID, 0)
-	byID := make(map[uuid.UUID]*agg)
-
+	// The page is ordered by creation time and ID. The role key is unique per user.
+	result := make([]UserResponse, 0)
+	var current *UserResponse
 	for rows.Next() {
 		var uid uuid.UUID
 		var email, firstName, lastName string
@@ -111,40 +99,29 @@ func readUsersPage(rows pgx.Rows) ([]UserResponse, error) {
 		if err := rows.Scan(&uid, &email, &firstName, &lastName, &isActive, &createdAt, &roleName); err != nil {
 			return nil, err
 		}
-		entry, exists := byID[uid]
-		if !exists {
-			entry = &agg{
-				resp: UserResponse{
-					ID:           uid.String(),
-					Email:        email,
-					FirstName:    firstName,
-					LastName:     lastName,
-					IsActive:     isActive,
-					CreatedAtUTC: domain.FormatUTC(createdAt),
-				},
-				roles: make(map[string]struct{}),
-			}
-			byID[uid] = entry
-			order = append(order, uid)
+		id := uid.String()
+		if current == nil || current.ID != id {
+			result = append(result, UserResponse{
+				ID:           id,
+				Email:        email,
+				FirstName:    firstName,
+				LastName:     lastName,
+				IsActive:     isActive,
+				CreatedAtUTC: domain.FormatUTC(createdAt),
+				Roles:        []string{},
+			})
+			current = &result[len(result)-1]
 		}
 		if roleName != nil && *roleName != "" {
-			entry.roles[*roleName] = struct{}{}
+			current.Roles = append(current.Roles, *roleName)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	result := make([]UserResponse, 0, len(order))
-	for _, uid := range order {
-		entry := byID[uid]
-		roles := make([]string, 0, len(entry.roles))
-		for r := range entry.roles {
-			roles = append(roles, r)
-		}
-		sort.Strings(roles)
-		entry.resp.Roles = roles
-		result = append(result, entry.resp)
+	for i := range result {
+		sort.Strings(result[i].Roles)
 	}
 	return result, nil
 }

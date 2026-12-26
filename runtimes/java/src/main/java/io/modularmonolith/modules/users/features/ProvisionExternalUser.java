@@ -1,5 +1,6 @@
 package io.modularmonolith.modules.users.features;
 
+import io.modularmonolith.common.SqlErrors;
 import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.ValidationSupport;
 import io.modularmonolith.common.domain.Result;
@@ -49,8 +50,8 @@ public final class ProvisionExternalUser {
             try {
                 return provision(cmd);
             } catch (DataIntegrityViolationException e) {
-                if (!UsersDb.isUniqueViolation(e, UsersDb.IDENTITY_ID_INDEX)
-                        && !UsersDb.isUniqueViolation(e, UsersDb.EMAIL_INDEX)) {
+                if (!SqlErrors.isUniqueViolation(e, UsersDb.IDENTITY_ID_INDEX)
+                        && !SqlErrors.isUniqueViolation(e, UsersDb.EMAIL_INDEX)) {
                     throw e;
                 }
                 return resolveConflict(cmd);

@@ -3,10 +3,9 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 
-from modular_monolith.common.event_bus.dispatcher import IN_MEMORY_TRANSPORT, SubscriptionDispatcher
+from modular_monolith.common.event_bus.dispatcher import IN_MEMORY_TRANSPORT, SubscriptionDispatcher, publish_span
 from modular_monolith.common.event_bus.events import IntegrationEvent, build_topic_name
 from modular_monolith.common.event_bus.subscriptions import Subscription, Subscriptions
-from modular_monolith.common.telemetry import trace_span
 
 
 @dataclass(frozen=True)
@@ -64,15 +63,7 @@ class InMemoryEventBus:
         if not subscriptions:
             return
 
-        with trace_span(
-            f"publish {topic_name}",
-            kind=4,
-            attributes={
-                "messaging.system": self.transport_name,
-                "messaging.destination.name": topic_name,
-                "messaging.message.id": str(integration_event.id),
-            },
-        ) as span:
+        with publish_span(self.transport_name, topic_name, integration_event) as span:
             loop = asyncio.get_running_loop()
             receipts: list[asyncio.Future[bool]] = []
             for sub in subscriptions:

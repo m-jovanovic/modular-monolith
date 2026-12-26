@@ -1,8 +1,7 @@
 import { createPagedList, isValidUuid, normalizePaging, type PagedList, pagingFromQuery } from "../../../common/kernel.js";
 import { type DbQueryExecutor, runTableScan } from "../../../common/database.js";
 import { Result } from "../../../common/domain/index.js";
-import { mapOrderRow, orderItemsJson, type OrderSqlRow } from "./order-row.js";
-import type { OrderResponse } from "./get-order-by-id.js";
+import { mapOrderRow, ORDER_COLUMNS, orderItemsJson, type OrderResponse, type OrderSqlRow } from "./order-row.js";
 import type { Hono } from "hono";
 import { type AppHttpEnv, requirePermission, resultProblemResponse, storableQuery } from "../../../common/web/api-results.js";
 import { ORDERS_MANAGE_PERMISSION, ORDERS_READ_PERMISSION } from "./permissions.js";
@@ -57,25 +56,7 @@ export class GetOrdersQueryHandler {
         ${where}
       ) t
       LEFT JOIN ${lateral}(
-        SELECT
-          o.id,
-          o.order_number,
-          o.customer_id,
-          o.customer_name,
-          o.customer_email,
-          o.shipping_street,
-          o.shipping_city,
-          o.shipping_country,
-          o.shipping_postal_code,
-          o.currency,
-          o.total_amount,
-          o.status,
-          o.carrier,
-          o.tracking_code,
-          o.rejection_reason,
-          o.cancellation_reason,
-          o.created_at_utc,
-          o.updated_at_utc
+        SELECT ${ORDER_COLUMNS}
         FROM orders.orders o
         ${paged}
       ) p ON true

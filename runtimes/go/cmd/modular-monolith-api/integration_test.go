@@ -240,14 +240,12 @@ func waitUntil(t *testing.T, timeout time.Duration, check func() bool, desc stri
 }
 
 func TestConnectPoolWithRetryCancelAndTimeout(t *testing.T) {
-	// Immediate cancel
 	cancelledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := connectPoolWithRetry(cancelledCtx, "postgres://modular_monolith:bad@127.0.0.1:1/modular_monolith?sslmode=disable", 2*time.Second); err == nil {
 		t.Fatal("expected connectPoolWithRetry to fail on cancelled context")
 	}
 
-	// Zero timeout deadline exceeded
 	if _, err := connectPoolWithRetry(context.Background(), "postgres://modular_monolith:bad@127.0.0.1:1/modular_monolith?sslmode=disable", 1*time.Nanosecond); err == nil {
 		t.Fatal("expected connectPoolWithRetry to fail on expired deadline")
 	}
@@ -403,23 +401,19 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 	})
 
 	t.Run("UsersLifecycleAndRBAC", func(t *testing.T) {
-		// Validation & malformed JSON
 		expectStatus(t, app.Handler, http.MethodPost, "/api/users/register", "", "{bad", http.StatusBadRequest)
 		expectStatus(t, app.Handler, http.MethodPost, "/api/users/register", "", map[string]string{
 			"email": "invalid", "password": "123", "firstName": "", "lastName": "",
 		}, http.StatusBadRequest)
 
-		// Register new customer
 		newUserID := idFrom(t, expectStatus(t, app.Handler, http.MethodPost, "/api/users/register", "", map[string]string{
 			"email": "newbuyer@example.com", "password": "Demo!NewBuyer1", "firstName": "Ada", "lastName": "Lovelace",
 		}, http.StatusCreated), "userId")
 
-		// Duplicate email -> 409
 		expectStatus(t, app.Handler, http.MethodPost, "/api/users/register", "", map[string]string{
 			"email": "newbuyer@example.com", "password": "Demo!NewBuyer1", "firstName": "Ada", "lastName": "Lovelace",
 		}, http.StatusConflict)
 
-		// Login validation & bad credentials
 		expectStatus(t, app.Handler, http.MethodPost, "/api/users/login", "", "{bad", http.StatusBadRequest)
 		expectStatus(t, app.Handler, http.MethodPost, "/api/users/login", "", map[string]string{
 			"email": "newbuyer@example.com", "password": "WrongPassword!99",
@@ -427,14 +421,12 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 
 		newAuth := loginAs(t, app.Handler, "newbuyer@example.com", "Demo!NewBuyer1")
 
-		// GET /api/users/me
 		expectStatus(t, app.Handler, http.MethodGet, "/api/users/me", "", nil, http.StatusUnauthorized)
 		meRec := doJSON(t, app.Handler, http.MethodGet, "/api/users/me", newAuth.AccessToken, nil)
 		if meRec.Code != http.StatusOK || !strings.Contains(meRec.Body.String(), "newbuyer@example.com") {
 			t.Fatalf("GET /api/users/me failed: %d %s", meRec.Code, meRec.Body.String())
 		}
 
-		// GET /api/users (buyer 403, admin 200)
 		expectStatus(t, app.Handler, http.MethodGet, "/api/users", newAuth.AccessToken, nil, http.StatusForbidden)
 		expectStatus(t, app.Handler, http.MethodGet, "/api/users", adminAuth.AccessToken, nil, http.StatusOK)
 
@@ -521,7 +513,6 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			"slug": "power-units", "name": "Power Distribution", "description": "Rack power distribution",
 		}, http.StatusCreated), "categoryId")
 
-		// Duplicate slug -> 409
 		expectStatus(t, app.Handler, http.MethodPost, "/api/catalog/categories", catalogAuth.AccessToken, map[string]any{
 			"slug": "power-units", "name": "Dup",
 		}, http.StatusConflict)
@@ -543,7 +534,6 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			"publishImmediately": false,
 		}, http.StatusCreated), "productId")
 
-		// Duplicate SKU -> 409
 		expectStatus(t, app.Handler, http.MethodPost, "/api/catalog/products", catalogAuth.AccessToken, map[string]any{
 			"categoryId": customCategoryID, "sku": "PDU-30A-01", "name": "Dup", "unitPrice": 550.00, "currency": "USD", "weightGrams": 1000,
 		}, http.StatusConflict)
@@ -583,7 +573,6 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 
 		expectStatus(t, app.Handler, http.MethodPost, "/api/catalog/products/bad-id/publish", catalogAuth.AccessToken, nil, http.StatusNotFound)
 		expectStatus(t, app.Handler, http.MethodPost, "/api/catalog/products/"+customProductID+"/publish", catalogAuth.AccessToken, nil, http.StatusNoContent)
-		// Publishing again -> 409
 		expectStatus(t, app.Handler, http.MethodPost, "/api/catalog/products/"+customProductID+"/publish", catalogAuth.AccessToken, nil, http.StatusConflict)
 
 		// Update price on active product -> emits ProductPriceUpdatedDomainEvent
@@ -622,7 +611,6 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		expectStatus(t, app.Handler, http.MethodGet, "/api/inventory/stock/bad-id", "", nil, http.StatusNotFound)
 		expectStatus(t, app.Handler, http.MethodGet, "/api/inventory/stock/"+uuid.New().String(), "", nil, http.StatusNotFound)
 
-		// Restock
 		expectStatus(t, app.Handler, http.MethodPost, "/api/inventory/stock/"+customProductID+"/restock", buyerAuth.AccessToken, map[string]any{"quantity": 5}, http.StatusForbidden)
 		expectStatus(t, app.Handler, http.MethodPost, "/api/inventory/stock/bad-id/restock", warehouseAuth.AccessToken, map[string]any{"quantity": 5}, http.StatusNotFound)
 		expectStatus(t, app.Handler, http.MethodPost, "/api/inventory/stock/"+customProductID+"/restock", warehouseAuth.AccessToken, "{bad", http.StatusBadRequest)
@@ -645,7 +633,6 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			"quantity": 12, "reference": "Replenish",
 		}, http.StatusNoContent)
 
-		// Movements endpoint
 		movRec := doJSON(t, app.Handler, http.MethodGet, "/api/inventory/movements?productId="+customProductID+"&limit=20", warehouseAuth.AccessToken, nil)
 		if movRec.Code != http.StatusOK {
 			t.Fatalf("GET movements failed: %d", movRec.Code)
@@ -737,12 +724,10 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 		expectStatus(t, app.Handler, http.MethodPost, "/api/orders", buyerAuth.AccessToken, map[string]any{
 			"shippingStreet": "", "items": []any{},
 		}, http.StatusBadRequest)
-		// Unavailable product
 		expectStatus(t, app.Handler, http.MethodPost, "/api/orders", buyerAuth.AccessToken, map[string]any{
 			"shippingStreet": "1 Main", "shippingCity": "Austin", "shippingCountry": "USA", "shippingPostalCode": "78701",
 			"items": []map[string]any{{"productId": uuid.New().String(), "quantity": 1}},
 		}, http.StatusBadRequest)
-		// Mixed currencies
 		expectStatus(t, app.Handler, http.MethodPost, "/api/orders", buyerAuth.AccessToken, map[string]any{
 			"shippingStreet": "1 Main", "shippingCity": "Austin", "shippingCountry": "USA", "shippingPostalCode": "78701",
 			"items": []map[string]any{
@@ -766,7 +751,6 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 
 		flushAllOutboxesAndBus(t, ctx, app)
 
-		// Wait until Order is Confirmed
 		var orderDetail ordfeatures.OrderResponse
 		waitUntil(t, 5*time.Second, func() bool {
 			r := doJSON(t, app.Handler, http.MethodGet, "/api/orders/"+happyOrderID, buyerAuth.AccessToken, nil)
@@ -851,7 +835,6 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			return orderDetail.Status == "Delivered"
 		}, "order Delivered")
 
-		// Cancelling delivered order returns 409
 		expectStatus(t, app.Handler, http.MethodPost, "/api/orders/"+happyOrderID+"/cancel", buyerAuth.AccessToken, map[string]string{"reason": "too late"}, http.StatusConflict)
 
 		// Stock shortage compensation saga: request 999 units -> StockRejected
@@ -1029,13 +1012,11 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			t.Fatalf("newApp(Oidc) failed: %v", err)
 		}
 
-		// Architecture endpoint reflects OIDC authority
 		archRec := doJSON(t, oidcApp.Handler, http.MethodGet, "/api/system/architecture", "", nil)
 		if archRec.Code != http.StatusOK || !strings.Contains(archRec.Body.String(), idpSrv.URL) {
 			t.Fatalf("expected oidcAuthority in architecture response: %s", archRec.Body.String())
 		}
 
-		// Local register & login disabled in OIDC mode
 		for _, path := range []string{"/api/users/register", "/api/users/login"} {
 			if body := expectStatus(t, oidcApp.Handler, http.MethodPost, path, "", map[string]string{}, http.StatusBadRequest); !strings.Contains(string(body), "Users.LocalAuthDisabled") {
 				t.Fatalf("%s: expected Users.LocalAuthDisabled, got %s", path, body)
@@ -1153,13 +1134,12 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
 			t.Fatalf("create temp public table failed: %v", err)
 		}
 		defer func() {
-			_, _ = pool.Exec(context.Background(), "DROP TABLE IF EXISTS public._modular_monolith_leak_check")
+			if _, err := pool.Exec(context.Background(), "DROP TABLE IF EXISTS public._modular_monolith_leak_check"); err != nil {
+				t.Errorf("drop temp public table failed: %v", err)
+			}
 		}()
 		if err := common.VerifyZeroPublicSchemaTables(ctx, pool); err == nil {
 			t.Fatal("expected VerifyZeroPublicSchemaTables to fail when table exists in public")
-		}
-		if _, err := pool.Exec(ctx, "DROP TABLE IF EXISTS public._modular_monolith_leak_check"); err != nil {
-			t.Fatalf("drop temp public table failed: %v", err)
 		}
 	})
 }

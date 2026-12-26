@@ -49,11 +49,9 @@ public sealed class UsersDomainTests
             ("alice@example.com", "Alicia", "Jones"),
             local.DomainEvents.OfType<UserProfileUpdatedDomainEvent>().Select(e => (e.Email, e.FirstName, e.LastName)).Single());
 
-        // SetSingleRole replaces role list
         local.SetSingleRole(Role.WarehouseOperator);
         Assert.Equal([Role.WarehouseOperator], local.Roles);
 
-        // CreateFromExternalIdentity validation and happy path
         Assert.True(User.CreateFromExternalIdentity("  ", "a@b.io", "A", "B", Role.Customer, Now).IsFailure);
         Assert.True(User.CreateFromExternalIdentity("sub-1", "  ", "A", "B", Role.Customer, Now).IsFailure);
 

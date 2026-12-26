@@ -56,18 +56,20 @@ impl GetUserHandler {
         .await
         .map_err(|e| AppError::failure("Users.QueryError", e.to_string()))?;
 
-        if rows.is_empty() {
-            return Err(UserErrors::not_found(user_id));
-        }
+        UserResponse::from_rows(&rows).ok_or_else(|| UserErrors::not_found(user_id))
+    }
+}
 
-        let first = &rows[0];
+impl UserResponse {
+    pub(super) fn from_rows(rows: &[sqlx::postgres::PgRow]) -> Option<Self> {
+        let first = rows.first()?;
         let mut roles: Vec<String> = rows
             .iter()
             .filter_map(|r| r.get::<Option<String>, _>("role_name"))
             .collect();
         roles.sort();
 
-        Ok(UserResponse {
+        Some(Self {
             id: first.get("id"),
             email: first.get("email"),
             first_name: first.get("first_name"),

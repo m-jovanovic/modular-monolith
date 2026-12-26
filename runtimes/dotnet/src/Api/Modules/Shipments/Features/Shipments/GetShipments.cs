@@ -21,6 +21,15 @@ public sealed record GetShipmentsQuery(
 
 internal sealed class ShipmentHeadRow
 {
+    public const string SelectSql =
+        """
+        SELECT
+            s.id, s.shipment_number, s.order_id, s.order_number, s.recipient_name, s.shipping_street,
+            s.shipping_city, s.shipping_country, s.shipping_postal_code, s.status, s.carrier, s.tracking_code,
+            s.created_at_utc, s.dispatched_at_utc, s.delivered_at_utc
+        FROM shipments.shipments s
+        """;
+
     public Guid Id { get; init; }
     public string ShipmentNumber { get; init; } = string.Empty;
     public Guid OrderId { get; init; }
@@ -196,23 +205,7 @@ internal sealed class GetShipmentsQueryHandler(NpgsqlDataSource dataSource)
 
     private static string HeadsSql(string where) =>
         $"""
-        SELECT
-            s.id AS Id,
-            s.shipment_number AS ShipmentNumber,
-            s.order_id AS OrderId,
-            s.order_number AS OrderNumber,
-            s.recipient_name AS RecipientName,
-            s.shipping_street AS ShippingStreet,
-            s.shipping_city AS ShippingCity,
-            s.shipping_country AS ShippingCountry,
-            s.shipping_postal_code AS ShippingPostalCode,
-            s.status AS Status,
-            s.carrier AS Carrier,
-            s.tracking_code AS TrackingCode,
-            s.created_at_utc AS CreatedAtUtc,
-            s.dispatched_at_utc AS DispatchedAtUtc,
-            s.delivered_at_utc AS DeliveredAtUtc
-        FROM shipments.shipments s
+        {ShipmentHeadRow.SelectSql}
         {where}
         ORDER BY s.created_at_utc DESC, s.id DESC
         LIMIT @PageSize OFFSET @Offset

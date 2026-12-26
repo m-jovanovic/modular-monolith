@@ -62,7 +62,6 @@ internal sealed class LoginUserCommandHandler(
             return Result.Failure<AuthTokenResponse>(UserErrors.InvalidCredentials);
         }
 
-        // No endpoint deactivates accounts; operators can still disable one by setting users.users.is_active.
         if (!user.IsActive)
         {
             return Result.Failure<AuthTokenResponse>(UserErrors.Deactivated);

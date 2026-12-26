@@ -4,7 +4,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
-public record ProductRow(
+public record ProductResponse(
         UUID id,
         UUID categoryId,
         String categoryName,

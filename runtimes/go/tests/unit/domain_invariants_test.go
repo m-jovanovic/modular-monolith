@@ -40,12 +40,10 @@ func TestUsersAggregateInvariants(t *testing.T) {
 	}
 	u.ClearDomainEvents()
 
-	// Unchanged profile should not raise domain event.
 	if u.UpdateProfile("Elena", "Vance", now); len(u.DomainEvents()) != 0 {
 		t.Fatal("unchanged profile should not emit UserProfileUpdatedDomainEvent")
 	}
 
-	// Changed profile raises UserProfileUpdatedDomainEvent.
 	if u.UpdateProfile("Elena", "Kowalski", now); len(u.DomainEvents()) != 1 {
 		t.Fatal("expected UserProfileUpdatedDomainEvent when profile changes")
 	}
@@ -355,28 +353,24 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 	if !strings.HasPrefix(sh.ShipmentNumber, "SHP-20261203-") || sh.Status != shpdomain.ShipmentStatusPending {
 		t.Fatalf("unexpected shipment initial state: %+v", sh)
 	}
-	// ConfirmDelivery before dispatch fails
 	if r := sh.ConfirmDelivery(now); r.IsSuccess() {
 		t.Fatal("expected ConfirmDelivery on Pending shipment to fail")
 	}
 	if r := sh.StartPicking(now); r.IsFailure() || sh.Status != shpdomain.ShipmentStatusPicking {
 		t.Fatal("StartPicking failed")
 	}
-	// StartPicking twice fails
 	if r := sh.StartPicking(now); r.IsSuccess() {
 		t.Fatal("expected StartPicking on Picking shipment to fail")
 	}
 	if r := sh.MarkPacked(now); r.IsFailure() || sh.Status != shpdomain.ShipmentStatusPacked {
 		t.Fatal("MarkPacked failed")
 	}
-	// MarkPacked twice fails
 	if r := sh.MarkPacked(now); r.IsSuccess() {
 		t.Fatal("expected MarkPacked on Packed shipment to fail")
 	}
 	if r := sh.Dispatch(" DHL Express ", nil, now); r.IsFailure() || sh.Status != shpdomain.ShipmentStatusDispatched || *sh.Carrier != "DHL Express" {
 		t.Fatal("Dispatch failed")
 	}
-	// Dispatch twice fails
 	if r := sh.Dispatch("FedEx", nil, now); r.IsSuccess() {
 		t.Fatal("expected Dispatch on Dispatched shipment to fail")
 	}

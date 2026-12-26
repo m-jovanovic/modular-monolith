@@ -44,7 +44,7 @@ class InputBoundsUnitTests {
 
     private static PlaceOrderCommand order(List<PlaceOrderLineRequest> lines) {
         return new PlaceOrderCommand(UUID.randomUUID(), "buyer@example.com", "Ada Lovelace", "1 Main St",
-                "London", "UK", "N1 9GU", lines);
+                "London", "UK", "N1 9GU", lines, null);
     }
 
     @Test
@@ -63,7 +63,7 @@ class InputBoundsUnitTests {
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/orders");
         request.setAttribute(AppAuthContext.ATTR_USER, new AuthenticatedUser(
                 UUID.randomUUID(), "id-1", "buyer@example.com", Set.of("Customer"), Set.of("orders:create")));
-        List<PlaceOrderEndpoint.OrderLinePayload> nullLine = Arrays.asList((PlaceOrderEndpoint.OrderLinePayload) null);
+        List<PlaceOrderLineRequest> nullLine = Arrays.asList((PlaceOrderLineRequest) null);
         ResponseEntity<Object> response = endpoint.place(request, new PlaceOrderEndpoint.PlaceOrderPayload(
                 "Ada", "1 Main St", "London", "UK", "N1 9GU", nullLine), null);
         assertEquals(400, response.getStatusCode().value());

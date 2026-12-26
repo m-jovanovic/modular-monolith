@@ -143,9 +143,6 @@ export function preparedStatementName(text: string): string | undefined {
  * opts out.
  */
 function prepareStatements(client: PgPoolClient): void {
-  if (typeof client.query !== "function") {
-    return;
-  }
   const query = client.query.bind(client) as (...args: unknown[]) => unknown;
   (client as unknown as { query: (...args: unknown[]) => unknown }).query = (...args: unknown[]) => {
     const [text, values, callback] = args;

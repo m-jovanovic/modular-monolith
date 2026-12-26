@@ -130,7 +130,7 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
         await using (AsyncServiceScope scope = factory.Services.CreateAsyncScope())
         {
             CancelShipmentByOrderCommandHandler lateCancel = scope.ServiceProvider.GetRequiredService<CancelShipmentByOrderCommandHandler>();
-            Assert.True((await lateCancel.Handle(new CancelShipmentByOrderCommand(orderId, "ORD-LATE"))).IsSuccess);
+            await lateCancel.Handle(new CancelShipmentByOrderCommand(orderId, "ORD-LATE"));
         }
 
         await factory.WaitForAsyncProcessingAsync();
@@ -174,9 +174,9 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
         }
 
         // The order was cancelled before the shipment's dispatch event arrived.
-        Assert.True((await release.Handle(new ReleaseOrderStockCommand(cancelledOrder, "ORD-T"))).IsSuccess);
-        Assert.True((await commit.Handle(new CommitDispatchedStockCommand(cancelledOrder, "SHP-T-1"))).IsSuccess);
-        Assert.True((await commit.Handle(new CommitDispatchedStockCommand(cancelledOrder, "SHP-T-1"))).IsSuccess);
+        await release.Handle(new ReleaseOrderStockCommand(cancelledOrder, "ORD-T"));
+        await commit.Handle(new CommitDispatchedStockCommand(cancelledOrder, "SHP-T-1"));
+        await commit.Handle(new CommitDispatchedStockCommand(cancelledOrder, "SHP-T-1"));
 
         StockItemResponse after = (await warehouse.GetFromJsonAsync<StockItemResponse>($"/api/inventory/stock/{productId}"))!;
         Assert.Equal(before.QuantityOnHand - 3, after.QuantityOnHand);
@@ -323,13 +323,13 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
 
         for (int delivery = 0; delivery < 2; delivery++)
         {
-            Assert.True((await commit.Handle(new CommitDispatchedStockCommand(shipped, "SHP-RPT"))).IsSuccess);
-            Assert.True((await release.Handle(new ReleaseOrderStockCommand(released, "ORD-RPT"))).IsSuccess);
+            await commit.Handle(new CommitDispatchedStockCommand(shipped, "SHP-RPT"));
+            await release.Handle(new ReleaseOrderStockCommand(released, "ORD-RPT"));
         }
 
         // The goods have left: a late release must not put them back. An unknown order is somebody else's.
-        Assert.True((await release.Handle(new ReleaseOrderStockCommand(shipped, "ORD-RPT"))).IsSuccess);
-        Assert.True((await commit.Handle(new CommitDispatchedStockCommand(Guid.CreateVersion7(), "SHP-NONE"))).IsSuccess);
+        await release.Handle(new ReleaseOrderStockCommand(shipped, "ORD-RPT"));
+        await commit.Handle(new CommitDispatchedStockCommand(Guid.CreateVersion7(), "SHP-NONE"));
 
         Assert.Equal((7, 0), await connection.QuerySingleAsync<(int, int)>(
             "SELECT quantity_on_hand, quantity_reserved FROM inventory.stock_items WHERE product_id = @productId", new { productId }));
@@ -338,7 +338,7 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
         CancelShipmentByOrderCommandHandler cancel = services.GetRequiredService<CancelShipmentByOrderCommandHandler>();
         for (int delivery = 0; delivery < 2; delivery++)
         {
-            Assert.True((await cancel.Handle(new CancelShipmentByOrderCommand(cancelled, "ORD-RPT"))).IsSuccess);
+            await cancel.Handle(new CancelShipmentByOrderCommand(cancelled, "ORD-RPT"));
         }
 
         Assert.Equal(1, await connection.ExecuteScalarAsync<int>(

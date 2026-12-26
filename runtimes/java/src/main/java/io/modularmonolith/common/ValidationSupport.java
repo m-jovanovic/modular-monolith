@@ -99,13 +99,6 @@ public final class ValidationSupport {
         return this;
     }
 
-    public ValidationSupport greaterThanZero(String field, BigDecimal value) {
-        if (value == null || value.compareTo(BigDecimal.ZERO) <= 0) {
-            addError(field + ".GreaterThan", "'" + field + "' must be greater than '0'.");
-        }
-        return this;
-    }
-
     /** A price checked as it is stored: positive once rounded to cents (0.005 is not) and within its column. */
     public ValidationSupport money(String field, BigDecimal value) {
         BigDecimal rounded = value == null ? BigDecimal.ZERO : Money.round(value);

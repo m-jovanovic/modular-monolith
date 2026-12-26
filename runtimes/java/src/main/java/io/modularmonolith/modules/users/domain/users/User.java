@@ -33,22 +33,7 @@ public final class User extends Entity {
             String passwordHash,
             Role initialRole,
             Instant createdAtUtc) {
-        if (email == null || email.isBlank()) {
-            return Result.failure(DomainError.problem("Users.InvalidEmail", "Email is required."));
-        }
-        UUID id = Uuids.newUuid();
-        User user = new User();
-        user.id = id;
-        user.email = email.trim().toLowerCase(Locale.ROOT);
-        user.firstName = firstName.trim();
-        user.lastName = lastName.trim();
-        user.passwordHash = passwordHash;
-        user.identityId = id.toString();
-        user.active = true;
-        user.createdAtUtc = createdAtUtc;
-        user.roles.add(initialRole);
-        user.raise(new UserRegisteredDomainEvent(id, createdAtUtc));
-        return Result.success(user);
+        return createUser(email, firstName, lastName, passwordHash, null, initialRole, createdAtUtc);
     }
 
     public static Result<User> createFromExternalIdentity(
@@ -61,6 +46,17 @@ public final class User extends Entity {
         if (identityId == null || identityId.isBlank()) {
             return Result.failure(DomainError.problem("Users.InvalidIdentityId", "External identity subject is required."));
         }
+        return createUser(email, firstName, lastName, null, identityId.trim(), initialRole, createdAtUtc);
+    }
+
+    private static Result<User> createUser(
+            String email,
+            String firstName,
+            String lastName,
+            String passwordHash,
+            String identityId,
+            Role initialRole,
+            Instant createdAtUtc) {
         if (email == null || email.isBlank()) {
             return Result.failure(DomainError.problem("Users.InvalidEmail", "Email is required."));
         }
@@ -70,8 +66,8 @@ public final class User extends Entity {
         user.email = email.trim().toLowerCase(Locale.ROOT);
         user.firstName = firstName.trim();
         user.lastName = lastName.trim();
-        user.passwordHash = null;
-        user.identityId = identityId.trim();
+        user.passwordHash = passwordHash;
+        user.identityId = identityId == null ? id.toString() : identityId;
         user.active = true;
         user.createdAtUtc = createdAtUtc;
         user.roles.add(initialRole);
@@ -102,16 +98,16 @@ public final class User extends Entity {
         return user;
     }
 
-    public Result<Void> updateProfile(String newFirstName, String newLastName, Instant occurredAtUtc) {
+    public boolean updateProfile(String newFirstName, String newLastName, Instant occurredAtUtc) {
         String trimmedFirst = newFirstName.trim();
         String trimmedLast = newLastName.trim();
         if (this.firstName.equals(trimmedFirst) && this.lastName.equals(trimmedLast)) {
-            return Result.success();
+            return false;
         }
         this.firstName = trimmedFirst;
         this.lastName = trimmedLast;
         raise(new UserProfileUpdatedDomainEvent(this.id, this.email, this.firstName, this.lastName, occurredAtUtc));
-        return Result.success();
+        return true;
     }
 
     /** Whether the user can sign in with the Admin role. */

@@ -242,7 +242,6 @@ export default function App() {
     localStorage.removeItem(signedOutKey);
     setSession(next);
     setSignInError('');
-    setAccount(false);
   }
   useEffect(() => {
     let active = true;

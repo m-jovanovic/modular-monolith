@@ -37,7 +37,7 @@ class AuthRateLimiterTests {
 
     private static MockMvc mvc(int permits) {
         return MockMvcBuilders.standaloneSetup(new AuthEndpointsStub())
-                .addFilters(new AuthRateLimiter(permits, Duration.ofMinutes(1), TrustedProxies.loopbackOnly()))
+                .addFilters(new AuthRateLimiter(permits, Duration.ofMinutes(1), TrustedProxies.parse(null)))
                 .build();
     }
 

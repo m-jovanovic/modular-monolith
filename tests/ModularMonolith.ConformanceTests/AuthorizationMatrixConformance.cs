@@ -105,9 +105,13 @@ public sealed partial class PolyglotRuntimeConformanceTests
             foreach ((string role, HttpClient client) in callers)
             {
                 using HttpRequestMessage request = new(method, path);
-                request.Content = body is null
-                    ? new StringContent(string.Empty, Encoding.UTF8, "application/json")
-                    : JsonContent.Create(body);
+                if (method != HttpMethod.Get)
+                {
+                    request.Content = body is null
+                        ? new StringContent(string.Empty, Encoding.UTF8, "application/json")
+                        : JsonContent.Create(body);
+                }
+
                 using HttpResponseMessage response = await client.SendAsync(request);
                 HttpStatusCode actual = response.StatusCode;
 

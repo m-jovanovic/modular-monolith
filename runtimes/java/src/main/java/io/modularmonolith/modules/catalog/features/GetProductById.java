@@ -3,10 +3,8 @@ package io.modularmonolith.modules.catalog.features;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.catalog.database.CatalogReadQueries;
-import io.modularmonolith.modules.catalog.database.ProductRow;
+import io.modularmonolith.modules.catalog.database.ProductResponse;
 import io.modularmonolith.modules.catalog.domain.products.ProductErrors;
-import java.math.BigDecimal;
-import java.time.Instant;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,39 +26,8 @@ public final class GetProductById {
         }
         public Result<ProductResponse> handle(GetProductByIdQuery query) {
             return readQueries.findProductById(query.productId())
-                    .map(row -> Result.success(ProductResponse.fromRow(row)))
+                    .map(Result::success)
                     .orElseGet(() -> Result.failure(ProductErrors.notFound(query.productId())));
-        }
-    }
-
-    public static record ProductResponse(
-            UUID id,
-            UUID categoryId,
-            String categoryName,
-            String sku,
-            String name,
-            String description,
-            BigDecimal unitPrice,
-            String currency,
-            int weightGrams,
-            String status,
-            Instant createdAtUtc,
-            Instant updatedAtUtc) {
-
-        public static ProductResponse fromRow(ProductRow row) {
-            return new ProductResponse(
-                    row.id(),
-                    row.categoryId(),
-                    row.categoryName(),
-                    row.sku(),
-                    row.name(),
-                    row.description(),
-                    row.unitPrice(),
-                    row.currency(),
-                    row.weightGrams(),
-                    row.status(),
-                    row.createdAtUtc(),
-                    row.updatedAtUtc());
         }
     }
 

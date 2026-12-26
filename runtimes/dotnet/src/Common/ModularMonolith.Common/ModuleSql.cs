@@ -80,8 +80,7 @@ internal static partial class ModuleSql
         """;
 
     /// <summary>
-    /// Makes a failed message due now. The attempt count stays above zero, so the handlers that already ran are
-    /// still skipped.
+    /// Makes a failed message due now. A one-attempt limit requires resetting the counter to zero.
     /// </summary>
     public static string RetryOutboxMessage(string schema) =>
         $"""
@@ -133,37 +132,23 @@ internal static partial class ModuleSql
         """;
 
     /// <summary>Deletes up to <paramref name="batchSize"/> expired processed outbox rows and their consumers; returns the count.</summary>
-    public static string PurgeOutbox(string schema, int batchSize) =>
-        $$"""
-        WITH expired AS (
-            DELETE FROM {{Schema(schema)}}.outbox_messages
-            WHERE id IN (
-                SELECT id FROM {{Schema(schema)}}.outbox_messages
-                WHERE processed_on_utc < now() - make_interval(days => @retention_days)
-                ORDER BY processed_on_utc
-                LIMIT {{batchSize}})
-            RETURNING id
-        ), consumers AS (
-            DELETE FROM {{Schema(schema)}}.outbox_message_consumers
-            WHERE outbox_message_id IN (SELECT id FROM expired)
-        )
-        SELECT COUNT(*)::int FROM expired
-        """;
+    public static string PurgeOutbox(string schema, int batchSize) => Purge(schema, "outbox", batchSize);
 
-    /// <summary>Deletes up to <paramref name="batchSize"/> expired inbox records and their consumers; returns the count.</summary>
-    public static string PurgeInbox(string schema, int batchSize) =>
+    public static string PurgeInbox(string schema, int batchSize) => Purge(schema, "inbox", batchSize);
+
+    private static string Purge(string schema, string box, int batchSize) =>
         $$"""
         WITH expired AS (
-            DELETE FROM {{Schema(schema)}}.inbox_messages
+            DELETE FROM {{Schema(schema)}}.{{box}}_messages
             WHERE id IN (
-                SELECT id FROM {{Schema(schema)}}.inbox_messages
+                SELECT id FROM {{Schema(schema)}}.{{box}}_messages
                 WHERE processed_on_utc < now() - make_interval(days => @retention_days)
                 ORDER BY processed_on_utc
                 LIMIT {{batchSize}})
             RETURNING id
         ), consumers AS (
-            DELETE FROM {{Schema(schema)}}.inbox_message_consumers
-            WHERE inbox_message_id IN (SELECT id FROM expired)
+            DELETE FROM {{Schema(schema)}}.{{box}}_message_consumers
+            WHERE {{box}}_message_id IN (SELECT id FROM expired)
         )
         SELECT COUNT(*)::int FROM expired
         """;

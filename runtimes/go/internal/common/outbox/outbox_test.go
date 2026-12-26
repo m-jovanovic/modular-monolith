@@ -16,7 +16,7 @@ func TestTruncateKeepsValidUTF8(t *testing.T) {
 	// "é" is two bytes, so a cut at maxErrorLength would land inside it.
 	long := strings.Repeat("a", maxErrorLength-1) + strings.Repeat("é", 10)
 	got := truncate(long)
-	if !utf8.ValidString(got) || len(got) > maxErrorLength || len(got) != maxErrorLength-1 {
+	if !utf8.ValidString(got) || len(got) != maxErrorLength-1 {
 		t.Fatalf("expected %d valid bytes, got %d (valid=%t)", maxErrorLength-1, len(got), utf8.ValidString(got))
 	}
 	if got := truncate("bad \xff byte"); !utf8.ValidString(got) {

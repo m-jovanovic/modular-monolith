@@ -1,3 +1,4 @@
+import { gate, within } from "./async.js";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { EventEmitter } from "node:events";
@@ -43,7 +44,7 @@ import { isCategorySlugConflict, isSkuConflict } from "../src/modules/catalog/da
 import { describeShortages, MAX_REJECTION_REASON_LENGTH } from "../src/modules/inventory/features/reserve-order-stock.js";
 import { MAX_ORDER_LINES, validatePlaceOrder } from "../src/modules/orders/features/place-order.js";
 import { CatalogErrors, Category, Product } from "../src/modules/catalog/domain/index.js";
-import { InventoryErrors, StockItem, StockReservation } from "../src/modules/inventory/domain/index.js";
+import { StockItem, StockReservation } from "../src/modules/inventory/domain/index.js";
 import { Customer, Order, OrderErrors, type OrderPlacedDomainEvent } from "../src/modules/orders/domain/index.js";
 import { OrderCancellation, Shipment, ShipmentErrors } from "../src/modules/shipments/domain/index.js";
 import { Role, User, UserErrors, type UserProfileUpdatedDomainEvent } from "../src/modules/users/domain/index.js";
@@ -126,7 +127,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     for (const result of await Promise.allSettled(abandoned)) {
       assert.equal(result.status, "rejected");
     }
-    assert.equal((await Promise.all(running)).length, 4);
+    await Promise.all(running);
     assert.ok(await hasher.verify("SuperSecret#99", await behind));
   });
 
@@ -142,12 +143,13 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
 
   it("HS512 JWT signs and validates claims, roles, audience, issuer, nbf, and mandatory exp via jose", async () => {
     const testSecret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-unit";
-    const jwt = new HmacJwtProvider({
+    const options = {
       issuer: "modular-monolith-api",
       audience: "modular-monolith-web",
       secretKey: testSecret,
       expirationInMinutes: 60,
-    });
+    };
+    const jwt = new HmacJwtProvider(options);
 
     const userId = newUuid();
     const singleRoleToken = await jwt.createToken(userId, userId, "admin@example.com", ["Admin"]);
@@ -178,39 +180,15 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     const parts = singleRoleToken.split(".");
     assert.equal(await jwt.verifyToken(`${wrongAlgHeader}.${parts[1]}.${parts[2]}`), null);
 
-    // Expired token
-    const expiredJwt = new HmacJwtProvider({
-      issuer: "modular-monolith-api",
-      audience: "modular-monolith-web",
-      secretKey: testSecret,
-      expirationInMinutes: -5,
-    });
-    const expiredToken = await expiredJwt.createToken(userId, userId, "a@b.io", ["Customer"]);
-    assert.equal(await jwt.verifyToken(expiredToken), null);
-
-    // Wrong issuer
-    const wrongIssuerJwt = new HmacJwtProvider({
-      issuer: "other-issuer",
-      audience: "modular-monolith-web",
-      secretKey: testSecret,
-      expirationInMinutes: 60,
-    });
-    assert.equal(
-      await jwt.verifyToken(await wrongIssuerJwt.createToken(userId, userId, "a@b.io", ["Customer"])),
-      null,
-    );
-
-    // Wrong audience
-    const wrongAudJwt = new HmacJwtProvider({
-      issuer: "modular-monolith-api",
-      audience: "other-aud",
-      secretKey: testSecret,
-      expirationInMinutes: 60,
-    });
-    assert.equal(
-      await jwt.verifyToken(await wrongAudJwt.createToken(userId, userId, "a@b.io", ["Customer"])),
-      null,
-    );
+    for (const [reason, overrides] of [
+      ["expired", { expirationInMinutes: -5 }],
+      ["wrong issuer", { issuer: "other-issuer" }],
+      ["wrong audience", { audience: "other-aud" }],
+    ] as const) {
+      const invalid = new HmacJwtProvider({ ...options, ...overrides });
+      const token = await invalid.createToken(userId, userId, "a@b.io", ["Customer"]);
+      assert.equal(await jwt.verifyToken(token), null, reason);
+    }
   });
 
   it("OidcJwtVerifier verifies RS256 and ES256 tokens against mock JWKS and caches keys", async () => {
@@ -906,14 +884,7 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       ["Catalog", "Users"],
     );
 
-
     const signal = new OutboxWakeupSignal();
-    signal.pulse();
-    await signal.waitForSignalOrTimeout(500); // consumes pending pulse immediately
-    const waiter = signal.waitForSignalOrTimeout(500);
-    signal.pulse();
-    await waiter;
-    await signal.waitForSignalOrTimeout(10); // fallback timeout
 
     const tracker = new OutboxActivityTracker();
     assert.equal(tracker.isBusy, false);
@@ -1114,37 +1085,18 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       true,
     );
 
-    assert.equal(
-      User.createFromExternalIdentity({
-        identityId: "",
-        email: "a@b.io",
-        firstName: "A",
-        lastName: "B",
-        initialRole: Role.Customer,
-        createdAtUtc: FIXED_NOW,
-      }).isFailure,
-      true,
-    );
-    assert.equal(
-      User.createFromExternalIdentity({
-        identityId: "ext-1",
-        email: "",
-        firstName: "A",
-        lastName: "B",
-        initialRole: Role.Customer,
-        createdAtUtc: FIXED_NOW,
-      }).isFailure,
-      true,
-    );
-
-    const extRes = User.createFromExternalIdentity({
+    const external = {
       identityId: "ext-1",
       email: "EXT@Example.com",
       firstName: "Ada",
       lastName: "Lovelace",
       initialRole: Role.Customer,
       createdAtUtc: FIXED_NOW,
-    });
+    };
+    assert.equal(User.createFromExternalIdentity({ ...external, identityId: "" }).isFailure, true);
+    assert.equal(User.createFromExternalIdentity({ ...external, email: "" }).isFailure, true);
+
+    const extRes = User.createFromExternalIdentity(external);
     assert.equal(extRes.isSuccess, true);
     const user = extRes.value;
     assert.equal(user.passwordHash, null);
@@ -1153,9 +1105,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(user.createdAtUtc, FIXED_NOW);
     assert.equal(user.roles.length, 1);
 
-    user.clearDomainEvents();
-    user.linkExternalIdentity("ext-2");
-    assert.equal(user.identityId, "ext-2");
+    user.pullDomainEvents();
     // No-op profile update raises no event
     user.updateProfile("Ada", "Lovelace", FIXED_NOW);
     assert.equal(user.domainEvents.length, 0);
@@ -1207,13 +1157,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       createdAtUtc: FIXED_NOW,
     });
     assert.equal(catRes.isSuccess, true);
-    const cat = Category.rehydrate({
-      id: catRes.value.id,
-      slug: catRes.value.slug,
-      name: catRes.value.name,
-      description: catRes.value.description,
-      createdAtUtc: catRes.value.createdAtUtc,
-    });
+    const cat = catRes.value;
     assert.equal(cat.slug, "servers");
     assert.equal(cat.description, "Rack nodes");
 
@@ -1258,11 +1202,11 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(product.publish(FIXED_NOW).isFailure, true); // already published
     assert.equal(product.domainEvents[0]?.eventType, "Catalog.ProductPublishedDomainEvent");
 
-    product.clearDomainEvents();
+    product.pullDomainEvents();
     assert.equal(product.updatePrice(Money.of(1650), FIXED_NOW).isSuccess, true);
     assert.equal(product.domainEvents[0]?.eventType, "Catalog.ProductPriceUpdatedDomainEvent");
 
-    product.clearDomainEvents();
+    product.pullDomainEvents();
     assert.equal(product.discontinue(FIXED_NOW).isSuccess, true);
     assert.equal(product.domainEvents[0]?.eventType, "Catalog.ProductDiscontinuedDomainEvent");
     assert.equal(product.discontinue(FIXED_NOW).isFailure, true);
@@ -1340,7 +1284,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     });
     assert.ok(initialMovement);
     assert.equal(initialMovement.movementType, "InitialStock");
-    assert.equal(item.rowXmin, null);
+
 
     // Invalid reserve quantity
     assert.equal(item.reserve(0, "ORD-0", FIXED_NOW).isFailure, true);
@@ -1353,10 +1297,8 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(item.domainEvents[0]?.eventType, "Inventory.LowStockDetectedDomainEvent");
 
     const overReserve = item.reserve(3, "ORD-1002", FIXED_NOW);
-    assert.equal(overReserve.isFailure, true);
-    if (overReserve.isFailure) {
-      assert.equal(overReserve.error.type, ErrorType.Conflict);
-    }
+    assert.ok(overReserve.isFailure);
+    assert.equal(overReserve.error.type, ErrorType.Conflict);
 
     // Adjust below reserved fails; valid adjust succeeds
     assert.equal(item.adjust(-3, null, "Cycle count", FIXED_NOW).isFailure, true);
@@ -1409,7 +1351,6 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     });
     assert.equal(rejected.status, "Rejected");
     assert.equal(rejected.rejectionReason, "Out of stock");
-    assert.equal(InventoryErrors.reservationNotFound("x").type, ErrorType.NotFound);
   });
 
   it("Orders & Shipments aggregates cover full lifecycles, rejections, cancellations, and guards", () => {
@@ -1421,8 +1362,6 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       createdAtUtc: FIXED_NOW,
     });
     assert.equal(customer.fullName, "Liam O'Connor");
-    customer.updateName("Liam", "Connor");
-    assert.equal(customer.fullName, "Liam Connor");
 
     assert.equal(
       Order.create({
@@ -1476,10 +1415,8 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(order.trackingCode, "TRK-999");
 
     const cancelAfterShip = order.cancel("Too late", FIXED_NOW);
-    assert.equal(cancelAfterShip.isFailure, true);
-    if (cancelAfterShip.isFailure) {
-      assert.equal(cancelAfterShip.error.type, ErrorType.Conflict);
-    }
+    assert.ok(cancelAfterShip.isFailure);
+    assert.equal(cancelAfterShip.error.type, ErrorType.Conflict);
 
     order.markDelivered(FIXED_NOW);
     assert.equal(order.status, "Delivered");
@@ -1487,7 +1424,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(order.status, "Delivered");
 
     // Reject and Cancel branches on separate orders
-    const rejectedOrder = Order.create({
+    const createOrder = () => Order.create({
       customerId: customer.id,
       customerName: customer.fullName,
       customerEmail: customer.email,
@@ -1501,25 +1438,13 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       ],
       utcNow: FIXED_NOW,
     });
+    const rejectedOrder = createOrder();
     assert.equal(rejectedOrder.isSuccess, true);
     rejectedOrder.value.rejectNoStock("Shortage", FIXED_NOW);
     assert.equal(rejectedOrder.value.status, "StockRejected");
     assert.equal(rejectedOrder.value.rejectionReason, "Shortage");
 
-    const cancelOrder = Order.create({
-      customerId: customer.id,
-      customerName: customer.fullName,
-      customerEmail: customer.email,
-      shippingStreet: "1 Main",
-      shippingCity: "SF",
-      shippingCountry: "USA",
-      shippingPostalCode: "94105",
-      currency: "USD",
-      lineSnapshots: [
-        { productId: newUuid(), sku: "SRV-1", productName: "Blade", quantity: 1, unitPrice: Money.of(100) },
-      ],
-      utcNow: FIXED_NOW,
-    });
+    const cancelOrder = createOrder();
     assert.equal(cancelOrder.isSuccess, true);
     assert.equal(cancelOrder.value.cancel("", FIXED_NOW).isSuccess, true);
     assert.equal(cancelOrder.value.cancellationReason, "Customer requested cancellation");
@@ -1827,43 +1752,30 @@ describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
     assert.equal(buildTopicName("CustomEvent"), "custom-event");
   });
 
-  it("BoundedAsyncChannel enforces capacity, tryWrite, compaction, waiting reader, and close errors", async () => {
-    const clamped = new BoundedAsyncChannel<number>(2);
-    assert.equal(clamped.capacity, 16);
+  it("BoundedAsyncChannel enforces capacity, compaction, waiting reader, and close errors", async () => {
+    assert.throws(() => new BoundedAsyncChannel<number>(NaN), RangeError);
+    assert.throws(() => new BoundedAsyncChannel<number>(Infinity), RangeError);
+    const channel = new BoundedAsyncChannel<number>(2);
+    assert.equal(channel.capacity, 16);
+    for (let i = 0; i < channel.capacity; i++) await channel.write(i);
 
-    const channel = new BoundedAsyncChannel<number>(2, true);
-    assert.equal(channel.closed, false);
-    assert.equal(channel.tryWrite(10), true);
-    assert.equal(channel.tryWrite(20), true);
-    assert.equal(channel.tryWrite(30), false);
-
-    let thirdResolved = false;
-    const thirdWritePromise = channel.write(30).then(() => {
-      thirdResolved = true;
-    });
-
+    let resolved = false;
+    const blocked = channel.write(16).then(() => { resolved = true; });
     await Promise.resolve();
-    assert.equal(thirdResolved, false, "Third write must suspend under backpressure when full");
-    assert.equal(channel.pendingCount, 3);
+    assert.equal(resolved, false, "A write must suspend under backpressure when full");
+    assert.equal(channel.pendingCount, 17);
+    assert.equal((await channel.read()).value, 0);
+    await within(blocked, "the blocked writer to resume", 5000);
+    assert.equal(resolved, true, "Draining one slot must unblock a suspended writer");
+    for (let i = 1; i <= 16; i++) assert.equal((await channel.read()).value, i);
 
-    const first = await channel.read();
-    assert.equal(first.value, 10);
-
-    await thirdWritePromise;
-    assert.equal(thirdResolved, true, "Draining one slot must unblock suspended writer");
-
-    assert.equal((await channel.read()).value, 20);
-    assert.equal((await channel.read()).value, 30);
-
-    // Waiting reader fulfilled directly via tryWrite and write
-    const readPending1 = channel.read();
-    assert.equal(channel.tryWrite(40), true);
-    assert.equal((await readPending1).value, 40);
-
-    const readPending2 = channel.read();
+    const pending = channel.read();
     await assert.rejects(() => channel.read(), /single reader/);
     await channel.write(50);
-    assert.equal((await readPending2).value, 50);
+    assert.equal((await pending).value, 50);
+    const onClose = channel.read();
+    channel.close();
+    assert.equal((await onClose).done, true);
 
     // Compaction path (> 64 reads with items still buffered)
     const big = new BoundedAsyncChannel<number>(200);
@@ -1875,17 +1787,14 @@ describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
     }
     big.close();
 
-    // Closing rejects suspended writers and resolves suspended reader
-    const closing = new BoundedAsyncChannel<number>(1, true);
-    await closing.write(1);
-    const blockedWriter = closing.write(2);
+    const closing = new BoundedAsyncChannel<number>(16);
+    for (let i = 0; i < closing.capacity; i++) await closing.write(i);
+    const blockedWriter = closing.write(16);
     closing.close();
     closing.close(); // idempotent
-    assert.equal(closing.closed, true);
-    assert.equal(closing.tryWrite(3), false);
-    await assert.rejects(() => closing.write(4), /closed/);
+    await assert.rejects(() => closing.write(17), /closed/);
     await assert.rejects(() => blockedWriter, /closed while writer was waiting/);
-    assert.equal((await closing.read()).value, 1);
+    for (let i = 0; i < closing.capacity; i++) assert.equal((await closing.read()).value, i);
     assert.equal((await closing.read()).done, true);
   });
 
@@ -2158,25 +2067,6 @@ describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
 });
 
 describe("Parallel saga: outbox workers and consumer concurrency", () => {
-  interface Gate {
-    readonly promise: Promise<void>;
-    readonly open: () => void;
-  }
-  function gate(): Gate {
-    let open!: () => void;
-    const promise = new Promise<void>((resolve) => {
-      open = resolve;
-    });
-    return { promise, open };
-  }
-  /** Fails the test instead of hanging when a latch is never released. */
-  function within<T>(promise: Promise<T>, what: string, ms = 5000): Promise<T> {
-    let timer!: NodeJS.Timeout;
-    const expired = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`Timed out waiting for ${what}`)), ms);
-    });
-    return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
-  }
   /** Lets every promise that is already resolved run its continuations. */
   const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
@@ -2360,7 +2250,7 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
         ),
       );
 
-      await within(allSlotsBusy.promise, `${concurrency} deliveries in flight together`);
+      await within(allSlotsBusy.promise, `${concurrency} deliveries in flight together`, 5000);
       await settle();
       assert.deepEqual(started, [0, 1, 2, 3]);
       assert.equal(inFlight, concurrency);
@@ -2371,20 +2261,20 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
       assert.equal(outcome.size, 0, "no publish completes before its own delivery is handled");
 
       release[2]!.open();
-      await within(publishes[2]!, "the publish of the released delivery");
+      await within(publishes[2]!, "the publish of the released delivery", 5000);
       assert.deepEqual([...outcome], [[2, "handled"]]);
-      await within(extraStarted.promise, "the queued delivery to take the free slot");
+      await within(extraStarted.promise, "the queued delivery to take the free slot", 5000);
       assert.equal((await diagnostics.getSnapshot()).subscriptions[0]!.pendingMessages, 0);
 
       // A dead-lettered delivery fails its own publish only.
       release[1]!.open();
-      await within(publishes[1]!, "the publish of the poison delivery");
+      await within(publishes[1]!, "the publish of the poison delivery", 5000);
       assert.deepEqual([...outcome], [[2, "handled"], [1, "dead-lettered"]]);
 
       for (const g of release) {
         g.open();
       }
-      await within(Promise.all(publishes), "the remaining publishes");
+      await within(Promise.all(publishes), "the remaining publishes", 5000);
       assert.deepEqual([...outcome.entries()].sort(([x], [y]) => x - y), [
         [0, "handled"],
         [1, "dead-lettered"],
@@ -2522,7 +2412,7 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
 
     await bus.start();
     try {
-      await within(Promise.all(Array.from({ length: 20 }, (_, seq) => bus.publish(sequenced(seq)))), "20 serial deliveries");
+      await within(Promise.all(Array.from({ length: 20 }, (_, seq) => bus.publish(sequenced(seq)))), "20 serial deliveries", 5000);
       assert.deepEqual(handled, Array.from({ length: 20 }, (_, seq) => seq));
       assert.equal(maxInFlight, 1);
     } finally {
@@ -2655,7 +2545,7 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
       assert.equal(pool.listenerCount("error"), 1);
       // Without a listener, either emit would throw (and crash the process in production).
       pool.emit("error", new Error("terminating connection due to administrator command"));
-      const client = new EventEmitter();
+      const client = Object.assign(new EventEmitter(), { query() {} });
       pool.emit("connect", client);
       assert.equal(client.listenerCount("error"), 1);
       client.emit("error", new Error("Connection terminated unexpectedly"));

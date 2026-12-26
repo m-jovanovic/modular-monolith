@@ -27,6 +27,17 @@ IN_MEMORY_TRANSPORT = "in-memory"
 _FAIL_FAST_AFTER = 20
 
 
+def publish_span(transport: str, topic: str, event: IntegrationEvent):
+    return trace_span(
+        f"publish {topic}",
+        kind=4,
+        attributes={
+            "messaging.system": transport,
+            "messaging.destination.name": topic,
+            "messaging.message.id": str(event.id),
+        },
+    )
+
 def _count(name: str, subscription: Subscription) -> None:
     metrics.add(name, 1, {"topic": subscription.topic_name, "subscription": subscription.name})
 
@@ -143,8 +154,6 @@ class SubscriptionDispatcher:
                 subscription.delivered += 1
                 _count(EVENT_BUS_DELIVERED, subscription)
                 return True
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
                 if attempt >= attempts:
                     logger.error(

@@ -24,39 +24,32 @@ type User struct {
 }
 
 func CreateUser(email, firstName, lastName, passwordHash string, initialRole Role, createdAtUTC time.Time) domain.Result[*User] {
+	return newUser("", email, firstName, lastName, &passwordHash, initialRole, createdAtUTC)
+}
+
+func CreateUserFromExternalIdentity(identityID, email, firstName, lastName string, initialRole Role, createdAtUTC time.Time) domain.Result[*User] {
+	identityID = strings.TrimSpace(identityID)
+	if identityID == "" {
+		return domain.Failure[*User](domain.NewProblem("Users.InvalidIdentityId", "External identity subject is required."))
+	}
+	return newUser(identityID, email, firstName, lastName, nil, initialRole, createdAtUTC)
+}
+
+func newUser(identityID, email, firstName, lastName string, passwordHash *string, initialRole Role, createdAtUTC time.Time) domain.Result[*User] {
 	if strings.TrimSpace(email) == "" {
 		return domain.Failure[*User](domain.NewProblem("Users.InvalidEmail", "Email is required."))
 	}
 	id := uuid.Must(uuid.NewV7())
+	if passwordHash != nil {
+		identityID = id.String()
+	}
 	u := &User{
 		ID:           id,
 		Email:        strings.ToLower(strings.TrimSpace(email)),
 		FirstName:    strings.TrimSpace(firstName),
 		LastName:     strings.TrimSpace(lastName),
-		PasswordHash: &passwordHash,
-		IdentityID:   id.String(),
-		IsActive:     true,
-		CreatedAtUTC: createdAtUTC.UTC(),
-		Roles:        []Role{initialRole},
-	}
-	u.Raise(NewUserRegisteredDomainEvent(u.ID, u.CreatedAtUTC))
-	return domain.Success(u)
-}
-
-func CreateUserFromExternalIdentity(identityID, email, firstName, lastName string, initialRole Role, createdAtUTC time.Time) domain.Result[*User] {
-	if strings.TrimSpace(identityID) == "" {
-		return domain.Failure[*User](domain.NewProblem("Users.InvalidIdentityId", "External identity subject is required."))
-	}
-	if strings.TrimSpace(email) == "" {
-		return domain.Failure[*User](domain.NewProblem("Users.InvalidEmail", "Email is required."))
-	}
-	u := &User{
-		ID:           uuid.Must(uuid.NewV7()),
-		Email:        strings.ToLower(strings.TrimSpace(email)),
-		FirstName:    strings.TrimSpace(firstName),
-		LastName:     strings.TrimSpace(lastName),
-		PasswordHash: nil,
-		IdentityID:   strings.TrimSpace(identityID),
+		PasswordHash: passwordHash,
+		IdentityID:   identityID,
 		IsActive:     true,
 		CreatedAtUTC: createdAtUTC.UTC(),
 		Roles:        []Role{initialRole},

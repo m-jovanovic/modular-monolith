@@ -22,8 +22,4 @@ public record EventBusOptions(
     public EventBusOptions(int channelCapacity, int maxDeliveryAttempts, int initialRetryDelayMs) {
         this(channelCapacity, maxDeliveryAttempts, initialRetryDelayMs, DEFAULT_CONSUMER_CONCURRENCY);
     }
-
-    public static EventBusOptions defaults() {
-        return new EventBusOptions(1024, 3, 75);
-    }
 }

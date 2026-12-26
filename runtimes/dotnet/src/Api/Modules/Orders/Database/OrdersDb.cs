@@ -1,5 +1,4 @@
 using ModularMonolith.Common.Database;
-using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Outbox;
 using ModularMonolith.Modules.Orders.Domain.Customers;
 using ModularMonolith.Modules.Orders.Domain.Orders;
@@ -201,23 +200,16 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
     /// Loads the order with a row lock, applies <paramref name="change"/>, and writes it back only when the change
     /// did something. Saga events for an unknown order, or that no longer apply, are acknowledged without a write.
     /// </summary>
-    public Task<Result> ApplySagaChangeAsync(Guid orderId, Func<Order, bool> change, CancellationToken cancellationToken) =>
+    public Task ApplySagaChangeAsync(Guid orderId, Func<Order, bool> change, CancellationToken cancellationToken) =>
         session.InTransactionAsync(
             async () =>
             {
                 Order? order = await GetForUpdateAsync(orderId, cancellationToken);
-                if (order is null)
-                {
-                    return Result.Success();
-                }
-
                 // Two real transitions can share a timestamp. Let the aggregate report whether it changed.
-                if (change(order))
+                if (order is not null && change(order))
                 {
                     await UpdateAsync(order, cancellationToken);
                 }
-
-                return Result.Success();
             },
             cancellationToken);
 }

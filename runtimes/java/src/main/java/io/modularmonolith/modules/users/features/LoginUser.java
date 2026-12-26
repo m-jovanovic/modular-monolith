@@ -1,5 +1,6 @@
 package io.modularmonolith.modules.users.features;
 
+import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.ValidationSupport;
 import io.modularmonolith.common.auth.AppJwtCodec;
 import io.modularmonolith.common.auth.Argon2idPasswordHasher;
@@ -85,17 +86,17 @@ public final class LoginUser {
         public record LoginPayload(String email, String password) {
         }
 
-        private final UsersDb readQueries;
+        private final AppEnvironmentConfig config;
         private final LoginUserCommandHandler loginHandler;
 
-        public LoginUserEndpoint(UsersDb readQueries, LoginUserCommandHandler loginHandler) {
-            this.readQueries = readQueries;
+        public LoginUserEndpoint(AppEnvironmentConfig config, LoginUserCommandHandler loginHandler) {
+            this.config = config;
             this.loginHandler = loginHandler;
         }
 
         @PostMapping("/api/users/login")
         public ResponseEntity<Object> login(@RequestBody LoginPayload body) {
-            if (readQueries.isOidcAuthMode()) {
+            if (config.isOidcMode()) {
                 return ApiResults.problem(UserErrors.LOCAL_AUTH_DISABLED_LOGIN);
             }
             return ApiResults.ok(loginHandler.handle(new LoginUserCommand(body.email(), body.password())));

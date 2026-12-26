@@ -65,7 +65,7 @@ public static class CatalogModule
         GetCategoriesQueryHandler getCategories =
             services.GetRequiredService<GetCategoriesQueryHandler>();
 
-        Result<IReadOnlyCollection<CategoryResponse>> existingCategories = await getCategories.Handle(new GetCategoriesQuery());
+        Result<IReadOnlyCollection<CategoryResponse>> existingCategories = await getCategories.Handle();
         if (existingCategories is IReadOnlyCollection<CategoryResponse> cats && cats.Count > 0)
         {
             return;

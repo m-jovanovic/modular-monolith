@@ -146,17 +146,6 @@ export interface InventoryOverview {
   quantityOnOrder: number | null;
 }
 
-export interface OrdersOverview {
-  totalOrders: number;
-  pendingStockCount: number;
-  confirmedCount: number;
-  shippedCount: number;
-  deliveredCount: number;
-  rejectedOrCancelledCount: number;
-  /** Revenue of confirmed, shipped and delivered orders, one entry per currency (never summed across currencies). */
-  confirmedRevenueByCurrency: { currency: string; amount: number }[];
-}
-
 export interface ShipmentItem {
   id: string;
   productId: string;
@@ -341,12 +330,17 @@ export function permissionsForRoles(roles: string[]): string[] {
   return Array.from(perms);
 }
 
-/** The query of one page of a list, without the filters that are not set. */
-function listQuery(params: Record<string, string | number | boolean | undefined>) {
+type QueryParams = Record<string, string | number | boolean | undefined>;
+
+function queryString(params: QueryParams) {
   const query = new URLSearchParams();
-  for (const [name, value] of Object.entries({ page: 1, pageSize: 100, ...params }))
+  for (const [name, value] of Object.entries(params))
     if (value) query.set(name, String(value));
   return query.toString();
+}
+
+function listQuery(params: QueryParams) {
+  return queryString({ page: 1, pageSize: 100, ...params });
 }
 
 export const api = {
@@ -395,12 +389,6 @@ export const api = {
     };
   },
 
-  register: (email: string, password: string, firstName: string, lastName: string) =>
-    request<{ userId: string }>('/api/users/register', {
-      method: 'POST',
-      body: JSON.stringify({ email, password, firstName, lastName })
-    }),
-
   getUsers: (
     token: string,
     params: { page?: number; search?: string; role?: string; status?: string } = {},
@@ -425,13 +413,9 @@ export const api = {
     params?: { search?: string; status?: string; categoryId?: string; page?: number },
     signal?: AbortSignal
   ) => {
-    const qs = new URLSearchParams();
-    if (params?.search) qs.set('search', params.search);
-    if (params?.status) qs.set('status', params.status);
-    if (params?.categoryId) qs.set('categoryId', params.categoryId);
-    if (params?.page) qs.set('page', String(params.page));
-    qs.set('pageSize', '50');
-    return request<PagedList<Product>>(`/api/catalog/products?${qs.toString()}`, { signal });
+    const { search, status, categoryId, page } = params ?? {};
+    const query = queryString({ search, status, categoryId, page, pageSize: 50 });
+    return request<PagedList<Product>>('/api/catalog/products?' + query, { signal });
   },
 
   createProduct: (
@@ -525,17 +509,11 @@ export const api = {
     request<void>(`/api/inventory/purchase-orders/${id}/cancel`, { method: 'POST' }, token),
 
   getOrders: (token: string, status?: string, page?: number, signal?: AbortSignal, search?: string) => {
-    const qs = new URLSearchParams({ pageSize: '50' });
-    if (status) qs.set('status', status);
-    if (page) qs.set('page', String(page));
-    if (search) qs.set('search', search);
-    return request<PagedList<Order>>(`/api/orders?${qs.toString()}`, { signal }, token);
+    const query = queryString({ pageSize: 50, status, page, search });
+    return request<PagedList<Order>>('/api/orders?' + query, { signal }, token);
   },
 
   getOrderById: (id: string, token: string) => request<Order>(`/api/orders/${id}`, {}, token),
-
-  getOrdersOverview: (token: string) =>
-    request<OrdersOverview>('/api/orders/overview', {}, token),
 
   placeOrder: (
     payload: {
@@ -564,10 +542,8 @@ export const api = {
     ),
 
   getShipments: (token: string, status?: string, page = 1, signal?: AbortSignal, pageSize = 100, search?: string) => {
-    const qs = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
-    if (status) qs.set('status', status);
-    if (search) qs.set('search', search);
-    return request<PagedList<Shipment>>(`/api/shipments?${qs.toString()}`, { signal }, token);
+    const query = queryString({ page: String(page), pageSize: String(pageSize), status, search });
+    return request<PagedList<Shipment>>('/api/shipments?' + query, { signal }, token);
   },
 
   startPicking: (id: string, token: string) =>

@@ -152,11 +152,7 @@ function applyDotnetSkeleton(e) {
         new("Users", ModularMonolith.Modules.Users.Database.Schemas.Users)
     ];`,
       "the module descriptor list",
-    ),
-  );
-
-  e.edit("tests/ModularMonolith.ArchitectureTests/ArchitectureAndBoundaryTests.cs", (s) =>
-    s.replace(
+    ).replace(
       "return implementationsInCommon < 2 && !implementedByModules;",
       `// Skeleton: no module subscribes to integration events yet, so the subscriber seam has no implementation.
                 bool subscriberSeam = i.Name.StartsWith("IIntegrationEventHandler", StringComparison.Ordinal);

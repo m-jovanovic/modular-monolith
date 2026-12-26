@@ -102,14 +102,10 @@ func (h *UserRegisteredDomainEventHandler) Handle(ctx context.Context, evt users
 		return fmt.Errorf("user not found while dispatching UserRegisteredDomainEvent: %s", userRes.Error().Error())
 	}
 	u := userRes.Value()
-	uid, err := uuid.Parse(u.ID)
-	if err != nil {
-		return err
-	}
 	return h.eventBus.Publish(ctx, contracts.UserRegisteredIntegrationEvent{
 		ID:            evt.ID,
 		OccurredAtUTC: evt.OccurredAtUTC,
-		UserID:        uid,
+		UserID:        evt.UserID,
 		Email:         u.Email,
 		FirstName:     u.FirstName,
 		LastName:      u.LastName,
@@ -139,18 +135,8 @@ func RegisterUserEndpoint(h *RegisterUserHandler, authMode string) http.HandlerF
 			return
 		}
 
-		res, err := h.Handle(r.Context(), RegisterUserCommand{
-			Email:     req.Email,
-			Password:  req.Password,
-			FirstName: req.FirstName,
-			LastName:  req.LastName,
-		})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
+		res, err := h.Handle(r.Context(), RegisterUserCommand(req))
+		if web.WriteFailure(w, res, err) {
 			return
 		}
 

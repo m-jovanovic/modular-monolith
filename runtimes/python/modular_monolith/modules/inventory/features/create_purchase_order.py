@@ -40,8 +40,7 @@ class CreatePurchaseOrderHandler:
         )
         if err is not None:
             return Result.failure(err)
-        items = await self._db.get_by_product_ids_for_update([cmd.product_id])
-        item = items.get(cmd.product_id)
+        item = await self._db.get_by_product_id_for_update(cmd.product_id)
         if item is None:
             return Result.failure(InventoryErrors.stock_item_not_found(cmd.product_id))
         if item.is_discontinued:

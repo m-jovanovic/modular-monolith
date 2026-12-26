@@ -14,7 +14,7 @@ public sealed class PasswordHasherTests
         byte[] salt = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
         byte[] native = PasswordHasher.DeriveArgon2idNative("Demo!Admin123", salt, 19_456, 2, 32);
-        byte[] managed = PasswordHasher.DeriveArgon2idWithBouncyCastle("Demo!Admin123", salt, 19_456, 2, 32);
+        byte[] managed = PasswordHasher.DeriveArgon2idManaged("Demo!Admin123", salt, 19_456, 2, 1, 32);
 
         Assert.Equal(managed, native);
     }
@@ -47,7 +47,7 @@ public sealed class PasswordHasherTests
     public void Verify_FallsBackToTheManagedPathForOtherSaltSizes()
     {
         byte[] salt = [9, 8, 7, 6, 5, 4, 3, 2];
-        byte[] expected = PasswordHasher.DeriveArgon2idWithBouncyCastle("Demo!Admin123", salt, 8_192, 1, 32);
+        byte[] expected = PasswordHasher.DeriveArgon2idManaged("Demo!Admin123", salt, 8_192, 1, 1, 32);
         string phc = $"$argon2id$v=19$m=8192,t=1,p=1${Convert.ToBase64String(salt).TrimEnd('=')}${Convert.ToBase64String(expected).TrimEnd('=')}";
 
         Assert.True(PasswordHasher.Verify("Demo!Admin123", phc));

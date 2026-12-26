@@ -9,10 +9,18 @@ export interface UserProps {
   firstName: string;
   lastName: string;
   passwordHash: string | null;
-  identityId: string;
+  readonly identityId: string;
   isActive: boolean;
   readonly createdAtUtc: Date;
   roles: Role[];
+}
+
+interface UserRegistration {
+  email: string;
+  firstName: string;
+  lastName: string;
+  initialRole: Role;
+  createdAtUtc: Date;
 }
 
 export class User extends Entity {
@@ -51,14 +59,20 @@ export class User extends Entity {
     return this.props.roles;
   }
 
-  public static create(params: {
-    email: string;
-    firstName: string;
-    lastName: string;
-    passwordHash: string;
-    initialRole: Role;
-    createdAtUtc: Date;
-  }): Result<User> {
+  public static create(params: UserRegistration & { passwordHash: string }): Result<User> {
+    return User.register(params, params.passwordHash);
+  }
+
+  public static createFromExternalIdentity(params: UserRegistration & { identityId: string }): Result<User> {
+    if (!params.identityId || params.identityId.trim().length === 0) {
+      return Result.fail<User>(
+        Errors.problem("Users.InvalidIdentityId", "External identity subject is required."),
+      );
+    }
+    return User.register(params, null, params.identityId.trim());
+  }
+
+  private static register(params: UserRegistration, passwordHash: string | null, identityId?: string): Result<User> {
     if (!params.email || params.email.trim().length === 0) {
       return Result.fail<User>(Errors.problem("Users.InvalidEmail", "Email is required."));
     }
@@ -69,47 +83,8 @@ export class User extends Entity {
       email: params.email.trim().toLowerCase(),
       firstName: params.firstName.trim(),
       lastName: params.lastName.trim(),
-      passwordHash: params.passwordHash,
-      identityId: id,
-      isActive: true,
-      createdAtUtc: params.createdAtUtc,
-      roles: [params.initialRole],
-    });
-
-    user.raise({
-      id: newUuid(),
-      eventType: "Users.UserRegisteredDomainEvent",
-      occurredOnUtc: params.createdAtUtc,
-      userId: user.id,
-    } satisfies UserRegisteredDomainEvent);
-
-    return Result.ok(user);
-  }
-
-  public static createFromExternalIdentity(params: {
-    identityId: string;
-    email: string;
-    firstName: string;
-    lastName: string;
-    initialRole: Role;
-    createdAtUtc: Date;
-  }): Result<User> {
-    if (!params.identityId || params.identityId.trim().length === 0) {
-      return Result.fail<User>(
-        Errors.problem("Users.InvalidIdentityId", "External identity subject is required."),
-      );
-    }
-    if (!params.email || params.email.trim().length === 0) {
-      return Result.fail<User>(Errors.problem("Users.InvalidEmail", "Email is required."));
-    }
-
-    const user = new User({
-      id: newUuid(),
-      email: params.email.trim().toLowerCase(),
-      firstName: params.firstName.trim(),
-      lastName: params.lastName.trim(),
-      passwordHash: null,
-      identityId: params.identityId.trim(),
+      passwordHash,
+      identityId: identityId ?? id,
       isActive: true,
       createdAtUtc: params.createdAtUtc,
       roles: [params.initialRole],
@@ -127,12 +102,6 @@ export class User extends Entity {
 
   public static rehydrate(props: UserProps): User {
     return new User(props);
-  }
-
-  public linkExternalIdentity(identityId: string): void {
-    if (identityId && identityId.trim().length > 0) {
-      this.props.identityId = identityId.trim();
-    }
   }
 
   public updateProfile(firstName: string, lastName: string, occurredOnUtc: Date): void {

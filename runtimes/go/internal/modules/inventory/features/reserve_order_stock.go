@@ -135,12 +135,7 @@ func NewOrderStockReservedDomainEventHandler(eventBus eventbus.Bus) *OrderStockR
 func (h *OrderStockReservedDomainEventHandler) Handle(ctx context.Context, evt invdomain.OrderStockReservedDomainEvent) error {
 	lines := make([]contracts.ReservedOrderLineContract, 0, len(evt.ReservedItems))
 	for _, i := range evt.ReservedItems {
-		lines = append(lines, contracts.ReservedOrderLineContract{
-			ProductID:   i.ProductID,
-			SKU:         i.SKU,
-			ProductName: i.ProductName,
-			Quantity:    i.Quantity,
-		})
+		lines = append(lines, contracts.ReservedOrderLineContract(i))
 	}
 	return h.eventBus.Publish(ctx, contracts.OrderStockReservedIntegrationEvent{
 		ID:                 evt.ID,

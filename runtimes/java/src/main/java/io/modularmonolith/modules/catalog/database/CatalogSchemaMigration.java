@@ -4,14 +4,8 @@ import io.modularmonolith.common.ModuleSchemaMigration;
 import io.modularmonolith.common.ModuleSchemaScript;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-public final class CatalogSchemaMigration implements ModuleSchemaMigration {
+public record CatalogSchemaMigration(JdbcTemplate jdbc) implements ModuleSchemaMigration {
     public static final String SCHEMA = "catalog";
-
-    private final JdbcTemplate jdbc;
-
-    public CatalogSchemaMigration(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
-    }
 
     @Override
     public String moduleName() {
@@ -20,7 +14,7 @@ public final class CatalogSchemaMigration implements ModuleSchemaMigration {
 
     @Override
     public String schemaName() {
-        return "catalog";
+        return SCHEMA;
     }
 
     @Override

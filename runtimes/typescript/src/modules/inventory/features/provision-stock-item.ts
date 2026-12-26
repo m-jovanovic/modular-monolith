@@ -40,8 +40,7 @@ export class ProvisionStockItemCommandHandler {
 
     return this.deps.db.runInTransaction(async (tx) => {
       await tx.lockProduct(command.productId);
-      const existing = await tx.getByProductId(command.productId);
-      if (existing) {
+      if (await tx.stockItemExists(command.productId)) {
         return Result.ok();
       }
 

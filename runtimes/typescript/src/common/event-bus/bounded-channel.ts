@@ -4,14 +4,11 @@ interface PendingWriter<T> {
   readonly reject: (reason?: unknown) => void;
 }
 
-interface PendingReader<T> {
-  readonly resolve: (result: IteratorResult<T, undefined>) => void;
-  readonly reject: (reason?: unknown) => void;
-}
+type PendingReader<T> = (result: IteratorResult<T, undefined>) => void;
 
 /**
  * Genuine bounded async FIFO channel (1:1 behavioral equivalent of .NET BoundedChannel<T> with FullMode.Wait & SingleReader=true).
- * - Capacity is clamped to >= 16 (unless allowSmallCapacityForTesting is explicitly set in unit tests).
+ * - Capacity is clamped to at least 16.
  * - Writers suspend (backpressure) when buffer reaches capacity until the consumer drains a slot.
  * - Single dedicated consumer reads items in strict FIFO order via AsyncIterable.
  */
@@ -23,11 +20,9 @@ export class BoundedAsyncChannel<T> implements AsyncIterable<T> {
   private waitingReader: PendingReader<T> | null = null;
   private isClosed = false;
 
-  public constructor(capacity: number, allowSmallCapacityForTesting = false) {
-    const normalized = Math.floor(capacity);
-    this.capacity = allowSmallCapacityForTesting
-      ? Math.max(1, normalized)
-      : Math.max(16, normalized);
+  public constructor(capacity: number) {
+    if (!Number.isFinite(capacity)) throw new RangeError("Capacity must be finite.");
+    this.capacity = Math.max(16, Math.floor(capacity));
   }
 
   public get pendingCount(): number {
@@ -38,10 +33,6 @@ export class BoundedAsyncChannel<T> implements AsyncIterable<T> {
     return this.buffer.length - this.bufferHead;
   }
 
-  public get closed(): boolean {
-    return this.isClosed;
-  }
-
   public async write(item: T): Promise<void> {
     if (this.isClosed) {
       throw new Error("Cannot write to a closed BoundedAsyncChannel.");
@@ -50,7 +41,7 @@ export class BoundedAsyncChannel<T> implements AsyncIterable<T> {
     if (this.waitingReader !== null) {
       const reader = this.waitingReader;
       this.waitingReader = null;
-      reader.resolve({ value: item, done: false });
+      reader({ value: item, done: false });
       return;
     }
 
@@ -64,47 +55,19 @@ export class BoundedAsyncChannel<T> implements AsyncIterable<T> {
     });
   }
 
-  public tryWrite(item: T): boolean {
-    if (this.isClosed) {
-      return false;
-    }
-
-    if (this.waitingReader !== null) {
-      const reader = this.waitingReader;
-      this.waitingReader = null;
-      reader.resolve({ value: item, done: false });
-      return true;
-    }
-
-    if (this.bufferedCount < this.capacity) {
-      this.buffer.push(item);
-      return true;
-    }
-
-    return false;
-  }
-
   public async read(): Promise<IteratorResult<T, undefined>> {
     if (this.bufferedCount > 0) {
       const item = this.buffer[this.bufferHead] as T;
       this.bufferHead += 1;
       this.compactIfNeeded();
 
-      if (this.waitingWriters.length > 0 && this.bufferedCount < this.capacity) {
-        const nextWriter = this.waitingWriters.shift();
-        if (nextWriter) {
-          this.buffer.push(nextWriter.item);
-          nextWriter.resolve();
-        }
+      const nextWriter = this.waitingWriters.shift();
+      if (nextWriter) {
+        this.buffer.push(nextWriter.item);
+        nextWriter.resolve();
       }
 
       return { value: item, done: false };
-    }
-
-    if (this.waitingWriters.length > 0) {
-      const nextWriter = this.waitingWriters.shift()!;
-      nextWriter.resolve();
-      return { value: nextWriter.item, done: false };
     }
 
     if (this.isClosed) {
@@ -115,8 +78,8 @@ export class BoundedAsyncChannel<T> implements AsyncIterable<T> {
       throw new Error("BoundedAsyncChannel is configured for a single reader.");
     }
 
-    return new Promise<IteratorResult<T, undefined>>((resolve, reject) => {
-      this.waitingReader = { resolve, reject };
+    return new Promise<IteratorResult<T, undefined>>((resolve) => {
+      this.waitingReader = resolve;
     });
   }
 
@@ -129,7 +92,7 @@ export class BoundedAsyncChannel<T> implements AsyncIterable<T> {
     if (this.waitingReader !== null) {
       const reader = this.waitingReader;
       this.waitingReader = null;
-      reader.resolve({ value: undefined, done: true });
+      reader({ value: undefined, done: true });
     }
 
     while (this.waitingWriters.length > 0) {

@@ -164,7 +164,4 @@ class Validator:
 
 Clock = Callable[[], datetime]
 """Returns the current UTC time. Inject `system_clock` in production and a fixed lambda in tests."""
-
-
-def system_clock() -> datetime:
-    return utc_now()
+system_clock: Clock = utc_now

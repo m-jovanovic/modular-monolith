@@ -61,36 +61,16 @@ export function registerInventoryModule(deps: {
 
   const wakeupSignal = new OutboxWakeupSignal();
   const db = new InventoryDb(deps.pool, wakeupSignal);
+  const commandDeps = { db, clock: deps.clock };
 
   const openingStock = new DemoOpeningStock();
-  const provisionStockItemHandler = new ProvisionStockItemCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const restockItemHandler = new RestockItemCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const adjustStockHandler = new AdjustStockCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const reserveOrderStockHandler = new ReserveOrderStockCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const releaseOrderStockHandler = new ReleaseOrderStockCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const commitDispatchedStockHandler = new CommitDispatchedStockCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const markStockDiscontinuedHandler = new MarkStockDiscontinuedCommandHandler({
-    db,
-    clock: deps.clock,
-  });
+  const provisionStockItemHandler = new ProvisionStockItemCommandHandler(commandDeps);
+  const restockItemHandler = new RestockItemCommandHandler(commandDeps);
+  const adjustStockHandler = new AdjustStockCommandHandler(commandDeps);
+  const reserveOrderStockHandler = new ReserveOrderStockCommandHandler(commandDeps);
+  const releaseOrderStockHandler = new ReleaseOrderStockCommandHandler(commandDeps);
+  const commitDispatchedStockHandler = new CommitDispatchedStockCommandHandler(commandDeps);
+  const markStockDiscontinuedHandler = new MarkStockDiscontinuedCommandHandler(commandDeps);
 
   const getInventoryOverviewHandler = new GetInventoryOverviewQueryHandler(deps.dbQuery);
   const getStockItemsHandler = new GetStockItemsQueryHandler(deps.dbQuery);
@@ -99,16 +79,11 @@ export function registerInventoryModule(deps: {
 
   const serializer = createInventoryOutboxSerializer();
 
+  const eventDeps = { eventBus: deps.eventBus };
   const domainHandlers: readonly DomainEventHandler[] = [
-    createOrderStockReservedDomainEventHandler({
-      eventBus: deps.eventBus,
-    }),
-    createOrderStockRejectedDomainEventHandler({
-      eventBus: deps.eventBus,
-    }),
-    createLowStockDetectedDomainEventHandler({
-      eventBus: deps.eventBus,
-    }),
+    createOrderStockReservedDomainEventHandler(eventDeps),
+    createOrderStockRejectedDomainEventHandler(eventDeps),
+    createLowStockDetectedDomainEventHandler(eventDeps),
   ];
 
   const outboxProcessor = new ModuleOutboxProcessor({
@@ -136,9 +111,9 @@ export function registerInventoryModule(deps: {
   });
 
   const router = createInventoryRouter({
-    createPurchaseOrderHandler: new CreatePurchaseOrderCommandHandler({ db, clock: deps.clock }),
-    receivePurchaseOrderHandler: new ReceivePurchaseOrderCommandHandler({ db, clock: deps.clock }),
-    cancelPurchaseOrderHandler: new CancelPurchaseOrderCommandHandler({ db, clock: deps.clock }),
+    createPurchaseOrderHandler: new CreatePurchaseOrderCommandHandler(commandDeps),
+    receivePurchaseOrderHandler: new ReceivePurchaseOrderCommandHandler(commandDeps),
+    cancelPurchaseOrderHandler: new CancelPurchaseOrderCommandHandler(commandDeps),
     getPurchaseOrdersHandler: new GetPurchaseOrdersQueryHandler(deps.dbQuery),
     getInventoryOverviewHandler,
     getStockItemsHandler,

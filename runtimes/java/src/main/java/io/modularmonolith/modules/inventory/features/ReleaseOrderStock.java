@@ -5,7 +5,6 @@ import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.modules.inventory.database.InventoryDb;
-import io.modularmonolith.modules.inventory.domain.reservations.ReservationStatus;
 import io.modularmonolith.modules.inventory.domain.reservations.StockReservation;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
 import io.modularmonolith.modules.inventory.domain.stock.StockMovement;
@@ -60,14 +59,16 @@ public final class ReleaseOrderStock {
                 uow.lockOrder(cmd.orderId());
                 uow.recordCancellation(cmd.orderId());
                 Optional<StockReservation> opt = uow.getReservationByOrderId(cmd.orderId());
-                if (opt.isEmpty() || opt.get().status() != ReservationStatus.Reserved) {
+                if (opt.isEmpty()) {
                     return Result.success();
                 }
                 StockReservation resv = opt.get();
                 Instant now = clock.utcNow();
-                List<UUID> ids = resv.lines().stream().map(StockReservation.ReservationLine::productId).distinct().sorted().toList();
+                if (!resv.markReleased(now)) {
+                    return Result.success();
+                }
+                List<UUID> ids = resv.lines().stream().map(StockReservation.ReservationLine::productId).toList();
                 Map<UUID, StockItem> locked = uow.getByProductIdsForUpdate(ids);
-                resv.markReleased(now);
                 List<StockMovement> movements = new ArrayList<>(resv.lines().size());
                 for (StockReservation.ReservationLine line : resv.lines()) {
                     StockItem item = locked.get(line.productId());

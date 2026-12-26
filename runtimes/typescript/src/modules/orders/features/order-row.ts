@@ -119,3 +119,9 @@ export function mapOrderRow(row: OrderSqlRow): OrderResponse {
     })),
   };
 }
+
+export const ORDER_COLUMNS = `
+  o.id, o.order_number, o.customer_id, o.customer_name, o.customer_email,
+  o.shipping_street, o.shipping_city, o.shipping_country, o.shipping_postal_code,
+  o.currency, o.total_amount, o.status, o.carrier, o.tracking_code,
+  o.rejection_reason, o.cancellation_reason, o.created_at_utc, o.updated_at_utc`;

@@ -50,7 +50,74 @@ impl GetPurchaseOrdersHandler {
         page: Option<i32>,
         page_size: Option<i32>,
     ) -> AppResult<PagedList<PurchaseOrderResponse>> {
-        query_get_purchase_orders(pool, status, search, page, page_size).await
+        let (page, page_size, offset) = normalize_paging(page, page_size);
+        let search = search
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{s}%"));
+        let status = status.map(str::trim).filter(|s| !s.is_empty());
+        let mut filters = Vec::new();
+        match status {
+            Some("Outstanding") => filters.push("p.status IN ('Open', 'PartiallyReceived')"),
+            Some(_) => filters.push("p.status = $4"),
+            None => {}
+        }
+        let count_join = if search.is_some() {
+            // The last value is the number that the console shows for a purchase order: PO- and the start of its ID.
+            filters.push("(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8)) COLLATE pg_c_utf8 ILIKE $1");
+            "JOIN inventory.stock_items s ON s.product_id = p.product_id"
+        } else {
+            ""
+        };
+        let filter = where_clause(&filters);
+        let total_count: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM inventory.purchase_orders p {count_join} {filter}"
+        )))
+        .bind(&search)
+        .bind(i64::from(page_size))
+        .bind(offset)
+        .bind(status)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
+        let rows = sqlx::query(AssertSqlSafe(format!(
+        r#"SELECT p.id, p.product_id, s.sku, s.product_name, p.supplier, p.ordered_quantity, p.received_quantity,
+                  p.status, p.created_at_utc, p.updated_at_utc
+           FROM inventory.purchase_orders p
+           JOIN inventory.stock_items s ON s.product_id = p.product_id
+           {filter}
+           ORDER BY p.created_at_utc DESC, p.id DESC
+           LIMIT $2 OFFSET $3"#
+    )))
+    .bind(&search)
+    .bind(i64::from(page_size))
+    .bind(offset)
+    .bind(status)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
+
+        let items = rows
+            .iter()
+            .map(|r| PurchaseOrderResponse {
+                id: r.get("id"),
+                product_id: r.get("product_id"),
+                sku: r.get("sku"),
+                product_name: r.get("product_name"),
+                supplier: r.get("supplier"),
+                ordered_quantity: r.get("ordered_quantity"),
+                received_quantity: r.get("received_quantity"),
+                status: r.get("status"),
+                created_at_utc: r.get("created_at_utc"),
+                updated_at_utc: r.get("updated_at_utc"),
+            })
+            .collect();
+        Ok(PagedList::new(
+            items,
+            page,
+            page_size,
+            i32::try_from(total_count).unwrap_or(i32::MAX),
+        ))
     }
 }
 
@@ -84,81 +151,4 @@ pub(crate) async fn get_purchase_orders(
         Ok(orders) => Json(orders).into_response(),
         Err(err) => api_problem(err),
     }
-}
-
-pub(crate) async fn query_get_purchase_orders(
-    pool: &PgPool,
-    status: Option<&str>,
-    search: Option<&str>,
-    page: Option<i32>,
-    page_size: Option<i32>,
-) -> AppResult<PagedList<PurchaseOrderResponse>> {
-    let (page, page_size, offset) = normalize_paging(page, page_size);
-    let search = search
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| format!("%{s}%"));
-    let status = status.map(str::trim).filter(|s| !s.is_empty());
-    let mut filters = Vec::new();
-    match status {
-        Some("Outstanding") => filters.push("p.status IN ('Open', 'PartiallyReceived')"),
-        Some(_) => filters.push("p.status = $4"),
-        None => {}
-    }
-    let count_join = if search.is_some() {
-        // The last value is the number that the console shows for a purchase order: PO- and the start of its ID.
-        filters.push("(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8)) COLLATE pg_c_utf8 ILIKE $1");
-        "JOIN inventory.stock_items s ON s.product_id = p.product_id"
-    } else {
-        ""
-    };
-    let filter = where_clause(&filters);
-    let total_count: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
-        "SELECT COUNT(*) FROM inventory.purchase_orders p {count_join} {filter}"
-    )))
-    .bind(&search)
-    .bind(i64::from(page_size))
-    .bind(offset)
-    .bind(status)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
-    let rows = sqlx::query(AssertSqlSafe(format!(
-        r#"SELECT p.id, p.product_id, s.sku, s.product_name, p.supplier, p.ordered_quantity, p.received_quantity,
-                  p.status, p.created_at_utc, p.updated_at_utc
-           FROM inventory.purchase_orders p
-           JOIN inventory.stock_items s ON s.product_id = p.product_id
-           {filter}
-           ORDER BY p.created_at_utc DESC, p.id DESC
-           LIMIT $2 OFFSET $3"#
-    )))
-    .bind(&search)
-    .bind(i64::from(page_size))
-    .bind(offset)
-    .bind(status)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
-
-    let items = rows
-        .iter()
-        .map(|r| PurchaseOrderResponse {
-            id: r.get("id"),
-            product_id: r.get("product_id"),
-            sku: r.get("sku"),
-            product_name: r.get("product_name"),
-            supplier: r.get("supplier"),
-            ordered_quantity: r.get("ordered_quantity"),
-            received_quantity: r.get("received_quantity"),
-            status: r.get("status"),
-            created_at_utc: r.get("created_at_utc"),
-            updated_at_utc: r.get("updated_at_utc"),
-        })
-        .collect();
-    Ok(PagedList::new(
-        items,
-        page,
-        page_size,
-        i32::try_from(total_count).unwrap_or(i32::MAX),
-    ))
 }

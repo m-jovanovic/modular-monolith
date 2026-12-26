@@ -1,5 +1,6 @@
 package io.modularmonolith.modules.catalog.features;
 
+import io.modularmonolith.common.SqlErrors;
 import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.ValidationSupport;
 import io.modularmonolith.common.auth.RequirePermission;
@@ -52,7 +53,7 @@ public final class CreateCategory {
             try {
                 return create(cmd, normalizedSlug);
             } catch (DataIntegrityViolationException e) {
-                if (!CatalogDb.isUniqueViolation(e, CatalogDb.SLUG_INDEX)) {
+                if (!SqlErrors.isUniqueViolation(e, CatalogDb.SLUG_INDEX)) {
                     throw e;
                 }
                 // A concurrent request created a category with this slug first.

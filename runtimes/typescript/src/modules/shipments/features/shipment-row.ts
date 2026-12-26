@@ -43,21 +43,24 @@ export interface ShipmentHeadSqlRow extends Record<string, unknown> {
   created_at_utc: Date | string;
   dispatched_at_utc: Date | string | null;
   delivered_at_utc: Date | string | null;
+  items: ShipmentItemResponse[] | null;
 }
 
-export interface ShipmentItemSqlRow extends Record<string, unknown> {
-  shipment_id: string;
-  id: string;
-  product_id: string;
-  sku: string;
-  product_name: string;
-  quantity: number | string;
+export const SHIPMENT_COLUMNS = `
+  s.id, s.shipment_number, s.order_id, s.order_number, s.recipient_name,
+  s.shipping_street, s.shipping_city, s.shipping_country, s.shipping_postal_code,
+  s.status, s.carrier, s.tracking_code, s.created_at_utc, s.dispatched_at_utc, s.delivered_at_utc`;
+
+export function shipmentItemsJson(shipmentId: "s.id" | "p.id"): string {
+  return `(SELECT json_agg(json_build_object(
+            'id', si.id, 'productId', si.product_id, 'sku', si.sku,
+            'productName', si.product_name, 'quantity', si.quantity
+          ) ORDER BY si.sku)
+     FROM shipments.shipment_items si
+     WHERE si.shipment_id = ${shipmentId})`;
 }
 
-export function mapShipmentHead(
-  row: ShipmentHeadSqlRow,
-  items: readonly ShipmentItemResponse[],
-): ShipmentResponse {
+export function mapShipmentHead(row: ShipmentHeadSqlRow): ShipmentResponse {
   return {
     id: row.id,
     shipmentNumber: row.shipment_number,
@@ -74,6 +77,6 @@ export function mapShipmentHead(
     createdAtUtc: toIsoUtc(row.created_at_utc),
     dispatchedAtUtc: row.dispatched_at_utc ? toIsoUtc(row.dispatched_at_utc) : null,
     deliveredAtUtc: row.delivered_at_utc ? toIsoUtc(row.delivered_at_utc) : null,
-    items,
+    items: row.items ?? [],
   };
 }

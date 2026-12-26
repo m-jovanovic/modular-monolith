@@ -25,6 +25,12 @@ public sealed record ProductResponse(
 
 internal sealed class GetProductByIdQueryHandler(NpgsqlDataSource dataSource)
 {
+    internal const string Columns =
+        """
+        p.id, p.category_id, c.name AS category_name, p.sku, p.name, p.description, p.unit_price,
+        p.currency, p.weight_grams, p.status, p.created_at_utc, p.updated_at_utc
+        """;
+
     public async Task<Result<ProductResponse>> Handle(
         GetProductByIdQuery query,
         CancellationToken cancellationToken = default)
@@ -32,10 +38,8 @@ internal sealed class GetProductByIdQueryHandler(NpgsqlDataSource dataSource)
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
 
         const string sql =
-            """
-            SELECT
-                p.id, p.category_id, c.name AS category_name, p.sku, p.name, p.description, p.unit_price,
-                p.currency, p.weight_grams, p.status, p.created_at_utc, p.updated_at_utc
+            $"""
+            SELECT {Columns}
             FROM catalog.products p
             JOIN catalog.categories c ON c.id = p.category_id
             WHERE p.id = @ProductId

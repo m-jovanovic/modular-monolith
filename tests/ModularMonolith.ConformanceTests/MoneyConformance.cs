@@ -145,19 +145,16 @@ public sealed partial class PolyglotRuntimeConformanceTests
     private static async Task<Guid> CreateProductAsync(
         HttpClient catalogClient, Guid categoryId, string skuPrefix, decimal unitPrice, string currency = "USD")
     {
-        using HttpResponseMessage created = await catalogClient.PostAsJsonAsync("/api/catalog/products", new
-        {
-            categoryId,
-            sku = $"{skuPrefix}-{Guid.NewGuid():N}"[..20],
-            name = $"{skuPrefix} Probe",
-            description = "Conformance SKU",
-            unitPrice,
-            currency,
-            weightGrams = 100,
-            publishImmediately = true
-        });
+        CreatedProductDto product = await PublishProductAsync(catalogClient, new(
+            categoryId, $"{skuPrefix}-{Guid.NewGuid():N}"[..20], $"{skuPrefix} Probe", "Conformance SKU", unitPrice, 100, currency));
+        return product.ProductId;
+    }
+
+    private static async Task<CreatedProductDto> PublishProductAsync(HttpClient client, PublishedProduct product)
+    {
+        using HttpResponseMessage created = await client.PostAsJsonAsync("/api/catalog/products", product);
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        return (await created.Content.ReadFromJsonAsync<CreatedProductDto>())!.ProductId;
+        return (await created.Content.ReadFromJsonAsync<CreatedProductDto>())!;
     }
 
     private static async Task<Guid> PlaceOrderAsync(HttpClient customer, Guid productId, int quantity)

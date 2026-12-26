@@ -62,30 +62,9 @@ export class CatalogTransaction {
     private readonly wakeupSignal: OutboxWakeupSignal,
   ) {}
 
-  public async getCategory(id: string): Promise<Category | null> {
-    const res = await this.tx.client.query<{
-      id: string;
-      slug: string;
-      name: string;
-      description: string;
-      created_at_utc: Date | string;
-    }>(
-      `SELECT id, slug, name, description, created_at_utc
-       FROM catalog.categories
-       WHERE id = $1::uuid`,
-      [id],
-    );
-    const row = res.rows[0];
-    if (!row) {
-      return null;
-    }
-    return Category.rehydrate({
-      id: row.id,
-      slug: row.slug,
-      name: row.name,
-      description: row.description,
-      createdAtUtc: new Date(row.created_at_utc),
-    });
+  public async categoryExists(id: string): Promise<boolean> {
+    const result = await this.tx.client.query("SELECT 1 FROM catalog.categories WHERE id = $1::uuid", [id]);
+    return result.rows.length > 0;
   }
 
   public async categoryExistsBySlug(slug: string): Promise<boolean> {

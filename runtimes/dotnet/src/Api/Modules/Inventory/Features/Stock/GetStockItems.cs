@@ -62,6 +62,16 @@ internal sealed class GetStockItemsQueryHandler(NpgsqlDataSource dataSource)
     private const string IsLowStock =
         "((s.quantity_on_hand - s.quantity_reserved) <= s.reorder_threshold AND NOT s.is_discontinued)";
 
+    internal const string SelectSql =
+        $"""
+        SELECT
+            s.id, s.product_id, s.sku, s.product_name, s.quantity_on_hand, s.quantity_reserved,
+            (s.quantity_on_hand - s.quantity_reserved) AS available_quantity, s.reorder_threshold,
+            {IsLowStock} AS is_low_stock,
+            s.is_discontinued, s.updated_at_utc
+        FROM inventory.stock_items s
+        """;
+
     /// <summary>Each item has one status. <see cref="IsLowStock"/> also covers what is out of stock.</summary>
     private const string StockStatus =
         """
@@ -77,19 +87,7 @@ internal sealed class GetStockItemsQueryHandler(NpgsqlDataSource dataSource)
         FROM inventory.stock_items s
         {where};
 
-        SELECT
-            s.id AS Id,
-            s.product_id AS ProductId,
-            s.sku AS Sku,
-            s.product_name AS ProductName,
-            s.quantity_on_hand AS QuantityOnHand,
-            s.quantity_reserved AS QuantityReserved,
-            (s.quantity_on_hand - s.quantity_reserved) AS AvailableQuantity,
-            s.reorder_threshold AS ReorderThreshold,
-            {IsLowStock} AS IsLowStock,
-            s.is_discontinued AS IsDiscontinued,
-            s.updated_at_utc AS UpdatedAtUtc
-        FROM inventory.stock_items s
+        {SelectSql}
         {where}
         ORDER BY {orderBy}
         LIMIT @PageSize OFFSET @Offset
