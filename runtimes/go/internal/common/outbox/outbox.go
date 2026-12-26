@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -37,10 +37,11 @@ const (
 	shortPatience = 25 * time.Millisecond
 	// maxLeft bounds the messages that finish on their own, per module. At the limit the workers wait again.
 	maxLeft = 1000
-	// No other worker claims a left message during its lease, which is renewed until the message is finished. If the
-	// process dies, the message is dispatched again when the lease ends.
-	lease         = 30 * time.Second
-	leaseInterval = 10 * time.Second
+	// No other process claims a left message during its lease, which is renewed until the message is finished. If the
+	// process dies, the message is dispatched again when the lease ends. A normal stop gives the leases back.
+	lease          = 5 * time.Second
+	leaseInterval  = time.Second
+	releaseTimeout = 2 * time.Second
 )
 
 // Options bound how often a failing message is retried, how long processed messages are kept and how
@@ -203,9 +204,13 @@ func queriesFor(schema string) queries {
 			UPDATE ` + messages + `
 			SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL
 			WHERE id = ANY($3::uuid[])`,
+		// Skips a message that a batch or its own outcome is writing at this moment: both set what comes next.
 		lease: `UPDATE ` + messages + `
 			SET next_attempt_on_utc = clock_timestamp() + $2::interval
-			WHERE id = ANY($1::uuid[]) AND processed_on_utc IS NULL`,
+			WHERE id IN (
+				SELECT id FROM ` + messages + `
+				WHERE id = ANY($1::uuid[]) AND processed_on_utc IS NULL
+				FOR UPDATE SKIP LOCKED)`,
 		markFailed: `UPDATE ` + messages + `
 			SET attempt_count = $2, error = $3, next_attempt_on_utc = clock_timestamp() + $4::interval
 			WHERE id = $1`,
@@ -233,7 +238,9 @@ type Processor struct {
 	opts     Options
 	workers  int
 	running  sync.WaitGroup
-	left     atomic.Int64 // the messages that finish on their own
+
+	leftMu sync.Mutex
+	left   map[uuid.UUID]struct{} // the messages that finish on their own
 
 	nextPurge time.Time
 }
@@ -248,18 +255,15 @@ func NewProcessor(module, schema string, pool *pgxpool.Pool, signal *Signal, han
 		tracer:   tracer,
 		opts:     opts,
 		workers:  max(1, opts.Workers),
+		left:     make(map[uuid.UUID]struct{}),
 	}
-}
-
-// HasSlowMessages reports whether any handler is still working beyond its batch.
-func (p *Processor) HasSlowMessages() bool {
-	return p.left.Load() > 0
 }
 
 // Start runs the module's outbox workers. The first one drains pending messages on boot, then on every
 // commit signal and every two seconds, and purges expired messages. The others have no timer: they wait
 // for the signal only, so an idle module still polls the database once every two seconds.
 func (p *Processor) Start(ctx context.Context) {
+	p.running.Go(func() { p.renewLeases(ctx) })
 	p.running.Go(func() {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
@@ -295,9 +299,17 @@ func (p *Processor) Start(ctx context.Context) {
 	}
 }
 
-// Wait blocks until every worker started by Start has returned after its context was cancelled.
+// Wait blocks until every worker started by Start has returned after its context was cancelled. Then it gives back
+// the leases, so another process can dispatch the messages that were still being handled at once.
 func (p *Processor) Wait() {
 	p.running.Wait()
+	if left := p.leftIDs(); len(left) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
+		defer cancel()
+		if _, err := p.pool.Exec(ctx, p.sql.lease, left, time.Duration(0)); err != nil {
+			slog.Warn("giving back the leases of slow outbox messages failed", "module", p.module, "error", err)
+		}
+	}
 }
 
 func (p *Processor) drain(ctx context.Context) {
@@ -449,6 +461,10 @@ func (p *Processor) dispatchAll(ctx context.Context, batch []message, done map[u
 // longer keeps running and writes its own outcome. With a DispatchConcurrency of 1 the messages are handled
 // in order, so the next one always waits.
 func (p *Processor) dispatchOrLeave(ctx context.Context, msg message, done []string) outcome {
+	if p.isLeft(msg.id) {
+		// Its lease ended because it could not be renewed, but this process still handles it.
+		return outcome{left: true}
+	}
 	if p.opts.DispatchConcurrency <= 1 {
 		return p.dispatch(ctx, msg, done)
 	}
@@ -475,44 +491,85 @@ func (p *Processor) dispatchOrLeave(ctx context.Context, msg message, done []str
 
 // leave reports whether there is room for one more message that finishes on its own.
 func (p *Processor) leave(ctx context.Context, msg message) bool {
-	left := p.left.Add(1)
-	if left > maxLeft {
-		p.left.Add(-1)
+	p.leftMu.Lock()
+	defer p.leftMu.Unlock()
+	if len(p.left) >= maxLeft {
 		return false
 	}
-	if left == 1 {
+	if len(p.left) == 0 {
 		slog.WarnContext(ctx, "outbox message is slow; the outbox continues without waiting for it",
 			"module", p.module, "messageId", msg.id, "type", msg.eventType)
 	}
+	p.left[msg.id] = struct{}{}
 	return true
 }
 
-// finishLeft waits for a message that no batch waits for and writes its outcome. If a write fails, the message is
-// dispatched again when its lease ends.
+func (p *Processor) isLeft(id uuid.UUID) bool {
+	p.leftMu.Lock()
+	defer p.leftMu.Unlock()
+	_, ok := p.left[id]
+	return ok
+}
+
+// HasSlowMessages reports whether any handler is still working beyond its batch.
+func (p *Processor) HasSlowMessages() bool {
+	p.leftMu.Lock()
+	defer p.leftMu.Unlock()
+	return len(p.left) > 0
+}
+
+func (p *Processor) leftIDs() []uuid.UUID {
+	p.leftMu.Lock()
+	defer p.leftMu.Unlock()
+	return slices.Collect(maps.Keys(p.left))
+}
+
+// finishLeft waits for a message that no batch waits for and writes its outcome. If the write fails, the message is
+// dispatched again when its lease ends. When ctx ends first, the message stays in left and Wait gives its lease back.
 func (p *Processor) finishLeft(ctx context.Context, msg message, result <-chan outcome) {
-	defer p.left.Add(-1)
+	var finished outcome
+	select {
+	case <-ctx.Done():
+		return
+	case finished = <-result:
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	// The batch that claimed the message may still hold its row. The update waits for that commit.
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		_, err := p.complete(ctx, tx, []message{msg}, []outcome{finished})
+		return err
+	})
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "writing the outcome of a slow outbox message failed",
+			"module", p.module, "messageId", msg.id, "error", err)
+	}
+	p.leftMu.Lock()
+	defer p.leftMu.Unlock()
+	delete(p.left, msg.id)
+}
+
+// renewLeases keeps other processes from claiming the messages that finish on their own, with one statement for all
+// of them.
+func (p *Processor) renewLeases(ctx context.Context) {
 	ticker := time.NewTicker(leaseInterval)
 	defer ticker.Stop()
-	written := func(err error) {
-		if err != nil && ctx.Err() == nil {
-			slog.ErrorContext(ctx, "writing the state of a slow outbox message failed",
-				"module", p.module, "messageId", msg.id, "error", err)
-		}
-	}
 	for {
 		select {
-		case <-ticker.C:
-			_, err := p.pool.Exec(ctx, p.sql.lease, []uuid.UUID{msg.id}, lease)
-			written(err)
-		case finished := <-result:
-			if ctx.Err() == nil {
-				// The batch that claimed the message may still hold its row. The update waits for that commit.
-				written(pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
-					_, err := p.complete(ctx, tx, []message{msg}, []outcome{finished})
-					return err
-				}))
-			}
+		case <-ctx.Done():
 			return
+		case <-ticker.C:
+		}
+		left := p.leftIDs()
+		if len(left) == 0 {
+			continue
+		}
+		if _, err := p.pool.Exec(ctx, p.sql.lease, left, lease); err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, "renewing the leases of slow outbox messages failed", "module", p.module, "error", err)
 		}
 	}
 }

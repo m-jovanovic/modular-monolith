@@ -8,11 +8,11 @@
 //! inbox records older than `retention_days` are deleted in batches about once an hour, so the tables
 //! stay bounded.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -41,10 +41,11 @@ const PATIENCE: Duration = Duration::from_secs(1);
 const SHORT_PATIENCE: Duration = Duration::from_millis(25);
 /// Bounds the messages that finish on their own, per module. At the limit the workers wait again.
 const MAX_LEFT: usize = 1000;
-/// No other worker claims a left message during its lease, which is renewed until the message is finished. If the
-/// process dies, the message is dispatched again when the lease ends.
-const LEASE_SECONDS: f64 = 30.0;
-const LEASE_INTERVAL: Duration = Duration::from_secs(10);
+/// No other process claims a left message during its lease, which is renewed until the message is finished. If the
+/// process dies, the message is dispatched again when the lease ends. A normal stop gives the leases back.
+const LEASE_SECONDS: f64 = 5.0;
+const LEASE_INTERVAL: Duration = Duration::from_secs(1);
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy)]
 pub struct OutboxOptions {
@@ -238,7 +239,8 @@ pub struct OutboxProcessor {
     span_sink: Option<SpanSink>,
     busy: AtomicUsize,
     /// The messages that finish on their own.
-    left: AtomicUsize,
+    left: Mutex<HashSet<Uuid>>,
+    stopping: AtomicBool,
 }
 
 impl OutboxProcessor {
@@ -281,7 +283,8 @@ impl OutboxProcessor {
             },
             span_sink,
             busy: AtomicUsize::new(0),
-            left: AtomicUsize::new(0),
+            left: Mutex::default(),
+            stopping: AtomicBool::new(false),
         }
     }
 
@@ -293,10 +296,14 @@ impl OutboxProcessor {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.busy.load(Ordering::SeqCst) > 0 || self.left.load(Ordering::SeqCst) > 0
+        self.busy.load(Ordering::SeqCst) > 0 || !self.left().is_empty()
     }
 
-    /// Starts the module's workers. A commit that wrote outbox rows wakes one idle worker, and a
+    fn left(&self) -> MutexGuard<'_, HashSet<Uuid>> {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts the module's workers. The first one also renews the leases. A commit that wrote outbox rows wakes one idle worker, and a
     /// worker that claims a full batch wakes one more, so the busy workers follow the backlog. Only
     /// the first worker also polls every 2 s as a fallback and purges expired rows; the others wait
     /// for a wake-up, so idle workers add no database load.
@@ -304,9 +311,45 @@ impl OutboxProcessor {
         (0..self.options.workers)
             .map(|index| {
                 let processor = Arc::clone(self);
-                tokio::spawn(async move { processor.run(index == 0).await })
+                tokio::spawn(async move {
+                    if index == 0 {
+                        tokio::join!(processor.run(true), processor.renew_leases());
+                    } else {
+                        processor.run(false).await;
+                    }
+                })
             })
             .collect()
+    }
+
+    /// Gives back the leases once the tasks of `spawn` have ended, so another process can dispatch the messages
+    /// that are still being handled at once.
+    pub async fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        let left: Vec<Uuid> = self.left().iter().copied().collect();
+        if left.is_empty() {
+            return;
+        }
+        let released =
+            tokio::time::timeout(RELEASE_TIMEOUT, self.lease(&self.pool, &left, 0.0)).await;
+        if let Err(error) = released.unwrap_or_else(|_| Err("timed out".to_string())) {
+            tracing::warn!(context = self.context_name, %error, "Giving back the leases of slow outbox messages failed");
+        }
+    }
+
+    /// Keeps other processes from claiming the messages that finish on their own, with one statement for all of
+    /// them.
+    async fn renew_leases(&self) {
+        loop {
+            tokio::time::sleep(LEASE_INTERVAL).await;
+            let left: Vec<Uuid> = self.left().iter().copied().collect();
+            if left.is_empty() {
+                continue;
+            }
+            if let Err(error) = self.lease(&self.pool, &left, LEASE_SECONDS).await {
+                tracing::warn!(context = self.context_name, %error, "Renewing the leases of slow outbox messages failed");
+            }
+        }
     }
 
     async fn run(self: &Arc<Self>, polls_on_timer: bool) {
@@ -431,7 +474,7 @@ impl OutboxProcessor {
         }
         self.complete_batch(&mut tx, outcomes).await?;
         if !left.is_empty() {
-            self.lease(&mut *tx, &left).await?;
+            self.lease(&mut *tx, &left, LEASE_SECONDS).await?;
         }
         tx.commit().await.map_err(|e| e.to_string())?;
         Ok(claimed)
@@ -446,12 +489,16 @@ impl OutboxProcessor {
         handled_before: Vec<String>,
     ) -> Dispatched {
         let id = message.id;
+        if self.left().contains(&id) {
+            // Its lease ended because it could not be renewed, but this process still handles it.
+            return Dispatched::Left(id);
+        }
         let event_type = message.event_type.clone();
         let mut dispatch = Box::pin(Arc::clone(self).dispatch(message, handled_before));
         if self.options.dispatch_concurrency == 1 {
             return Dispatched::Finished(dispatch.await);
         }
-        let patience = if self.left.load(Ordering::SeqCst) == 0 {
+        let patience = if self.left().is_empty() {
             PATIENCE
         } else {
             SHORT_PATIENCE
@@ -467,19 +514,19 @@ impl OutboxProcessor {
             // A panic also comes back here, so the message is dispatched again when its lease ends.
             let dispatch = std::panic::AssertUnwindSafe(dispatch).catch_unwind();
             processor.finish_left(id, dispatch).await;
-            processor.left.fetch_sub(1, Ordering::SeqCst);
+            processor.left().remove(&id);
         });
         Dispatched::Left(id)
     }
 
     /// Returns `false` when there is no room for one more message that finishes on its own.
     fn leave(&self, id: Uuid, event_type: &str) -> bool {
-        let left = self.left.fetch_add(1, Ordering::SeqCst);
-        if left >= MAX_LEFT {
-            self.left.fetch_sub(1, Ordering::SeqCst);
+        let mut left = self.left();
+        if left.len() >= MAX_LEFT {
             return false;
         }
-        if left == 0 {
+        left.insert(id);
+        if left.len() == 1 {
             tracing::warn!(
                 context = self.context_name,
                 %id,
@@ -490,26 +537,23 @@ impl OutboxProcessor {
         true
     }
 
-    /// Waits for a message that no batch waits for and writes its outcome. If a write fails, the message is
+    /// Waits for a message that no batch waits for and writes its outcome. If the write fails, the message is
     /// dispatched again when its lease ends.
     async fn finish_left(
         &self,
         id: Uuid,
         dispatch: impl Future<Output = std::thread::Result<DispatchOutcome>>,
     ) {
-        let mut dispatch = std::pin::pin!(dispatch);
-        loop {
-            let (written, done) = match tokio::time::timeout(LEASE_INTERVAL, &mut dispatch).await {
-                Err(_) => (self.lease(&self.pool, &[id]).await, false),
-                Ok(Ok(outcome)) => (self.complete_left(outcome).await, true),
-                Ok(Err(_)) => (Err("the handler panicked".to_string()), true),
-            };
-            if let Err(error) = written {
-                tracing::error!(context = self.context_name, %id, %error, "Writing the state of a slow outbox message failed");
+        let written = match dispatch.await {
+            // It failed because the process stops, and `stop` has made it due.
+            Ok(outcome) if outcome.result.is_err() && self.stopping.load(Ordering::SeqCst) => {
+                return
             }
-            if done {
-                return;
-            }
+            Ok(outcome) => self.complete_left(outcome).await,
+            Err(_) => Err("the handler panicked".to_string()),
+        };
+        if let Err(error) = written {
+            tracing::error!(context = self.context_name, %id, %error, "Writing the outcome of a slow outbox message failed");
         }
     }
 
@@ -520,14 +564,21 @@ impl OutboxProcessor {
         tx.commit().await.map_err(|e| e.to_string())
     }
 
-    async fn lease(&self, db: impl PgExecutor<'_>, ids: &[Uuid]) -> Result<(), String> {
+    /// Skips a message that a batch or its own outcome is writing at this moment: both set what comes next.
+    async fn lease(
+        &self,
+        db: impl PgExecutor<'_>,
+        ids: &[Uuid],
+        seconds: f64,
+    ) -> Result<(), String> {
         sqlx::query(AssertSqlSafe(format!(
-            "UPDATE {} SET next_attempt_on_utc = clock_timestamp() + make_interval(secs => $2) \
-             WHERE id = ANY($1) AND processed_on_utc IS NULL",
+            "UPDATE {0} SET next_attempt_on_utc = clock_timestamp() + make_interval(secs => $2) \
+             WHERE id IN (SELECT id FROM {0} WHERE id = ANY($1) AND processed_on_utc IS NULL \
+             FOR UPDATE SKIP LOCKED)",
             self.messages_table
         )))
         .bind(ids)
-        .bind(LEASE_SECONDS)
+        .bind(seconds)
         .execute(db)
         .await
         .map(|_| ())
@@ -945,10 +996,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_message_this_process_still_handles_is_not_dispatched_again() {
+        let processor = processor_without_a_database(2);
+        let id = Uuid::now_v7();
+        processor.left().insert(id);
+        let message = ClaimedMessage {
+            id,
+            event_type: outbox_wire_name("Fast"),
+            content: serde_json::json!({}),
+            trace_parent: None,
+            occurred_on_utc: Utc::now(),
+            attempt_count: 0,
+        };
+        let dispatched = processor.dispatch_or_leave(message, Vec::new()).await;
+        assert!(matches!(dispatched, Dispatched::Left(left) if left == id));
+    }
+
+    #[tokio::test]
+    async fn renewing_and_giving_back_leases_survives_an_unreachable_database() {
+        let processor = processor_without_a_database(2);
+        processor.left().insert(Uuid::now_v7());
+        let tasks = processor.spawn();
+        tokio::time::sleep(LEASE_INTERVAL + Duration::from_millis(500)).await;
+        assert!(tasks.iter().all(|task| !task.is_finished()));
+        for task in &tasks {
+            task.abort();
+        }
+        tokio::time::timeout(RELEASE_TIMEOUT * 2, processor.stop())
+            .await
+            .expect("the stop hung");
+    }
+
+    #[tokio::test]
     async fn the_number_of_messages_that_finish_on_their_own_is_limited() {
         let processor = processor_without_a_database(2);
-        processor.left.store(MAX_LEFT, Ordering::SeqCst);
+        *processor.left() = std::iter::repeat_with(Uuid::now_v7)
+            .take(MAX_LEFT)
+            .collect();
         assert!(!is_left(&processor, "Slow").await);
-        assert_eq!(processor.left.load(Ordering::SeqCst), MAX_LEFT);
+        assert_eq!(processor.left().len(), MAX_LEFT);
     }
 }
