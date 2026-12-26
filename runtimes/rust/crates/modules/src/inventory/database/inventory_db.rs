@@ -23,33 +23,6 @@ pub struct InventoryDb {
 }
 
 impl InventoryDb {
-    pub async fn get_by_product_id(&self, product_id: Uuid) -> AppResult<Option<StockItem>> {
-        let sql = r#"SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved,
-                            reorder_threshold, is_discontinued, updated_at_utc, xmin::text AS xmin_token
-                     FROM inventory.stock_items
-                     WHERE product_id = $1"#;
-
-        let row_opt = if let Some(shared) = try_active_module_tx("inventory") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
-            sqlx::query(sql)
-                .bind(product_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(|e| AppError::failure("Inventory.DbError", e.to_string()))?
-        } else {
-            sqlx::query(sql)
-                .bind(product_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| AppError::failure("Inventory.DbError", e.to_string()))?
-        };
-
-        Ok(row_opt.map(|r| map_stock_item(&r)))
-    }
-
     /// Serializes the inbox handlers of one order and returns whether the order still needs its
     /// reservation: it was not cancelled first and has none yet. The check is a statement of its own: a
     /// statement sees only what was committed when it started, which for the locking one is before the
@@ -97,14 +70,11 @@ impl InventoryDb {
 
     pub async fn get_by_product_ids_for_update(
         &self,
-        ordered_product_ids: &[Uuid],
+        product_ids: &[Uuid],
     ) -> AppResult<HashMap<Uuid, StockItem>> {
-        if ordered_product_ids.is_empty() {
+        if product_ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let mut sorted = ordered_product_ids.to_vec();
-        sorted.sort();
-
         // Deadlock-free ordered FOR UPDATE row lock with xmin system column
         let sql = r#"SELECT *, xmin::text AS xmin_token
                      FROM inventory.stock_items
@@ -112,23 +82,17 @@ impl InventoryDb {
                      ORDER BY product_id
                      FOR UPDATE"#;
 
-        let rows = if let Some(shared) = try_active_module_tx("inventory") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
-            sqlx::query(sql)
-                .bind(&sorted)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(|e| AppError::failure("Inventory.ForUpdateError", e.to_string()))?
-        } else {
-            sqlx::query(sql)
-                .bind(&sorted)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|e| AppError::failure("Inventory.ForUpdateError", e.to_string()))?
-        };
+        let shared = try_active_module_tx("inventory")
+            .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
+        let rows = sqlx::query(sql)
+            .bind(product_ids)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|e| AppError::failure("Inventory.ForUpdateError", e.to_string()))?;
 
         let mut map = HashMap::with_capacity(rows.len());
         for r in rows {
@@ -151,31 +115,15 @@ impl InventoryDb {
                            FROM inventory.stock_reservation_lines
                            WHERE stock_reservation_id = $1"#;
 
-        if let Some(shared) = try_active_module_tx("inventory") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
-            let Some(head) = sqlx::query(head_sql)
-                .bind(order_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(|e| AppError::failure("Inventory.DbError", e.to_string()))?
-            else {
-                return Ok(None);
-            };
-            let res_id: Uuid = head.get("id");
-            let line_rows = sqlx::query(lines_sql)
-                .bind(res_id)
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(|e| AppError::failure("Inventory.DbError", e.to_string()))?;
-            return Ok(Some(map_reservation(&head, line_rows)));
-        }
-
+        let shared = try_active_module_tx("inventory")
+            .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
         let Some(head) = sqlx::query(head_sql)
             .bind(order_id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(|e| AppError::failure("Inventory.DbError", e.to_string()))?
         else {
@@ -184,7 +132,7 @@ impl InventoryDb {
         let res_id: Uuid = head.get("id");
         let line_rows = sqlx::query(lines_sql)
             .bind(res_id)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut **tx)
             .await
             .map_err(|e| AppError::failure("Inventory.DbError", e.to_string()))?;
         Ok(Some(map_reservation(&head, line_rows)))
@@ -195,25 +143,13 @@ impl InventoryDb {
         item: &StockItem,
         initial_movement: Option<&StockMovement>,
     ) -> AppResult<()> {
-        if let Some(shared) = try_active_module_tx("inventory") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
-            write_provision_stock(tx, item, initial_movement).await?;
-            return Ok(());
-        }
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| AppError::failure("Inventory.BeginTx", e.to_string()))?;
-        write_provision_stock(&mut tx, item, initial_movement).await?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::failure("Inventory.CommitTx", e.to_string()))?;
-        Ok(())
+        let shared = try_active_module_tx("inventory")
+            .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
+        write_provision_stock(tx, item, initial_movement).await
     }
 
     pub async fn update_stock_with_movement(
@@ -222,36 +158,16 @@ impl InventoryDb {
         movement: Option<&StockMovement>,
         events: &[DomainEventEnvelope],
     ) -> AppResult<()> {
-        if let Some(shared) = try_active_module_tx("inventory") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
-            write_stock_update(tx, item).await?;
-            if let Some(m) = movement {
-                write_movement_insert(tx, m).await?;
-            }
-            if insert_outbox_events(tx, SCHEMA, events).await? {
-                shared.wrote_outbox.store(true, Ordering::SeqCst);
-            }
-            return Ok(());
-        }
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| AppError::failure("Inventory.BeginTx", e.to_string()))?;
-        write_stock_update(&mut tx, item).await?;
-        if let Some(m) = movement {
-            write_movement_insert(&mut tx, m).await?;
-        }
-        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::failure("Inventory.CommitTx", e.to_string()))?;
-        if wrote {
-            self.wakeup.pulse();
+        let shared = try_active_module_tx("inventory")
+            .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
+        write_stock_updates(tx, std::slice::from_ref(item)).await?;
+        write_movements_insert(tx, movement.map_or(&[], std::slice::from_ref)).await?;
+        if insert_outbox_events(tx, SCHEMA, events).await? {
+            shared.wrote_outbox.store(true, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -263,34 +179,17 @@ impl InventoryDb {
         reservation: &StockReservation,
         events: &[DomainEventEnvelope],
     ) -> AppResult<()> {
-        if let Some(shared) = try_active_module_tx("inventory") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
-            write_stock_updates(tx, updated_items).await?;
-            write_movements_insert(tx, movements).await?;
-            write_reservation_insert(tx, reservation).await?;
-            if insert_outbox_events(tx, SCHEMA, events).await? {
-                shared.wrote_outbox.store(true, Ordering::SeqCst);
-            }
-            return Ok(());
-        }
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| AppError::failure("Inventory.BeginTx", e.to_string()))?;
-        write_stock_updates(&mut tx, updated_items).await?;
-        write_movements_insert(&mut tx, movements).await?;
-        write_reservation_insert(&mut tx, reservation).await?;
-        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::failure("Inventory.CommitTx", e.to_string()))?;
-        if wrote {
-            self.wakeup.pulse();
+        let shared = try_active_module_tx("inventory")
+            .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
+        write_stock_updates(tx, updated_items).await?;
+        write_movements_insert(tx, movements).await?;
+        write_reservation_insert(tx, reservation).await?;
+        if insert_outbox_events(tx, SCHEMA, events).await? {
+            shared.wrote_outbox.store(true, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -302,53 +201,36 @@ impl InventoryDb {
         reservation: &StockReservation,
         events: &[DomainEventEnvelope],
     ) -> AppResult<()> {
-        if let Some(shared) = try_active_module_tx("inventory") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
-            write_stock_updates(tx, updated_items).await?;
-            write_movements_insert(tx, movements).await?;
-            write_reservation_status_update(tx, reservation).await?;
-            if insert_outbox_events(tx, SCHEMA, events).await? {
-                shared.wrote_outbox.store(true, Ordering::SeqCst);
-            }
-            return Ok(());
-        }
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| AppError::failure("Inventory.BeginTx", e.to_string()))?;
-        write_stock_updates(&mut tx, updated_items).await?;
-        write_movements_insert(&mut tx, movements).await?;
-        write_reservation_status_update(&mut tx, reservation).await?;
-        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::failure("Inventory.CommitTx", e.to_string()))?;
-        if wrote {
-            self.wakeup.pulse();
+        let shared = try_active_module_tx("inventory")
+            .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Inventory.TxClosed", "Active tx missing"))?;
+        write_stock_updates(tx, updated_items).await?;
+        write_movements_insert(tx, movements).await?;
+        write_reservation_status_update(tx, reservation).await?;
+        if insert_outbox_events(tx, SCHEMA, events).await? {
+            shared.wrote_outbox.store(true, Ordering::SeqCst);
         }
         Ok(())
     }
 }
 
 pub(super) fn map_stock_item(r: &sqlx::postgres::PgRow) -> StockItem {
-    let mut item = StockItem::rehydrate(
-        r.get("id"),
-        r.get("product_id"),
-        r.get("sku"),
-        r.get("product_name"),
-        r.get("quantity_on_hand"),
-        r.get("quantity_reserved"),
-        r.get("reorder_threshold"),
-        r.get("is_discontinued"),
-        r.get("updated_at_utc"),
-    );
-    item.version = Some(r.get("xmin_token"));
-    item
+    StockItem {
+        id: r.get("id"),
+        product_id: r.get("product_id"),
+        sku: r.get("sku"),
+        product_name: r.get("product_name"),
+        quantity_on_hand: r.get("quantity_on_hand"),
+        quantity_reserved: r.get("quantity_reserved"),
+        reorder_threshold: r.get("reorder_threshold"),
+        is_discontinued: r.get("is_discontinued"),
+        updated_at_utc: r.get("updated_at_utc"),
+        version: Some(r.get("xmin_token")),
+        domain_events: Vec::new(),
+    }
 }
 
 fn map_reservation(
@@ -367,21 +249,22 @@ fn map_reservation(
             quantity: lr.get("quantity"),
         })
         .collect();
-    StockReservation::rehydrate(
-        head.get("id"),
-        head.get("order_id"),
-        head.get("order_number"),
-        head.get("recipient_name"),
-        head.get("shipping_street"),
-        head.get("shipping_city"),
-        head.get("shipping_country"),
-        head.get("shipping_postal_code"),
-        ReservationStatus::parse(&status_raw),
-        head.get("rejection_reason"),
-        head.get("created_at_utc"),
-        head.get("updated_at_utc"),
+    StockReservation {
+        id: head.get("id"),
+        order_id: head.get("order_id"),
+        order_number: head.get("order_number"),
+        recipient_name: head.get("recipient_name"),
+        shipping_street: head.get("shipping_street"),
+        shipping_city: head.get("shipping_city"),
+        shipping_country: head.get("shipping_country"),
+        shipping_postal_code: head.get("shipping_postal_code"),
+        status: ReservationStatus::parse(&status_raw),
+        rejection_reason: head.get("rejection_reason"),
+        created_at_utc: head.get("created_at_utc"),
+        updated_at_utc: head.get("updated_at_utc"),
         lines,
-    )
+        domain_events: Vec::new(),
+    }
 }
 
 async fn write_provision_stock(
@@ -411,70 +294,15 @@ async fn write_provision_stock(
 
     if inserted.rows_affected() > 0 {
         if let Some(m) = initial_movement {
-            write_movement_insert(tx, m).await?;
+            write_movements_insert(tx, std::slice::from_ref(m)).await?;
         }
     }
     Ok(())
 }
 
-pub(super) async fn write_stock_update(
-    tx: &mut Transaction<'_, Postgres>,
-    item: &StockItem,
-) -> AppResult<()> {
-    let result = sqlx::query(
-        r#"UPDATE inventory.stock_items
-           SET quantity_on_hand = $2,
-               quantity_reserved = $3,
-               reorder_threshold = $4,
-               is_discontinued = $5,
-               updated_at_utc = $6
-           WHERE id = $1 AND xmin::text = $7"#,
-    )
-    .bind(item.id)
-    .bind(item.quantity_on_hand)
-    .bind(item.quantity_reserved)
-    .bind(item.reorder_threshold)
-    .bind(item.is_discontinued)
-    .bind(item.updated_at_utc)
-    .bind(&item.version)
-    .execute(&mut **tx)
-    .await
-    .map_err(|e| AppError::failure("Inventory.StockUpdateFailed", e.to_string()))?;
-    if result.rows_affected() == 0 {
-        return Err(AppError::conflict(
-            "Inventory.StockChanged",
-            "Stock changed during this operation. Retry the request.",
-        ));
-    }
-    Ok(())
-}
-
-pub(super) async fn write_movement_insert(
-    tx: &mut Transaction<'_, Postgres>,
-    mov: &StockMovement,
-) -> AppResult<()> {
-    sqlx::query(
-        r#"INSERT INTO inventory.stock_movements (
-            id, stock_item_id, product_id, sku, movement_type, quantity_delta, reference, occurred_at_utc
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"#,
-    )
-    .bind(mov.id)
-    .bind(mov.stock_item_id)
-    .bind(mov.product_id)
-    .bind(&mov.sku)
-    .bind(mov.movement_type.as_str())
-    .bind(mov.quantity_delta)
-    .bind(&mov.reference)
-    .bind(mov.occurred_at_utc)
-    .execute(&mut **tx)
-    .await
-    .map_err(|e| AppError::failure("Inventory.MovementInsertFailed", e.to_string()))?;
-    Ok(())
-}
-
 /// Writes back every changed stock item in one statement. Each row must still carry the `xmin` it was read
-/// with; if any moved, nothing is written and the caller gets the same conflict as a single update.
-async fn write_stock_updates(
+/// with; if any moved, the caller gets a conflict and rolls back.
+pub(super) async fn write_stock_updates(
     tx: &mut Transaction<'_, Postgres>,
     items: &[StockItem],
 ) -> AppResult<()> {
@@ -515,7 +343,7 @@ async fn write_stock_updates(
     Ok(())
 }
 
-async fn write_movements_insert(
+pub(super) async fn write_movements_insert(
     tx: &mut Transaction<'_, Postgres>,
     movements: &[StockMovement],
 ) -> AppResult<()> {

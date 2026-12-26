@@ -7,7 +7,7 @@ using ModularMonolith.Common.Auth;
 
 namespace ModularMonolith.Modules.Users.Features.Authentication;
 
-internal sealed class JwtProvider(IOptions<JwtOptions> options)
+internal sealed class JwtProvider(IOptions<JwtOptions> options, TimeProvider timeProvider)
 {
     private readonly JwtOptions _options = options.Value;
 
@@ -33,7 +33,7 @@ internal sealed class JwtProvider(IOptions<JwtOptions> options)
             issuer: _options.Issuer,
             audience: _options.Audience,
             claims: claims,
-            expires: DateTime.UtcNow.AddMinutes(_options.ExpirationInMinutes),
+            expires: timeProvider.GetUtcNow().UtcDateTime.AddMinutes(_options.ExpirationInMinutes),
             signingCredentials: credentials);
 
         return new JwtSecurityTokenHandler().WriteToken(token);

@@ -16,12 +16,17 @@
 import http from 'k6/http';
 import { check } from 'k6';
 import { SharedArray } from 'k6/data';
-import { BASE_URL, headers, pick, randInt, uuid } from './lib.js';
+import { BASE_URL, headers, pick, randInt } from './lib.js';
 
-const seed = JSON.parse(open('/bench/out/seed.json'));
-const customers = new SharedArray('customers', () => seed.customers);
-const productIds = new SharedArray('products', () => seed.productIds);
-const categoryIds = new SharedArray('categories', () => seed.categoryIds);
+// k6 runs a SharedArray callback once and shares the result, so the virtual users do not each hold the seed file.
+const seeded = (name) => new SharedArray(name, () => JSON.parse(open('/bench/out/seed.json'))[name]);
+const customers = seeded('customers');
+const productIds = seeded('productIds');
+const categoryIds = seeded('categoryIds');
+const [{ password, warehouseToken }] = new SharedArray('credentials', () => {
+  const seed = JSON.parse(open('/bench/out/seed.json'));
+  return [{ password: seed.password, warehouseToken: seed.warehouseToken }];
+});
 
 const PHASE = __ENV.PHASE || 'steady';
 const DURATION = __ENV.DURATION || '60s';
@@ -96,9 +101,6 @@ export const options = {
   scenarios: { [PHASE]: SCENARIOS[PHASE] },
   thresholds,
   summaryTrendStats: ['avg', 'min', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
-  discardResponseBodies: false,
-  noConnectionReuse: false,
-  insecureSkipTLSVerify: true,
 };
 
 const ok200 = http.expectedStatuses(200);
@@ -174,7 +176,7 @@ const handlers = {
     const { index, c } = customer();
     const body = orderBody(c);
     const params = {
-      headers: headers(c.token, { 'Idempotency-Key': uuid() }),
+      headers: headers(c.token, { 'Idempotency-Key': crypto.randomUUID() }),
       tags: { name: 'POST /api/orders' },
       responseCallback: http.expectedStatuses(201),
     };
@@ -205,11 +207,11 @@ const handlers = {
   },
   login() {
     const { c } = customer();
-    http.post(`${BASE_URL}/api/users/login`, JSON.stringify({ email: c.email, password: seed.password }),
+    http.post(`${BASE_URL}/api/users/login`, JSON.stringify({ email: c.email, password }),
       { headers: headers(), tags: { name: 'POST /api/users/login' }, responseCallback: ok200 });
   },
   register() {
-    http.post(`${BASE_URL}/api/users/register`, JSON.stringify({ email: `${uuid()}@bench.local`, password: seed.password, firstName: 'New', lastName: 'Buyer' }),
+    http.post(`${BASE_URL}/api/users/register`, JSON.stringify({ email: `${crypto.randomUUID()}@bench.local`, password, firstName: 'New', lastName: 'Buyer' }),
       { headers: headers(), tags: { name: 'POST /api/users/register' }, responseCallback: http.expectedStatuses(201) });
   },
   // The warehouse works through one customer's open shipments at a time, so shipments are dispatched and
@@ -220,7 +222,7 @@ const handlers = {
     const items = (list.status === 200 && list.json('items')) || [];
     items.forEach((shipment) => {
       http.post(`${BASE_URL}/api/shipments/${shipment.id}/dispatch`, JSON.stringify({ carrier: pick(['DHL', 'UPS', 'FedEx']) }),
-        { headers: headers(seed.warehouseToken), tags: { name: 'POST /api/shipments/{id}/dispatch' }, responseCallback: okOrConflict });
+        { headers: headers(warehouseToken), tags: { name: 'POST /api/shipments/{id}/dispatch' }, responseCallback: okOrConflict });
     });
   },
   deliverShipment() {
@@ -228,12 +230,12 @@ const handlers = {
     const items = (list.status === 200 && list.json('items')) || [];
     items.forEach((shipment) => {
       http.post(`${BASE_URL}/api/shipments/${shipment.id}/deliver`, null,
-        { headers: headers(seed.warehouseToken), tags: { name: 'POST /api/shipments/{id}/deliver' }, responseCallback: okOrConflict });
+        { headers: headers(warehouseToken), tags: { name: 'POST /api/shipments/{id}/deliver' }, responseCallback: okOrConflict });
     });
   },
   restock() {
     http.post(`${BASE_URL}/api/inventory/stock/${pick(productIds)}/restock`, JSON.stringify({ quantity: 500, reference: 'Supplier delivery' }),
-      { headers: headers(seed.warehouseToken), tags: { name: 'POST /api/inventory/stock/{productId}/restock' }, responseCallback: http.expectedStatuses(204) });
+      { headers: headers(warehouseToken), tags: { name: 'POST /api/inventory/stock/{productId}/restock' }, responseCallback: http.expectedStatuses(204) });
   },
 };
 
@@ -283,8 +285,6 @@ export function handleSummary(data) {
       if (metric && metric.values.count > 0) acc[status] = metric.values.count;
       return acc;
     }, {}),
-    dataReceivedBytes: m.data_received ? m.data_received.values.count : 0,
-    dataSentBytes: m.data_sent ? m.data_sent.values.count : 0,
     endpoints,
   };
   return {

@@ -89,6 +89,7 @@ public final class OutboxProcessor implements AutoCloseable {
         this.activityTracker = activityTracker;
         this.options = options;
         this.handlers = List.copyOf(handlers);
+        this.handlers.forEach(handler -> serializer.registerDomainEvent(handler.eventType()));
         this.messagesTable = ModuleSql.table(schema, "outbox_messages");
         this.consumersTable = ModuleSql.table(schema, "outbox_message_consumers");
         this.completeSql = "WITH handled AS (INSERT INTO " + consumersTable + " (outbox_message_id, name)"
@@ -386,7 +387,7 @@ public final class OutboxProcessor implements AutoCloseable {
                     handlersThatRan.add(handlerName);
                 }
                 return new DispatchOutcome(row, handlersThatRan, null);
-            } catch (RuntimeException ex) {
+            } catch (RuntimeException | Error ex) {
                 span.recordError(ex);
                 String message = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
                 return new DispatchOutcome(row, handlersThatRan,

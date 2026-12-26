@@ -15,22 +15,19 @@ function runPrimary(workers: number): void {
     cluster.fork();
   }
   let shuttingDown = false;
-  cluster.on("exit", (worker, code) => {
-    if (!shuttingDown) {
-      logger.error(`Worker ${worker.process.pid} exited with code ${code}; stopping the runtime`);
-      shuttingDown = true;
-      for (const other of Object.values(cluster.workers ?? {})) {
-        other?.kill("SIGTERM");
-      }
-      process.exitCode = 1;
-    }
-  });
   const stop = (): void => {
     shuttingDown = true;
     for (const worker of Object.values(cluster.workers ?? {})) {
       worker?.kill("SIGTERM");
     }
   };
+  cluster.on("exit", (worker, code) => {
+    if (!shuttingDown) {
+      logger.error(`Worker ${worker.process.pid} exited with code ${code}; stopping the runtime`);
+      stop();
+      process.exitCode = 1;
+    }
+  });
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
 }

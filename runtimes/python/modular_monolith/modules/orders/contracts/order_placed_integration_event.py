@@ -19,3 +19,4 @@ class OrderPlacedIntegrationEvent(IntegrationEvent):
     shipping_country: str
     shipping_postal_code: str
     items: tuple[OrderLineItemContract, ...]
+    recipient_name: str | None = None

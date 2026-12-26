@@ -18,13 +18,23 @@ TARGET_VOLUME="modular-monolith-rust-target-$(printf '%s' "$RUST_ROOT" | cksum |
 
 COV_IGNORE_REGEX='(architecture-tests|/tests/|/main\.rs$)'
 MIN_LINE_COVERAGE=95
-RMQ_IMAGE="rabbitmq:4.2-alpine"
+RMQ_IMAGE="rabbitmq:4.4-alpine"
 
 PG_CONTAINER=""
 RMQ_CONTAINER=""
 TEST_NETWORK=""
 
+PG_START_PID=""
+RMQ_START_PID=""
+
 cleanup() {
+    # A container that is still being created cannot be removed yet.
+    if [[ -n "$PG_START_PID" ]]; then
+        wait "$PG_START_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$RMQ_START_PID" ]]; then
+        wait "$RMQ_START_PID" 2>/dev/null || true
+    fi
     if [[ -n "$PG_CONTAINER" ]]; then
         docker rm -f "$PG_CONTAINER" >/dev/null 2>&1 || true
     fi
@@ -40,7 +50,7 @@ trap cleanup EXIT
 wait_for_postgres() {
     local container_name="$1"
     for _ in $(seq 1 150); do
-        if docker exec "$container_name" pg_isready -U modular_monolith -d modular_monolith_test >/dev/null 2>&1; then
+        if docker exec "$container_name" pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith_test >/dev/null 2>&1; then
             return 0
         fi
         sleep 0.2
@@ -67,8 +77,6 @@ wait_for_rabbitmq() {
 if command -v cargo >/dev/null 2>&1; then
     cd "$RUST_ROOT"
 
-    PG_START_PID=""
-    RMQ_START_PID=""
     TOOLS_PID=""
     CARGO_BIN_DIR="${CARGO_HOME:-$HOME/.cargo}/bin"
     export PATH="${CARGO_BIN_DIR}:$PATH"
@@ -148,7 +156,7 @@ if command -v cargo >/dev/null 2>&1; then
 
         echo "==> [Rust] Running cargo llvm-cov --workspace (threshold >= ${MIN_LINE_COVERAGE}% lines)..."
         # The integration tests mostly wait for PostgreSQL, so more of them run at once than there are cores.
-        RUST_TEST_THREADS=16 cargo llvm-cov --workspace --ignore-filename-regex "$COV_IGNORE_REGEX" --fail-under-lines "$MIN_LINE_COVERAGE" --show-missing-lines
+        RUST_TEST_THREADS=16 cargo llvm-cov --workspace --ignore-filename-regex "$COV_IGNORE_REGEX" --fail-under-lines "$MIN_LINE_COVERAGE" --show-missing-lines -- --include-ignored
     fi
 else
     echo "==> [Rust] Local cargo not found; running verification inside rust:1-trixie Docker container..."
@@ -163,7 +171,7 @@ else
             rust:1-trixie \
             sh -c "(cargo clippy --version >/dev/null 2>&1 || rustup component add clippy) && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
     else
-        DOCKER_EXTRA_ARGS=()
+        DOCKER_EXTRA_ARGS=(--add-host=host.docker.internal:host-gateway)
         SUFFIX="$(date +%s)-$$"
         if [[ -z "${APP_TEST_DATABASE_URL:-}" || -z "${APP_TEST_RABBITMQ_URL:-}" ]]; then
             TEST_NETWORK="modular-monolith-rust-test-net-${SUFFIX}"
@@ -193,7 +201,7 @@ else
             wait_for_postgres "$PG_CONTAINER"
             DOCKER_EXTRA_ARGS+=(-e "APP_TEST_DATABASE_URL=postgres://modular_monolith:modular_monolith_test_pw@postgres:5432/modular_monolith_test")
         else
-            DOCKER_EXTRA_ARGS+=(--add-host=host.docker.internal:host-gateway -e "APP_TEST_DATABASE_URL=${APP_TEST_DATABASE_URL}")
+            DOCKER_EXTRA_ARGS+=(-e "APP_TEST_DATABASE_URL=${APP_TEST_DATABASE_URL}")
         fi
         if [[ -n "$RMQ_CONTAINER" ]]; then
             wait_for_rabbitmq "$RMQ_CONTAINER"
@@ -216,11 +224,12 @@ fi
 echo "==> [Rust] Running cargo clippy --workspace --all-targets -- -D warnings..."
 cargo clippy --workspace --all-targets -- -D warnings
 echo "==> [Rust] Running cargo llvm-cov --workspace (threshold >= ${MIN_LINE_COVERAGE}% lines)..."
-RUST_TEST_THREADS=16 cargo llvm-cov --workspace --ignore-filename-regex '\''(architecture-tests|/tests/|/main\.rs$)'\'' --fail-under-lines "$MIN_LINE_COVERAGE" --show-missing-lines
+RUST_TEST_THREADS=16 cargo llvm-cov --workspace --ignore-filename-regex '\''(architecture-tests|/tests/|/main\.rs$)'\'' --fail-under-lines "$MIN_LINE_COVERAGE" --show-missing-lines -- --include-ignored
 '
         docker run --rm \
             "${DOCKER_EXTRA_ARGS[@]}" \
             -e "MIN_LINE_COVERAGE=${MIN_LINE_COVERAGE}" \
+            -e APP_TEST_EVENT_BUS \
             -v "${RUST_ROOT}:/workspace" \
             -v "modular-monolith-rustup:/usr/local/rustup" \
             -v "modular-monolith-cargo-registry:/usr/local/cargo/registry" \

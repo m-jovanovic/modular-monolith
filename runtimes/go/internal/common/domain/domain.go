@@ -30,10 +30,6 @@ func (e Error) Error() string {
 	return fmt.Sprintf("%s: %s", e.Code, e.Description)
 }
 
-func (e Error) IsZero() bool {
-	return e.Code == "" && e.Description == ""
-}
-
 func NewFailure(code, description string) Error {
 	return Error{Code: code, Description: description, Type: ErrorTypeFailure}
 }
@@ -105,10 +101,10 @@ type BaseDomainEvent struct {
 	Type          string    `json:"-"`
 }
 
-func NewBaseDomainEvent(eventType string) BaseDomainEvent {
+func NewBaseDomainEvent(eventType string, now time.Time) BaseDomainEvent {
 	return BaseDomainEvent{
 		ID:            uuid.Must(uuid.NewV7()),
-		OccurredAtUTC: time.Now().UTC(),
+		OccurredAtUTC: now.UTC(),
 		Type:          eventType,
 	}
 }

@@ -12,7 +12,6 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.Function;
 
-/** The CreateShipmentForOrder use case: its request types, handler, endpoint and event handlers. */
 public final class CreateShipmentForOrder {
     private CreateShipmentForOrder() {
     }
@@ -30,7 +29,7 @@ public final class CreateShipmentForOrder {
     }
 
     public static final class CreateShipmentForOrderCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final ShipmentsDb uow;
 
         public CreateShipmentForOrderCommandHandler(Clock clock, ShipmentsDb uow) {

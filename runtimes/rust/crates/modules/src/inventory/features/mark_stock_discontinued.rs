@@ -12,7 +12,7 @@ impl MarkStockDiscontinuedHandler {
         db.in_tx(async {
             // Recorded even without a stock item: `product-published` may be handled after this event.
             lock_product_and_track_discontinuation(product_id, true).await?;
-            let Some(mut item) = db.get_by_product_id(product_id).await? else {
+            let Some(mut item) = db.get_by_product_id_for_update(product_id).await? else {
                 return Ok(());
             };
             item.mark_discontinued(clock.utc_now());

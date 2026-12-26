@@ -35,7 +35,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The PlaceOrder use case: its request types, handler, endpoint and event handlers. */
 public final class PlaceOrder {
     private PlaceOrder() {
     }
@@ -109,7 +108,7 @@ public final class PlaceOrder {
         public Result<UUID> handle(PlaceOrderCommand cmd) {
             ValidationSupport v = ValidationSupport.create()
                     .notEmptyUuid("CustomerId", cmd.customerId())
-                    .maxCodePoints("RecipientName", cmd.recipientName() == null ? null : cmd.recipientName().strip(), 200)
+                    .maxLength("RecipientName", cmd.recipientName() == null ? null : cmd.recipientName().strip(), 200)
                     .notBlank("ShippingStreet", cmd.shippingStreet()).maxLength("ShippingStreet", cmd.shippingStreet(), 250)
                     .notBlank("ShippingCity", cmd.shippingCity()).maxLength("ShippingCity", cmd.shippingCity(), 100)
                     .notBlank("ShippingCountry", cmd.shippingCountry()).maxLength("ShippingCountry", cmd.shippingCountry(), 100)

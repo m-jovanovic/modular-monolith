@@ -23,7 +23,6 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The CreateProduct use case: its request types, handler, endpoint and event handlers. */
 public final class CreateProduct {
     private CreateProduct() {
     }
@@ -42,7 +41,7 @@ public final class CreateProduct {
     public static final class CreateProductCommandHandler {
         private static final Pattern CODE_PATTERN = Pattern.compile("^[a-zA-Z0-9-]+$");
 
-                private final Clock clock;
+        private final Clock clock;
         private final CatalogDb uow;
 
         public CreateProductCommandHandler(Clock clock, CatalogDb uow) {
@@ -50,14 +49,13 @@ public final class CreateProduct {
             this.uow = uow;
         }
         public Result<UUID> handle(CreateProductCommand cmd) {
-            String desc = cmd.description() != null ? cmd.description() : "";
             String curr = cmd.currency() != null ? cmd.currency() : "USD";
             Optional<ValidationDomainError> err = ValidationSupport.create()
                     .notEmptyUuid("CategoryId", cmd.categoryId())
                     .notBlank("Sku", cmd.sku()).maxLength("Sku", cmd.sku(), 40)
                     .matches("Sku", cmd.sku(), CODE_PATTERN, "'Sku' must contain only letters, digits, or hyphens.")
                     .notBlank("Name", cmd.name()).maxLength("Name", cmd.name(), 200)
-                    .maxLength("Description", desc, 2000)
+                    .maxLength("Description", cmd.description(), 2000)
                     .money("UnitPrice", cmd.unitPrice())
                     .notBlank("Currency", curr)
                     .exactLength("Currency", curr.length() == 3 ? curr.trim().toUpperCase(Locale.ROOT) : curr, 3)
@@ -69,7 +67,7 @@ public final class CreateProduct {
 
             String normalizedSku = cmd.sku().trim().toUpperCase(Locale.ROOT);
             try {
-                return create(cmd, normalizedSku, desc, curr);
+                return create(cmd, normalizedSku, curr);
             } catch (DataIntegrityViolationException e) {
                 if (!CatalogDb.isUniqueViolation(e, CatalogDb.SKU_INDEX)) {
                     throw e;
@@ -79,9 +77,9 @@ public final class CreateProduct {
             }
         }
 
-        private Result<UUID> create(CreateProductCommand cmd, String normalizedSku, String desc, String curr) {
+        private Result<UUID> create(CreateProductCommand cmd, String normalizedSku, String curr) {
             return uow.inTransaction(() -> {
-                if (uow.getCategoryById(cmd.categoryId()).isEmpty()) {
+                if (!uow.categoryExists(cmd.categoryId())) {
                     return Result.failure(CategoryErrors.notFound(cmd.categoryId()));
                 }
                 if (uow.existsBySku(normalizedSku)) {
@@ -93,7 +91,7 @@ public final class CreateProduct {
                         cmd.categoryId(),
                         normalizedSku,
                         cmd.name(),
-                        desc,
+                        cmd.description(),
                         cmd.unitPrice(),
                         curr,
                         cmd.weightGrams(),
@@ -142,9 +140,9 @@ public final class CreateProduct {
                     p.categoryId(),
                     p.sku(),
                     p.name(),
-                    p.description() != null ? p.description() : "",
+                    p.description(),
                     p.unitPrice(),
-                    p.currency() != null ? p.currency() : "",
+                    p.currency(),
                     p.weightGrams(),
                     p.publishImmediately() == null || p.publishImmediately());
             return createProductHandler.handle(cmd)

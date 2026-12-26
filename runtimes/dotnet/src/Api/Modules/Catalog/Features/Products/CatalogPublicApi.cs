@@ -9,11 +9,6 @@ internal sealed class CatalogPublicApi(DbSession session) : ICatalogPublicApi
         IReadOnlyCollection<Guid> productIds,
         CancellationToken cancellationToken = default)
     {
-        if (productIds.Count == 0)
-        {
-            return new Dictionary<Guid, ProductSnapshot>();
-        }
-
         // Runs on the caller's session: placing an order reads the catalog on the connection it already holds.
         List<ProductSnapshot> activeProducts = await session.QueryAsync<ProductSnapshot>(
             """

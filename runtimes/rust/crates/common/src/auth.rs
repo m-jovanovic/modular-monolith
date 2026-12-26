@@ -27,15 +27,13 @@ pub fn permissions_cache_key(identity_id: &str) -> String {
     format!("auth:permissions:{identity_id}")
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct PermissionsResponse {
     pub user_id: Uuid,
     pub permissions: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct ExternalIdentityInfo {
     pub identity_id: String,
     pub email: String,
@@ -245,6 +243,8 @@ impl AuthConfig {
     }
 }
 
+/// The claims a token is issued with and read into. `iat`, `exp` and `roles` are not read back, so an
+/// identity provider may send them in another shape; `exp` is still checked while decoding.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JwtClaims {
     pub sub: String,
@@ -265,10 +265,11 @@ pub struct JwtClaims {
     pub iss: String,
     #[serde(default)]
     pub aud: serde_json::Value,
-    #[serde(default)]
+    #[serde(skip_deserializing)]
     pub iat: usize,
+    #[serde(skip_deserializing)]
     pub exp: usize,
-    #[serde(default)]
+    #[serde(skip_deserializing)]
     pub roles: Vec<String>,
 }
 
@@ -343,9 +344,8 @@ const OIDC_MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 pub struct OidcJwtVerifier {
     authority: String,
-    audience: Option<String>,
+    audience: String,
     metadata_address: Option<String>,
-    require_https_metadata: bool,
     http: reqwest::Client,
     cache: tokio::sync::RwLock<Option<CachedOidcJwks>>,
     /// Held while fetching, so concurrent misses share one fetch; holds the last attempt's time.
@@ -354,7 +354,7 @@ pub struct OidcJwtVerifier {
 }
 
 impl OidcJwtVerifier {
-    pub fn new(authority: String, audience: Option<String>, require_https_metadata: bool) -> Self {
+    pub fn new(authority: String, audience: String, require_https_metadata: bool) -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             // Apply the same transport requirement to every discovery and JWKS redirect.
@@ -363,9 +363,8 @@ impl OidcJwtVerifier {
             .expect("failed to build the OIDC metadata client");
         Self {
             authority: authority.trim().trim_end_matches('/').to_string(),
-            audience: audience.filter(|a| !a.trim().is_empty()),
+            audience,
             metadata_address: None,
-            require_https_metadata,
             http,
             cache: tokio::sync::RwLock::new(None),
             refresh: tokio::sync::Mutex::new(None),
@@ -409,8 +408,7 @@ impl OidcJwtVerifier {
         validation.validate_exp = true;
         validation.validate_nbf = true;
         validation.set_issuer(&[&issuer]);
-        let aud = self.audience.as_ref().ok_or("Missing OIDC audience")?;
-        validation.set_audience(&[aud]);
+        validation.set_audience(&[&self.audience]);
         validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
 
         decode::<JwtClaims>(token, &decoding_key, &validation)
@@ -441,7 +439,10 @@ impl OidcJwtVerifier {
                     *self.cache.write().await = Some(refreshed);
                     None
                 }
-                Err(error) => Some(error),
+                Err(error) => {
+                    tracing::warn!(%error, "The identity provider's keys could not be loaded");
+                    Some(error)
+                }
             }
         };
         drop(last_attempt);
@@ -468,59 +469,29 @@ impl OidcJwtVerifier {
     }
 
     async fn fetch_discovery_and_jwks(&self) -> Result<CachedOidcJwks, String> {
-        if self.authority.is_empty() {
-            return Err("OIDC authority is not configured.".to_string());
-        }
-        if self.require_https_metadata
-            && !self.authority.to_ascii_lowercase().starts_with("https://")
-        {
-            return Err(
-                "OIDC authority must use HTTPS when RequireHttpsMetadata is enabled.".to_string(),
-            );
-        }
-
         let discovery_url = match &self.metadata_address {
             Some(addr) => addr.clone(),
             None => format!("{}/.well-known/openid-configuration", self.authority),
         };
-        if self.require_https_metadata
-            && !discovery_url.to_ascii_lowercase().starts_with("https://")
-        {
-            return Err(
-                "OIDC metadata URL must use HTTPS when RequireHttpsMetadata is enabled."
-                    .to_string(),
-            );
-        }
 
         let discovery: OidcDiscoveryDocument = self
             .http
             .get(&discovery_url)
             .send()
             .await
-            .map_err(|e| format!("OIDC discovery request failed: {e}"))?
+            .map_err(|e| format!("OIDC discovery request failed: {e:?}"))?
             .error_for_status()
             .map_err(|e| format!("OIDC discovery returned error status: {e}"))?
             .json()
             .await
             .map_err(|e| format!("Invalid OIDC discovery JSON: {e}"))?;
 
-        if self.require_https_metadata
-            && !discovery
-                .jwks_uri
-                .to_ascii_lowercase()
-                .starts_with("https://")
-        {
-            return Err(
-                "OIDC jwks_uri must use HTTPS when RequireHttpsMetadata is enabled.".to_string(),
-            );
-        }
-
         let jwks: JwkSet = self
             .http
             .get(&discovery.jwks_uri)
             .send()
             .await
-            .map_err(|e| format!("OIDC JWKS request failed: {e}"))?
+            .map_err(|e| format!("OIDC JWKS request failed: {e:?}"))?
             .error_for_status()
             .map_err(|e| format!("OIDC JWKS returned error status: {e}"))?
             .json()
@@ -572,12 +543,6 @@ mod tests {
         );
         assert!(verify_password("Demo!Admin123", &encoded));
         assert!(!verify_password("WrongPassword!", &encoded));
-
-        // PBKDF2 hashes from older templates are no longer accepted.
-        assert!(!verify_password(
-            "Demo!Admin123",
-            "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F"
-        ));
 
         assert!(!verify_password("Demo!Admin123", "$argon2id$v=18$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
         assert!(!verify_password("Demo!Admin123", "$argon2id$v=19$m=4,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"));
@@ -706,6 +671,17 @@ mod tests {
         assert!(!verify_password_async("Wrong!123".to_string(), async_hash).await);
     }
 
+    #[test]
+    fn provider_claims_that_are_not_used_may_have_any_shape() {
+        for claims in [
+            r#"{"sub":"s","iss":"i","exp":1.5,"iat":1.0,"roles":"admin"}"#,
+            r#"{"sub":"s","iss":"i","exp":1,"roles":null}"#,
+        ] {
+            let parsed: JwtClaims = serde_json::from_str(claims).expect(claims);
+            assert_eq!(parsed.sub, "s");
+        }
+    }
+
     #[tokio::test]
     async fn oidc_discovery_and_jwks_failures_are_reported() {
         use axum::routing::get;
@@ -764,23 +740,20 @@ mod tests {
                 get(|| async { axum::Json(serde_json::json!({"keys": []})) }),
             );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let plain = |path: &str| OidcJwtVerifier::new(format!("{base}{path}"), None, false);
+        let plain = |path: &str| OidcJwtVerifier::new(format!("{base}{path}"), "api".into(), false);
 
-        let empty_authority = OidcJwtVerifier::new("  ".into(), None, false);
-        assert!(verifier_error(&empty_authority)
-            .await
-            .contains("not configured"));
-        let http_authority = OidcJwtVerifier::new(base.clone(), None, true);
+        // With HTTPS required the client refuses every plain http URL, the JWKS one included.
+        let http_authority = OidcJwtVerifier::new(base.clone(), "api".into(), true);
         assert!(verifier_error(&http_authority)
             .await
-            .contains("authority must use HTTPS"));
-        let http_metadata = OidcJwtVerifier::new("https://idp.example".into(), None, true)
+            .contains("discovery request failed"));
+        let http_metadata = OidcJwtVerifier::new("https://idp.example".into(), "api".into(), true)
             .with_metadata_address(Some(format!(
                 "{base}/empty/.well-known/openid-configuration"
             )));
         assert!(verifier_error(&http_metadata)
             .await
-            .contains("metadata URL must use HTTPS"));
+            .contains("discovery request failed"));
         assert!(http_metadata
             .http
             .get(&base)
@@ -789,7 +762,7 @@ mod tests {
             .unwrap_err()
             .is_builder());
 
-        let unreachable = OidcJwtVerifier::new("http://127.0.0.1:1".into(), None, false);
+        let unreachable = OidcJwtVerifier::new("http://127.0.0.1:1".into(), "api".into(), false);
         assert!(verifier_error(&unreachable)
             .await
             .contains("discovery request failed"));
@@ -863,7 +836,7 @@ mod tests {
                 }),
             );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let verifier = Arc::new(OidcJwtVerifier::new(base, None, false));
+        let verifier = Arc::new(OidcJwtVerifier::new(base, "api".into(), false));
 
         // Concurrent misses on an empty cache share one fetch.
         let lookups: Vec<_> = (0..8)

@@ -27,7 +27,7 @@ pub struct Shipment {
     pub dispatched_at_utc: Option<DateTime<Utc>>,
     pub delivered_at_utc: Option<DateTime<Utc>>,
     pub items: Vec<ShipmentItem>,
-    domain_events: Vec<DomainEventEnvelope>,
+    pub(crate) domain_events: Vec<DomainEventEnvelope>,
 }
 
 impl Shipment {
@@ -76,48 +76,6 @@ impl Shipment {
             updated_at_utc: utc_now,
             dispatched_at_utc: None,
             delivered_at_utc: None,
-            items,
-            domain_events: Vec::new(),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn rehydrate(
-        id: Uuid,
-        shipment_number: String,
-        order_id: Uuid,
-        order_number: String,
-        recipient_name: String,
-        shipping_street: String,
-        shipping_city: String,
-        shipping_country: String,
-        shipping_postal_code: String,
-        status: ShipmentStatus,
-        carrier: Option<String>,
-        tracking_code: Option<String>,
-        created_at_utc: DateTime<Utc>,
-        updated_at_utc: DateTime<Utc>,
-        dispatched_at_utc: Option<DateTime<Utc>>,
-        delivered_at_utc: Option<DateTime<Utc>>,
-        items: Vec<ShipmentItem>,
-    ) -> Self {
-        Self {
-            id,
-            shipment_number,
-            order_id,
-            order_number,
-            recipient_name,
-            shipping_street,
-            shipping_city,
-            shipping_country,
-            shipping_postal_code,
-            status,
-            carrier,
-            tracking_code,
-            created_at_utc,
-            updated_at_utc,
-            dispatched_at_utc,
-            delivered_at_utc,
             items,
             domain_events: Vec::new(),
         }
@@ -182,14 +140,9 @@ impl Shipment {
             return Err(ShipmentErrors::invalid_transition(self.status, "dispatch"));
         }
 
-        let clean_carrier = if carrier.trim().is_empty() {
-            "DHL Express".to_string()
-        } else {
-            carrier.trim().to_string()
-        };
-
+        let clean_carrier = carrier.trim().to_string();
         let resolved_tracking = match tracking_code.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(code) => code.to_ascii_uppercase(),
+            Some(code) => code.to_uppercase(),
             None => {
                 let hex = self.id.simple().to_string().to_ascii_uppercase();
                 format!("TRK-{}", &hex[20..])
@@ -332,9 +285,7 @@ mod tests {
         assert!(s.mark_packed(now).is_err());
         assert!(s.dispatch("DHL", None, now).is_err());
 
-        let mut rehydrated = Shipment::rehydrate(
-            Uuid::now_v7(),
-            "SHP-20261203-11111111".into(),
+        let mut custom = Shipment::create(
             Uuid::now_v7(),
             "ORD-1".into(),
             "Buyer".into(),
@@ -342,22 +293,13 @@ mod tests {
             "NYC".into(),
             "US".into(),
             "10001".into(),
-            ShipmentStatus::Pending,
-            None,
-            None,
-            now,
-            now,
-            None,
-            None,
             vec![],
+            now,
         );
-        // Empty carrier defaults to "DHL Express", explicit tracking code uppercased
-        rehydrated
-            .dispatch("   ", Some(" trk-custom-9 "), now)
+        custom
+            .dispatch(" UPS ", Some(" trk-é-9 "), now)
             .expect("dispatched");
-        assert_eq!(rehydrated.carrier.as_deref(), Some("DHL Express"));
-        assert_eq!(rehydrated.tracking_code.as_deref(), Some("TRK-CUSTOM-9"));
-
-        let _ = ShipmentErrors::not_found(rehydrated.id);
+        assert_eq!(custom.carrier.as_deref(), Some("UPS"));
+        assert_eq!(custom.tracking_code.as_deref(), Some("TRK-É-9"));
     }
 }

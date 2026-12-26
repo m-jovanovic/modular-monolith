@@ -1,8 +1,8 @@
 import { InventoryDb } from "../database/inventory-db.js";
 import { type Clock, type DomainEventHandler, AppError } from "../../../common/kernel.js";
-import { type IEventBus, type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
+import { type IEventBus, type IIntegrationEventHandler, publishAs } from "../../../common/event-bus/events.js";
 import { Result } from "../../../common/domain/index.js";
-import { type OrderStockRejectedDomainEvent, type OrderStockReservedDomainEvent, type ReservedLineSnapshot, type StockItem, type StockMovement, StockReservation } from "../domain/index.js";
+import { type OrderStockRejectedDomainEvent, type OrderStockReservedDomainEvent, type ReservedLineSnapshot, type StockMovement, StockReservation } from "../domain/index.js";
 import { createOrderStockRejectedIntegrationEvent } from "../contracts/order-stock-rejected-integration-event.js";
 import { createOrderStockReservedIntegrationEvent } from "../contracts/order-stock-reserved-integration-event.js";
 import type { OrderPlacedIntegrationEvent } from "../../orders/contracts/index.js";
@@ -108,7 +108,6 @@ export class ReserveOrderStockCommandHandler {
       }
 
       const reservedSnapshots: ReservedLineSnapshot[] = [];
-      const changedItems = new Set<StockItem>();
       const movements: StockMovement[] = [];
       for (const line of command.lines) {
         const stockItem = lockedItems.get(line.productId.toLowerCase())!;
@@ -116,7 +115,6 @@ export class ReserveOrderStockCommandHandler {
         if (reserveResult.isFailure) {
           return Result.fail(reserveResult.error);
         }
-        changedItems.add(stockItem);
         movements.push(reserveResult.value);
         reservedSnapshots.push({
           productId: line.productId,
@@ -125,7 +123,7 @@ export class ReserveOrderStockCommandHandler {
           quantity: line.quantity,
         });
       }
-      await tx.saveStock([...changedItems], movements);
+      await tx.saveStock([...lockedItems.values()], movements);
 
       const reservation = StockReservation.createReserved({
         customerId: command.customerId ?? null,
@@ -146,55 +144,39 @@ export class ReserveOrderStockCommandHandler {
   }
 }
 
-export function createOrderStockReservedDomainEventHandler(deps: {
-  eventBus: IEventBus;
-}): DomainEventHandler<OrderStockReservedDomainEvent> {
-  return {
-    handlerName: "Inventory.OrderStockReservedDomainEventHandler",
-    eventType: "Inventory.OrderStockReservedDomainEvent",
-    async handle(domainEvent: OrderStockReservedDomainEvent): Promise<void> {
-      await deps.eventBus.publish(
-        createOrderStockReservedIntegrationEvent({
-          id: domainEvent.id,
-          occurredOnUtc: domainEvent.occurredOnUtc,
-          customerId: domainEvent.customerId ?? null,
-          orderId: domainEvent.orderId,
-          orderNumber: domainEvent.orderNumber,
-          recipientName: domainEvent.recipientName,
-          shippingStreet: domainEvent.shippingStreet,
-          shippingCity: domainEvent.shippingCity,
-          shippingCountry: domainEvent.shippingCountry,
-          shippingPostalCode: domainEvent.shippingPostalCode,
-          reservedItems: domainEvent.reservedItems.map((i) => ({
-            productId: i.productId,
-            sku: i.sku,
-            productName: i.productName,
-            quantity: i.quantity,
-          })),
-        }),
-      );
-    },
-  };
+export function createOrderStockReservedDomainEventHandler(deps: { eventBus: IEventBus }): DomainEventHandler<OrderStockReservedDomainEvent> {
+  return publishAs(deps.eventBus, "Inventory.OrderStockReservedDomainEvent", (domainEvent) =>
+    createOrderStockReservedIntegrationEvent({
+      id: domainEvent.id,
+      occurredOnUtc: domainEvent.occurredOnUtc,
+      customerId: domainEvent.customerId ?? null,
+      orderId: domainEvent.orderId,
+      orderNumber: domainEvent.orderNumber,
+      recipientName: domainEvent.recipientName,
+      shippingStreet: domainEvent.shippingStreet,
+      shippingCity: domainEvent.shippingCity,
+      shippingCountry: domainEvent.shippingCountry,
+      shippingPostalCode: domainEvent.shippingPostalCode,
+      reservedItems: domainEvent.reservedItems.map((i) => ({
+        productId: i.productId,
+        sku: i.sku,
+        productName: i.productName,
+        quantity: i.quantity,
+      })),
+    }),
+  );
 }
 
-export function createOrderStockRejectedDomainEventHandler(deps: {
-  eventBus: IEventBus;
-}): DomainEventHandler<OrderStockRejectedDomainEvent> {
-  return {
-    handlerName: "Inventory.OrderStockRejectedDomainEventHandler",
-    eventType: "Inventory.OrderStockRejectedDomainEvent",
-    async handle(domainEvent: OrderStockRejectedDomainEvent): Promise<void> {
-      await deps.eventBus.publish(
-        createOrderStockRejectedIntegrationEvent({
-          id: domainEvent.id,
-          occurredOnUtc: domainEvent.occurredOnUtc,
-          orderId: domainEvent.orderId,
-          orderNumber: domainEvent.orderNumber,
-          reason: domainEvent.reason,
-        }),
-      );
-    },
-  };
+export function createOrderStockRejectedDomainEventHandler(deps: { eventBus: IEventBus }): DomainEventHandler<OrderStockRejectedDomainEvent> {
+  return publishAs(deps.eventBus, "Inventory.OrderStockRejectedDomainEvent", (domainEvent) =>
+    createOrderStockRejectedIntegrationEvent({
+      id: domainEvent.id,
+      occurredOnUtc: domainEvent.occurredOnUtc,
+      orderId: domainEvent.orderId,
+      orderNumber: domainEvent.orderNumber,
+      reason: domainEvent.reason,
+    }),
+  );
 }
 
 export function createOrderPlacedIntegrationEventHandler(

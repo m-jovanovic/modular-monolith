@@ -12,8 +12,6 @@ from modular_monolith.common.domain import Error, ValidationError, utc_now
 
 T = TypeVar("T")
 
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-
 
 class AppException(RuntimeError):
     def __init__(self, operation: str, error: Error) -> None:
@@ -101,12 +99,13 @@ class Validator:
         return self
 
     def email(self, field_name: str, value: str | None) -> Validator:
-        if value is not None and value.strip() and not _EMAIL_RE.match(value.strip()):
+        """Exactly one ``@``, neither first nor last."""
+        if value is not None and value.strip() and not 0 < value.find("@") == value.rfind("@") < len(value) - 1:
             self.add(f"{field_name}.InvalidFormat", f"'{field_name}' is not a valid email address.")
         return self
 
     def matches(self, field_name: str, value: str | None, pattern: re.Pattern[str]) -> Validator:
-        if value is not None and value.strip() and not pattern.match(value.strip()):
+        if value is not None and value.strip() and not pattern.fullmatch(value):
             self.add(f"{field_name}.InvalidFormat", f"'{field_name}' has an invalid format.")
         return self
 

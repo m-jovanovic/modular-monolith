@@ -10,8 +10,6 @@ import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.catalog.contracts.ProductPublishedIntegrationEvent;
 import io.modularmonolith.modules.catalog.database.CatalogDb;
-import io.modularmonolith.modules.catalog.domain.products.Product;
-import io.modularmonolith.modules.catalog.domain.products.ProductErrors;
 import io.modularmonolith.modules.catalog.domain.products.ProductPublishedDomainEvent;
 import java.util.Optional;
 import java.util.UUID;
@@ -20,7 +18,6 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The PublishProduct use case: its request types, handler, endpoint and event handlers. */
 public final class PublishProduct {
     private PublishProduct() {
     }
@@ -54,7 +51,7 @@ public final class PublishProduct {
     }
 
     public static final class PublishProductCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final CatalogDb uow;
 
         public PublishProductCommandHandler(Clock clock, CatalogDb uow) {
@@ -69,19 +66,7 @@ public final class PublishProduct {
                 return Result.failure(err.get());
             }
 
-            return uow.inTransaction(() -> {
-                Optional<Product> opt = uow.getProductForUpdate(cmd.productId());
-                if (opt.isEmpty()) {
-                    return Result.failure(ProductErrors.notFound(cmd.productId()));
-                }
-                Product p = opt.get();
-                Result<Void> res = p.publish(clock.utcNow());
-                if (res.isFailure()) {
-                    return res;
-                }
-                uow.update(p);
-                return Result.success();
-            });
+            return uow.change(cmd.productId(), p -> p.publish(clock.utcNow()));
         }
     }
 

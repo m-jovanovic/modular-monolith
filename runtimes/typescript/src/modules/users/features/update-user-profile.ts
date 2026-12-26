@@ -1,11 +1,11 @@
 import { UsersDb } from "../database/users-db.js";
-import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
-import { type IEventBus } from "../../../common/event-bus/events.js";
+import { type Clock, type DomainEventHandler, Validator } from "../../../common/kernel.js";
+import { type IEventBus, publishAs } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { UserErrors, type UserProfileUpdatedDomainEvent } from "../domain/index.js";
 import { createUserProfileUpdatedIntegrationEvent } from "../contracts/user-profile-updated-integration-event.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, noContent, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
 import { USERS_READ_PERMISSION } from "./permissions.js";
 
 export interface UpdateUserProfileCommand {
@@ -43,36 +43,24 @@ export class UpdateUserProfileCommandHandler {
       }
 
       // The clock is read under the user's row lock, so two updates of one user get timestamps in commit order.
-      const res = user.updateProfile(command.firstName, command.lastName, this.deps.clock());
-      if (res.isFailure) {
-        return res;
-      }
-
+      user.updateProfile(command.firstName, command.lastName, this.deps.clock());
       await tx.updateProfile(user);
       return Result.ok();
     });
   }
 }
 
-export function createUserProfileUpdatedDomainEventHandler(deps: {
-  eventBus: IEventBus;
-}): DomainEventHandler<UserProfileUpdatedDomainEvent> {
-  return {
-    handlerName: "Users.UserProfileUpdatedDomainEventHandler",
-    eventType: "Users.UserProfileUpdatedDomainEvent",
-    async handle(domainEvent: UserProfileUpdatedDomainEvent): Promise<void> {
-      await deps.eventBus.publish(
-        createUserProfileUpdatedIntegrationEvent({
-          id: domainEvent.id,
-          occurredOnUtc: domainEvent.occurredOnUtc,
-          userId: domainEvent.userId,
-          email: domainEvent.email,
-          firstName: domainEvent.firstName,
-          lastName: domainEvent.lastName,
-        }),
-      );
-    },
-  };
+export function createUserProfileUpdatedDomainEventHandler(deps: { eventBus: IEventBus }): DomainEventHandler<UserProfileUpdatedDomainEvent> {
+  return publishAs(deps.eventBus, "Users.UserProfileUpdatedDomainEvent", (domainEvent) =>
+    createUserProfileUpdatedIntegrationEvent({
+      id: domainEvent.id,
+      occurredOnUtc: domainEvent.occurredOnUtc,
+      userId: domainEvent.userId,
+      email: domainEvent.email,
+      firstName: domainEvent.firstName,
+      lastName: domainEvent.lastName,
+    }),
+  );
 }
 
 export function registerUpdateUserProfileEndpoint(
@@ -83,9 +71,7 @@ export function registerUpdateUserProfileEndpoint(
 ): void {
   router.put("/api/users/me/profile", requirePermission(USERS_READ_PERMISSION), async (c) => {
     const principal = c.get("principal");
-    if (!principal || !isValidUuid(principal.userId)) {
-      return c.body(null, 401);
-    }
+    if (!principal) return c.body(null, 401);
 
     const bodyResult = await parseJsonBody<{
       firstName?: string;
@@ -101,9 +87,6 @@ export function registerUpdateUserProfileEndpoint(
       lastName: bodyResult.value.lastName ?? "",
     });
 
-    if (result.isFailure) {
-      return resultProblemResponse(c, result);
-    }
-    return c.body(null, 204);
+    return noContent(c, result);
   });
 }

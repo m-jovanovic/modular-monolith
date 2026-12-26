@@ -1,8 +1,9 @@
 import { createHash, webcrypto } from "node:crypto";
-import { SignJWT, createRemoteJWKSet, jwtVerify } from "jose";
+import { type JWTPayload, type JWTVerifyGetKey, SignJWT, createRemoteJWKSet, errors, jwtVerify } from "jose";
 import type { ExternalIdentityInfo } from "./auth.js";
 import { newUuid } from "../domain/index.js";
 import type { JwtConfig, OidcConfig } from "../config.js";
+import { logger } from "../logger.js";
 
 const CLOCK_SKEW_SECONDS = 30;
 const ALLOWED_OIDC_ALGORITHMS = [
@@ -18,15 +19,11 @@ const ALLOWED_OIDC_ALGORITHMS = [
   "EdDSA",
 ] as const;
 
-export interface VerifiedJwtClaims {
-  readonly [key: string]: unknown;
-  readonly sub?: string;
-  readonly email?: string;
-  readonly iss?: string;
-  readonly aud?: string | readonly string[];
-  readonly exp?: number;
-  readonly nbf?: number;
-  readonly iat?: number;
+/** Every caller gets a 401 while the identity provider is unreachable, so the log has to name the cause. */
+function logProviderFailure(what: string, err: unknown): void {
+  const reason = err instanceof Error ? err.message : String(err);
+  const cause = err instanceof Error && err.cause instanceof Error ? ` (${err.cause.message})` : "";
+  logger.warn(`OIDC tokens cannot be verified: ${what} failed: ${reason}${cause}`);
 }
 
 export class HmacJwtProvider {
@@ -74,7 +71,7 @@ export class HmacJwtProvider {
       .sign(await this.signingKey());
   }
 
-  public async verifyToken(token: string): Promise<VerifiedJwtClaims | null> {
+  public async verifyToken(token: string): Promise<JWTPayload | null> {
     try {
       const { payload } = await jwtVerify(token, await this.signingKey(), {
         algorithms: ["HS512"],
@@ -83,7 +80,7 @@ export class HmacJwtProvider {
         clockTolerance: CLOCK_SKEW_SECONDS,
         requiredClaims: ["exp", "iss", "aud", "sub"],
       });
-      return payload as VerifiedJwtClaims;
+      return payload;
     } catch {
       return null;
     }
@@ -104,6 +101,20 @@ const OIDC_REFRESH_RETRY_MS = 30_000;
 /** The discovery request is abandoned after this long, so a hung identity provider never stalls requests. */
 export const OIDC_DISCOVERY_TIMEOUT_MS = 10_000;
 
+/** Logs a failed key set request; a token whose key the set does not hold is only a bad token. */
+function loggingProviderFailures(jwks: CachedOidcContext["jwks"]): JWTVerifyGetKey {
+  return async (header, token) => {
+    try {
+      return await jwks(header, token);
+    } catch (err) {
+      if (!(err instanceof errors.JWKSNoMatchingKey || err instanceof errors.JWKSMultipleMatchingKeys)) {
+        logProviderFailure("the key set request", err);
+      }
+      throw err;
+    }
+  };
+}
+
 export class OidcJwtVerifier {
   private readonly oidc: OidcConfig;
   private cached: CachedOidcContext | null = null;
@@ -113,7 +124,7 @@ export class OidcJwtVerifier {
     this.oidc = oidc;
   }
 
-  public async verifyToken(token: string): Promise<VerifiedJwtClaims | null> {
+  public async verifyToken(token: string): Promise<JWTPayload | null> {
     try {
       const ctx = await this.loadOidcContext();
       if (!ctx || !this.oidc.audience) {
@@ -128,8 +139,8 @@ export class OidcJwtVerifier {
         audience: this.oidc.audience,
       };
 
-      const { payload } = await jwtVerify(token, ctx.jwks, verifyOptions);
-      return payload as VerifiedJwtClaims;
+      const { payload } = await jwtVerify(token, loggingProviderFailures(ctx.jwks), verifyOptions);
+      return payload;
     } catch {
       return null;
     }
@@ -141,7 +152,10 @@ export class OidcJwtVerifier {
       return this.cached;
     }
     this.refreshing ??= this.discover()
-      .catch(() => null)
+      .catch((err: unknown) => {
+        logProviderFailure("discovery", err);
+        return null;
+      })
       .then((fresh) => {
         this.refreshing = null;
         if (fresh) {
@@ -154,9 +168,9 @@ export class OidcJwtVerifier {
     return this.refreshing;
   }
 
-  private async discover(): Promise<CachedOidcContext | null> {
+  private async discover(): Promise<CachedOidcContext> {
     if (!this.oidc.authority) {
-      return null;
+      throw new Error("the authority is not configured");
     }
     const base = this.oidc.authority.replace(/\/+$/, "");
     const metadataUrl = this.oidc.metadataAddress?.trim();
@@ -165,22 +179,22 @@ export class OidcJwtVerifier {
       this.oidc.requireHttpsMetadata &&
       (!base.toLowerCase().startsWith("https://") || !discoveryUrl.toLowerCase().startsWith("https://"))
     ) {
-      return null;
+      throw new Error("RequireHttpsMetadata is on and the authority or metadata address is not https");
     }
 
     const discoveryResp = await fetch(discoveryUrl, { signal: AbortSignal.timeout(OIDC_DISCOVERY_TIMEOUT_MS) });
     if (!discoveryResp.ok) {
-      return null;
+      throw new Error(`the metadata request answered ${discoveryResp.status}`);
     }
     const discovery = (await discoveryResp.json()) as { issuer?: string; jwks_uri?: string };
     if (!discovery.jwks_uri || !discovery.issuer) {
-      return null;
+      throw new Error("the metadata has no issuer or jwks_uri");
     }
     if (
       this.oidc.requireHttpsMetadata &&
       !discovery.jwks_uri.toLowerCase().startsWith("https://")
     ) {
-      return null;
+      throw new Error("RequireHttpsMetadata is on and jwks_uri is not https");
     }
 
     // The key set keeps its own cache, so it is reused while the provider still points at the same URI.
@@ -201,7 +215,7 @@ export class OidcJwtVerifier {
 const NAME_IDENTIFIER_CLAIM = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier";
 
 /** The configured identity claim, then `sub`, `oid` and the name identifier claim, as .NET resolves it. */
-export function readSubject(claims: VerifiedJwtClaims, identityClaimType: string): string | null {
+export function readSubject(claims: JWTPayload, identityClaimType: string): string | null {
   for (const name of [identityClaimType, "sub", "oid", NAME_IDENTIFIER_CLAIM]) {
     const value = claims[name];
     if (typeof value === "string" && value.trim().length > 0) {
@@ -212,7 +226,7 @@ export function readSubject(claims: VerifiedJwtClaims, identityClaimType: string
 }
 
 export function extractExternalIdentity(
-  claims: VerifiedJwtClaims,
+  claims: JWTPayload,
   oidc: OidcConfig,
 ): ExternalIdentityInfo | null {
   const issuer = claims.iss;
@@ -258,7 +272,7 @@ export function extractExternalIdentity(
   };
 }
 
-export function readClaimString(claims: VerifiedJwtClaims, claimName: string): string | null {
+export function readClaimString(claims: JWTPayload, claimName: string): string | null {
   const val = claims[claimName];
   return typeof val === "string" && val.trim().length > 0 ? val.trim() : null;
 }

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Response
-from pydantic import ConfigDict, StrictStr
+from pydantic import StrictStr
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
@@ -70,7 +70,6 @@ class OrderCancelledDomainEventHandler:
 
 
 class CancelOrderRequest(RequestModel):
-    model_config = ConfigDict(populate_by_name=True)
     reason: StrictStr | None = None
 
 

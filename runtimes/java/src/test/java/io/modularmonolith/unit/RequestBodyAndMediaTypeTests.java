@@ -13,20 +13,19 @@ import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.common.web.GlobalRestExceptionHandler;
 import io.modularmonolith.common.web.MissingFieldDefaults;
-import java.io.ByteArrayInputStream;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpInputMessage;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.mock.http.MockHttpInputMessage;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -45,6 +44,11 @@ class RequestBodyAndMediaTypeTests {
         @GetMapping("/negotiated")
         public Map<String, String> negotiated() {
             return Map.of("status", "ok");
+        }
+
+        @GetMapping("/search")
+        public String search(@RequestParam String term) {
+            return term;
         }
 
         @GetMapping("/bug")
@@ -79,17 +83,7 @@ class RequestBodyAndMediaTypeTests {
     void aBodyWithoutContentLengthIsReadOnlyUpToTheCap() {
         byte[] oversized = ("{\"email\":\"" + "a".repeat(MissingFieldDefaults.MAX_BODY_BYTES) + "\"}")
                 .getBytes(StandardCharsets.UTF_8);
-        HttpInputMessage chunked = new HttpInputMessage() {
-            @Override
-            public InputStream getBody() {
-                return new ByteArrayInputStream(oversized);
-            }
-
-            @Override
-            public HttpHeaders getHeaders() {
-                return new HttpHeaders();
-            }
-        };
+        HttpInputMessage chunked = new MockHttpInputMessage(oversized);
         assertThrows(MissingFieldDefaults.RequestBodyTooLargeException.class,
                 () -> new MissingFieldDefaults(MAPPER).beforeBodyRead(chunked, null, EchoBody.class, null));
     }
@@ -106,6 +100,28 @@ class RequestBodyAndMediaTypeTests {
                         .content("{\"email\":\"a@b.c\"}"))
                 .andExpect(status().isOk())
                 .andExpect(content().contentType(MediaType.APPLICATION_JSON));
+    }
+
+    @Test
+    void textPostgresCannotStoreIsUnreadableInput() throws Exception {
+        MockMvc mvc = mvc();
+        for (String escape : new String[] {"\\u0000", "\\ud800"}) {
+            mvc.perform(post("/echo").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"email\":\"a" + escape + "\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors[0].code").value("Request.InvalidJson"));
+        }
+        mvc.perform(get("/search").param("term", "a\0"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].code").value("Request.InvalidJson"));
+        mvc.perform(get("/search").param("term", " ok ")).andExpect(content().string(" ok "));
+    }
+
+    @Test
+    void aFieldInTheWrongCaseCountsAsMissing() throws Exception {
+        mvc().perform(post("/echo").contentType(MediaType.APPLICATION_JSON).content("{\"Attempts\":5}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.attempts").value(0));
     }
 
     @Test

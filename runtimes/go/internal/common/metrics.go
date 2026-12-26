@@ -1,6 +1,8 @@
 package common
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,13 +49,11 @@ type histogramPoint struct {
 }
 
 // Metrics holds cumulative counters and histograms, exported as OTLP sums and histograms.
-// Observers report counters that already live elsewhere (the event bus counters) at export time.
 type Metrics struct {
 	mu         sync.Mutex
 	start      time.Time
 	counters   map[string]map[string]*counterPoint
 	histograms map[string]map[string]*histogramPoint
-	observers  []func(report func(name string, value int64, attrs map[string]string))
 }
 
 func NewMetrics() *Metrics {
@@ -65,13 +65,8 @@ func NewMetrics() *Metrics {
 }
 
 func attrKey(attrs map[string]string) string {
-	keys := make([]string, 0, len(attrs))
-	for k := range attrs {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 	var b strings.Builder
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(attrs)) {
 		b.WriteString(k)
 		b.WriteByte('=')
 		b.WriteString(attrs[k])
@@ -124,42 +119,15 @@ func (m *Metrics) Record(name string, value float64, attrs map[string]string) {
 	p.buckets[sort.SearchFloat64s(HTTPDurationBounds, value)]++
 }
 
-// Observe registers a callback that reports cumulative counter values at every export.
-func (m *Metrics) Observe(observer func(report func(name string, value int64, attrs map[string]string))) {
-	if m == nil {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.observers = append(m.observers, observer)
-}
-
 // collect renders every instrument as OTLP JSON metrics with cumulative temporality.
 func (m *Metrics) collect(now time.Time) []map[string]any {
-	m.mu.Lock()
-	observers := append([]func(func(string, int64, map[string]string)){}, m.observers...)
-	m.mu.Unlock()
-
-	observed := map[string][]counterPoint{}
-	for _, observe := range observers {
-		observe(func(name string, value int64, attrs map[string]string) {
-			observed[name] = append(observed[name], counterPoint{attrs: attrs, value: value})
-		})
-	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	start := strconv.FormatInt(m.start.UnixNano(), 10)
 	ts := strconv.FormatInt(now.UnixNano(), 10)
 
-	for name, points := range m.counters {
-		for _, p := range points {
-			observed[name] = append(observed[name], *p)
-		}
-	}
-
-	names := make([]string, 0, len(observed)+len(m.histograms))
-	for name := range observed {
+	names := make([]string, 0, len(m.counters)+len(m.histograms))
+	for name := range m.counters {
 		names = append(names, name)
 	}
 	for name := range m.histograms {
@@ -169,7 +137,7 @@ func (m *Metrics) collect(now time.Time) []map[string]any {
 
 	out := make([]map[string]any, 0, len(names))
 	for _, name := range names {
-		if points, ok := observed[name]; ok {
+		if points, ok := m.counters[name]; ok {
 			dataPoints := make([]map[string]any, 0, len(points))
 			for _, p := range points {
 				dataPoints = append(dataPoints, map[string]any{

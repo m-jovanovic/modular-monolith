@@ -6,7 +6,6 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import ConfigDict
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
@@ -77,7 +76,6 @@ class ProductPriceUpdatedDomainEventHandler:
 
 
 class UpdateProductPriceRequest(RequestModel):
-    model_config = ConfigDict(populate_by_name=True)
     unitPrice: JsonDecimal = Decimal("0")
 
 
@@ -87,8 +85,8 @@ def register_update_product_price_endpoint(
     @router.put("/api/catalog/products/{product_id}/price", status_code=204)
     async def update_product_price(
         product_id: UUID,
-        body: UpdateProductPriceRequest = Depends(exact_json_body(UpdateProductPriceRequest)),
         _auth: AuthContext = Depends(require_permission(CATALOG_MODIFY)),
+        body: UpdateProductPriceRequest = Depends(exact_json_body(UpdateProductPriceRequest)),
     ) -> Response:
         res = await handler(UpdateProductPriceCommand(product_id=product_id, unit_price=body.unitPrice))
         if res.is_failure:

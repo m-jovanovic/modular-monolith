@@ -18,12 +18,12 @@ public final class CatalogReadQueries {
         this.jdbc = jdbc;
         this.transactionTemplate = transactionTemplate;
     }
-    public List<CategoryRow> findAllCategories() {
+    public List<CategoryResponse> findAllCategories() {
         return jdbc.query(
                 "SELECT c.id, c.slug, c.name, c.description, COALESCE(p.product_count, 0) AS product_count, c.created_at_utc "
                         + "FROM catalog.categories c LEFT JOIN (SELECT category_id, COUNT(*)::int AS product_count "
                         + "FROM catalog.products GROUP BY category_id) p ON p.category_id = c.id ORDER BY c.name ASC",
-                (rs, n) -> new CategoryRow(
+                (rs, n) -> new CategoryResponse(
                         rs.getObject("id", UUID.class),
                         rs.getString("slug"),
                         rs.getString("name"),
@@ -77,12 +77,7 @@ public final class CatalogReadQueries {
 
         // The count and the page in one statement: one round trip and one snapshot. A page past the end still
         // returns the count row, with NULL product columns. The page is chosen before the category names are joined.
-        Object[] whereArgs = filters.args();
-        Object[] args = new Object[whereArgs.length * 2 + 2];
-        System.arraycopy(whereArgs, 0, args, 0, whereArgs.length);
-        System.arraycopy(whereArgs, 0, args, whereArgs.length, whereArgs.length);
-        args[args.length - 2] = pageSize;
-        args[args.length - 1] = (long) (page - 1) * pageSize;
+        Object[] args = filters.args(filters.args(pageSize, (long) (page - 1) * pageSize));
         int[] total = {0};
         List<ProductRow> items = new ArrayList<>();
         jdbc.query(

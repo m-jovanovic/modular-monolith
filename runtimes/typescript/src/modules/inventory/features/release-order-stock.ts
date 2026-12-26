@@ -2,7 +2,7 @@ import { InventoryDb } from "../database/inventory-db.js";
 import { type Clock, AppError } from "../../../common/kernel.js";
 import { type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
 import { Result } from "../../../common/domain/index.js";
-import type { StockItem, StockMovement } from "../domain/index.js";
+import type { StockMovement } from "../domain/index.js";
 import type { OrderCancellationAcceptedIntegrationEvent } from "../../shipments/contracts/index.js";
 
 export interface ReleaseOrderStockCommand {
@@ -30,20 +30,16 @@ export class ReleaseOrderStockCommandHandler {
       const utcNow = this.deps.clock();
       const lockedItems = await tx.getByProductIdsForUpdate(reservation.lines.map((line) => line.productId));
 
-      if (!reservation.markReleased(utcNow)) {
-        return Result.ok();
-      }
+      reservation.markReleased(utcNow);
 
-      const changedItems = new Set<StockItem>();
       const movements: StockMovement[] = [];
       for (const line of reservation.lines) {
         const stockItem = lockedItems.get(line.productId.toLowerCase());
         if (stockItem) {
           movements.push(stockItem.releaseReservation(line.quantity, command.orderNumber, utcNow));
-          changedItems.add(stockItem);
         }
       }
-      await tx.saveStock([...changedItems], movements);
+      await tx.saveStock([...lockedItems.values()], movements);
 
       await tx.updateReservation(reservation);
       return Result.ok();

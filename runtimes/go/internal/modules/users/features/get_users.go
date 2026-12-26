@@ -76,7 +76,10 @@ func (h *GetUsersHandler) Handle(ctx context.Context, query GetUsersQuery) (doma
 func GetUsersEndpoint(h *GetUsersHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		page, pageSize := web.PagingFromQuery(q)
+		page, pageSize, ok := web.PagingFromQuery(w, q)
+		if !ok {
+			return
+		}
 		res, err := h.Handle(r.Context(), GetUsersQuery{Search: q.Get("search"), Role: q.Get("role"), Status: q.Get("status"), Page: page, PageSize: pageSize})
 		if err != nil {
 			web.WriteUnexpectedError(w, err)

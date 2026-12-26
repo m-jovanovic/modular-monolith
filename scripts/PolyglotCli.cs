@@ -88,9 +88,16 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
     AddTarget("typescript", "runtimes/typescript/src/modules", "*.ts");
     AddTarget("python", "runtimes/python/modular_monolith/modules", "*.py");
     AddTarget("java", "runtimes/java/src/main/java/io/modularmonolith/modules", "*.java");
+    if (targets.Count == 0)
+    {
+        Console.Error.WriteLine($"No module sources found for runtime '{runtimeFilter}'. Choose all, dotnet, rust, go, typescript, python or java.");
+        return 1;
+    }
 
     Regex literalRegex = new("\"\"\"[\\s\\S]*?\"\"\"|`[\\s\\S]*?`|r#*\"[\\s\\S]*?\"#*|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"|'(?:\\\\.|[^'\\\\\\r\\n])*'", RegexOptions.Compiled, TimeSpan.FromSeconds(2));
     Regex sqlClauseRegex = new(@"\b(?:FROM|JOIN|INTO)\s+(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromSeconds(2));
+    // UPDATE [schema.]table [[AS] alias] SET, but not FOR UPDATE or ON CONFLICT DO UPDATE SET.
+    Regex sqlUpdateRegex = new(@"(?<!\b(?:FOR|KEY|DO)\s+)\bUPDATE\s+(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b(?:\s+(?:AS\s+)?[a-zA-Z_][a-zA-Z0-9_]*)?\s+SET\b", RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromSeconds(2));
     // The second and later tables of "FROM a, b".
     Regex sqlCommaTableRegex = new(@"(?<=\bFROM\s+[\w.]+(?:\s+(?:AS\s+)?\w+)?(?:\s*,\s*[\w.]+(?:\s+(?:AS\s+)?\w+)?)*\s*,\s*)(?!LATERAL\b)(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b(?!\s*\()", RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromSeconds(2));
     HashSet<string> ignoredTokens = new(StringComparer.OrdinalIgnoreCase)
@@ -106,7 +113,8 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
         foreach (string moduleDir in Directory.GetDirectories(modulesRoot))
         {
             string moduleName = Path.GetFileName(moduleDir);
-            string ownedSchema = ToSnakeCase(moduleName);
+            // A Java package has no underscores: customersupport owns the schema customer_support.
+            string ownedSchema = knownSchemas.FirstOrDefault(s => s.Replace("_", "", StringComparison.Ordinal) == moduleName) ?? ToSnakeCase(moduleName);
             knownSchemas.Add(ownedSchema);
 
             string[] files = Directory.GetFiles(moduleDir, pattern, SearchOption.AllDirectories)
@@ -130,12 +138,13 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
                 foreach (Match lit in literalRegex.Matches(content))
                 {
                     string val = lit.Value;
-                    if (!LooksLikeSql(val))
+                    IEnumerable<Match> clauses = sqlUpdateRegex.Matches(val);
+                    if (LooksLikeSql(val))
                     {
-                        continue;
+                        clauses = clauses.Concat(sqlClauseRegex.Matches(val)).Concat(sqlCommaTableRegex.Matches(val));
                     }
 
-                    foreach (Match clause in sqlClauseRegex.Matches(val).Concat(sqlCommaTableRegex.Matches(val)))
+                    foreach (Match clause in clauses)
                     {
                         string schema = clause.Groups["schema"].Value;
                         string table = clause.Groups["table"].Value;
@@ -257,13 +266,33 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
     string runtime = (ParseOption(cmdArgs, "--runtime") ?? "typescript").ToLowerInvariant();
     UTF8Encoding utf8 = new(false);
 
+    string? modulePath = runtime switch
+    {
+        "rust" => $"runtimes/rust/crates/modules/src/{schemaName}",
+        "go" => $"runtimes/go/internal/modules/{schemaName}",
+        "typescript" => $"runtimes/typescript/src/modules/{schemaName}",
+        "python" => $"runtimes/python/modular_monolith/modules/{schemaName}",
+        "java" => $"runtimes/java/src/main/java/io/modularmonolith/modules/{schemaName.Replace("_", "")}",
+        _ => null
+    };
+    if (modulePath is null)
+    {
+        Console.Error.WriteLine($"Unsupported runtime '{runtime}'. Choose rust, go, typescript, python, or java (use new-module.ps1/sh default for dotnet).");
+        return 1;
+    }
+
+    string modDir = Path.Combine(root, modulePath);
+    if (Directory.Exists(modDir))
+    {
+        Console.Error.WriteLine($"Error: Module directory already exists at {modulePath}");
+        return 1;
+    }
+
     switch (runtime)
     {
         case "rust":
             {
                 // One modular-monolith-modules crate; a module is a folder with contracts/, domain/, features/, database/ and a mod.rs root.
-                string modulesSrc = Path.Combine(root, "runtimes", "rust", "crates", "modules", "src");
-                string modDir = Path.Combine(modulesSrc, schemaName);
                 foreach (string part in new[] { "contracts", "domain", "features", "database" })
                 {
                     Directory.CreateDirectory(Path.Combine(modDir, part));
@@ -273,19 +302,18 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                     Path.Combine(modDir, "mod.rs"),
                     $"//! {moduleName} module root. Other modules may only use `contracts`.\n\npub mod contracts;\npub mod database;\npub mod domain;\npub mod features;\n\npub const SCHEMA_NAME: &str = \"{schemaName}\";\n",
                     utf8);
-                string libRs = Path.Combine(modulesSrc, "lib.rs");
+                string libRs = Path.Combine(root, "runtimes", "rust", "crates", "modules", "src", "lib.rs");
                 if (File.Exists(libRs) && !File.ReadAllText(libRs).Contains($"pub mod {schemaName};", StringComparison.Ordinal))
                 {
                     File.AppendAllText(libRs, $"pub mod {schemaName};\n", utf8);
                 }
                 Console.WriteLine($"Scaffolded Rust module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
-                PrintSchemaNextSteps(moduleName, schemaName, runtime);
+                PrintSchemaNextSteps(moduleName);
                 return 0;
             }
         case "go":
             {
                 // A module is contracts/domain/features/database packages plus module.go at the module root.
-                string modDir = Path.Combine(root, "runtimes", "go", "internal", "modules", schemaName);
                 string pkg = schemaName.Replace("_", "");
                 foreach (string part in new[] { "contracts", "domain", "features", "database" })
                 {
@@ -298,12 +326,11 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                     $"// Package {pkg} is the {moduleName} module root. Other modules may only import its contracts package.\npackage {pkg}\n\n// SchemaName is the PostgreSQL schema owned by this module.\nconst SchemaName = \"{schemaName}\"\n",
                     utf8);
                 Console.WriteLine($"Scaffolded Go module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
-                PrintSchemaNextSteps(moduleName, schemaName, runtime);
+                PrintSchemaNextSteps(moduleName);
                 return 0;
             }
         case "typescript":
             {
-                string modDir = Path.Combine(root, "runtimes", "typescript", "src", "modules", schemaName);
                 foreach (string folder in new[] { "contracts", "domain", "features", "database" })
                 {
                     Directory.CreateDirectory(Path.Combine(modDir, folder));
@@ -316,12 +343,11 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                     $"// {moduleName} module root: the only file (with contracts/) the host may import.\nexport {{ SCHEMA_NAME }} from \"./database/schema.js\";\n",
                     utf8);
                 Console.WriteLine($"Scaffolded TypeScript module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
-                PrintSchemaNextSteps(moduleName, schemaName, runtime);
+                PrintSchemaNextSteps(moduleName);
                 return 0;
             }
         case "python":
             {
-                string modDir = Path.Combine(root, "runtimes", "python", "modular_monolith", "modules", schemaName);
                 Directory.CreateDirectory(modDir);
                 foreach (string folder in new[] { "contracts", "domain", "features", "database" })
                 {
@@ -334,13 +360,12 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                     $"\"\"\"{moduleName} module root: the only package (with contracts) the host may import.\"\"\"\n\nfrom modular_monolith.modules.{schemaName}.database.schema import SCHEMA_NAME\n\n__all__ = [\"SCHEMA_NAME\"]\n",
                     utf8);
                 Console.WriteLine($"Scaffolded Python module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
-                PrintSchemaNextSteps(moduleName, schemaName, runtime);
+                PrintSchemaNextSteps(moduleName);
                 return 0;
             }
-        case "java":
+        default: // java
             {
                 string pkgSlug = schemaName.Replace("_", "");
-                string modDir = Path.Combine(root, "runtimes", "java", "src", "main", "java", "io", "modularmonolith", "modules", pkgSlug);
                 var folders = new (string Name, string Purpose)[]
                 {
                 ("contracts", "Integration events and read-only APIs other modules may depend on."),
@@ -362,32 +387,21 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                     $"package io.modularmonolith.modules.{pkgSlug};\n\n/** {moduleName} module root: the only class (with contracts) the host may use. */\npublic final class {moduleName}Module {{\n    public static final String SCHEMA = \"{schemaName}\";\n\n    private {moduleName}Module() {{\n    }}\n}}\n",
                     utf8);
                 Console.WriteLine($"Scaffolded Java module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
-                PrintSchemaNextSteps(moduleName, schemaName, runtime);
+                PrintSchemaNextSteps(moduleName);
                 return 0;
             }
-        default:
-            Console.Error.WriteLine($"Unsupported runtime '{runtime}'. Choose rust, go, typescript, python, or java (use new-module.ps1/sh default for dotnet).");
-            return 1;
     }
 }
 
 // The schema is not written by hand per runtime: the .NET module's single cumulative EF Core migration is the
 // source of truth, and scripts/SyncRuntimeSchemas.cs turns it into the SQL file every runtime applies.
-static void PrintSchemaNextSteps(string moduleName, string schemaName, string runtime)
+static void PrintSchemaNextSteps(string moduleName)
 {
-    string applier = runtime switch
-    {
-        "rust" => "database::apply_module_schema(pool, include_str!(\"database/schema.sql\"))",
-        "go" => "common.ApplyModuleSchema(ctx, pool, schemaDDL) over an embedded database/schema.sql",
-        "typescript" => "applyModuleSchema(pool, <SCHEMA>_SCHEMA_SQL) from database/schema-sql.ts",
-        "python" => "apply_module_schema(pool, load_module_schema(...))",
-        _ => "ModuleSchemaScript.apply(jdbc, \"db/" + schemaName + ".sql\")"
-    };
     Console.WriteLine("Next steps for the schema (one cumulative migration per module):");
-    Console.WriteLine($"  1. Model {moduleName} in .NET and add its only migration: dotnet ef migrations add InitialCreate --context {moduleName}DbContext");
-    Console.WriteLine("  2. Generate the runtime schema files: dotnet run scripts/SyncRuntimeSchemas.cs");
-    Console.WriteLine($"  3. Apply it at startup with {applier}.");
-    Console.WriteLine("  Later schema changes go into that same InitialCreate migration (remove it and add it again), never a second one.");
+    Console.WriteLine($"  1. Model {moduleName} in .NET with a {moduleName}DbContext.");
+    Console.WriteLine($"  2. Generate its migration and every runtime's schema file: dotnet run scripts/SyncRuntimeSchemas.cs -- --regenerate {moduleName}");
+    Console.WriteLine("  3. Apply the schema at startup as the Orders module does, in its database folder.");
+    Console.WriteLine("  Repeat step 2 after every schema change. Never add a second migration.");
 }
 
 static bool LooksLikeSql(string text) =>

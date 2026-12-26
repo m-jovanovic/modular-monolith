@@ -17,7 +17,6 @@ use modular_monolith_common::web::api_problem;
 use modular_monolith_common::web::parse_uuid_param;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::AuthOutcome;
-use modular_monolith_common::web::RawIdPath;
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -70,19 +69,13 @@ impl GetShipmentByIdHandler {
 pub(crate) async fn get_shipment_by_id(
     State(module): State<Arc<ShipmentsModule>>,
     auth: Option<Extension<AuthOutcome>>,
-    axum::extract::Path(raw_id): RawIdPath,
-) -> Response {
-    let principal = match require_permission(auth.as_ref().map(|e| &e.0), PERM_READ_SHIPMENTS) {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
+    axum::extract::Path(raw_id): axum::extract::Path<String>,
+) -> Result<Response, Response> {
+    let principal = require_permission(auth.as_ref().map(|e| &e.0), PERM_READ_SHIPMENTS)?;
     let owner = (!principal.has_permission(PERM_MANAGE_SHIPMENTS)).then_some(principal.user_id);
-    let id = match parse_uuid_param(&raw_id, "id") {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    match GetShipmentByIdHandler::handle(&module.pool, id, owner).await {
-        Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
-        Err(err) => api_problem(err),
-    }
+    let id = parse_uuid_param(&raw_id, "id")?;
+    let resp = GetShipmentByIdHandler::handle(&module.pool, id, owner)
+        .await
+        .map_err(api_problem)?;
+    Ok((StatusCode::OK, Json(resp)).into_response())
 }

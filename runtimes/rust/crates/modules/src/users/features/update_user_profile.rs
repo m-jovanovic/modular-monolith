@@ -102,12 +102,9 @@ pub(crate) async fn update_profile(
     State(module): State<Arc<UsersModule>>,
     auth: Option<Extension<AuthOutcome>>,
     ApiJson(req): ApiJson<UpdateProfileRequest>,
-) -> Response {
-    let principal = match require_permission(auth.as_ref().map(|e| &e.0), permissions::GET_USER) {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
-    match UpdateUserProfileHandler::handle(
+) -> Result<Response, Response> {
+    let principal = require_permission(auth.as_ref().map(|e| &e.0), permissions::GET_USER)?;
+    UpdateUserProfileHandler::handle(
         &module.db,
         &module.clock,
         UpdateUserProfileCommand {
@@ -117,10 +114,8 @@ pub(crate) async fn update_profile(
         },
     )
     .await
-    {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => api_problem(err),
-    }
+    .map_err(api_problem)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[cfg(test)]

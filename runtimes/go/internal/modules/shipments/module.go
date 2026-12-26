@@ -82,7 +82,6 @@ func New(
 	}
 }
 
-// MapEndpoints registers the shipments HTTP endpoints.
 func (m *Module) MapEndpoints(mux *web.Router, guard *auth.Guard) {
 	mux.Handle("GET /api/shipments", guard.RequirePermission(features.PermShipmentsRead, features.GetShipmentsEndpoint(m.getShipments)))
 	mux.Handle("GET /api/shipments/{id}", guard.RequirePermission(features.PermShipmentsRead, features.GetShipmentByIDEndpoint(m.getShipmentByID)))

@@ -107,8 +107,6 @@ async function findShipment(db: QueryRunner, whereClause: string, params: readon
 
 /** Reads and writes for one open `shipments` schema transaction. */
 export class ShipmentsTransaction {
-  private readonly schemaName = SHIPMENTS_SCHEMA;
-
   public constructor(
     private readonly tx: SchemaTransactionContext,
     private readonly wakeupSignal: OutboxWakeupSignal,
@@ -116,11 +114,6 @@ export class ShipmentsTransaction {
 
   public async lockOrder(orderId: string): Promise<void> {
     await this.tx.client.query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))", [orderId]);
-  }
-
-  public async isOrderCancelled(orderId: string): Promise<boolean> {
-    const result = await this.tx.client.query("SELECT 1 FROM shipments.cancelled_orders WHERE order_id = $1", [orderId]);
-    return result.rows.length > 0;
   }
 
   /**
@@ -143,7 +136,7 @@ export class ShipmentsTransaction {
    */
   public async recordAcceptedCancellation(cancellation: OrderCancellation): Promise<void> {
     await this.tx.client.query("INSERT INTO shipments.cancelled_orders (order_id) VALUES ($1) ON CONFLICT DO NOTHING", [cancellation.orderId]);
-    await insertOutboxMessages(this.tx, this.schemaName, [cancellation], this.wakeupSignal);
+    await insertOutboxMessages(this.tx, SHIPMENTS_SCHEMA, [cancellation], this.wakeupSignal);
   }
 
   public async getShipmentByOrderId(orderId: string): Promise<Shipment | null> {
@@ -195,7 +188,7 @@ export class ShipmentsTransaction {
       ],
     );
 
-    await insertOutboxMessages(this.tx, this.schemaName, [shipment], this.wakeupSignal);
+    await insertOutboxMessages(this.tx, SHIPMENTS_SCHEMA, [shipment], this.wakeupSignal);
   }
 
   /**
@@ -227,7 +220,7 @@ export class ShipmentsTransaction {
       return false;
     }
 
-    await insertOutboxMessages(this.tx, this.schemaName, [shipment], this.wakeupSignal);
+    await insertOutboxMessages(this.tx, SHIPMENTS_SCHEMA, [shipment], this.wakeupSignal);
     return true;
   }
 }

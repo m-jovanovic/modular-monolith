@@ -19,3 +19,4 @@ class OrderPlacedDomainEvent(DomainEvent):
     shipping_country: str
     shipping_postal_code: str
     items: tuple[OrderLineSnapshot, ...]
+    recipient_name: str | None = None

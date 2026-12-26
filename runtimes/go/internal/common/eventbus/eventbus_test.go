@@ -288,12 +288,14 @@ func TestRabbitMQBusDeliversAndDeadLetters(t *testing.T) {
 	delivered := make(chan uuid.UUID, 4)
 	recovered := make(chan uuid.UUID, 4)
 	var fixed atomic.Bool
+	var failures atomic.Int32
 	eventbus.Subscribe(subs, prefix+".ok", "OkHandler", func(_ context.Context, evt stockReserved) error {
 		delivered <- evt.ID
 		return nil
 	})
 	eventbus.Subscribe(subs, prefix+".fails", "FailingHandler", func(_ context.Context, evt stockReserved) error {
 		if !fixed.Load() {
+			failures.Add(1)
 			return errors.New("fails until it is fixed")
 		}
 		recovered <- evt.ID
@@ -355,7 +357,12 @@ func TestRabbitMQBusDeliversAndDeadLetters(t *testing.T) {
 	}
 	waitForDeadLetters(1)
 	redrive()
-	waitForDeadLetters(0)
+	// The queue is empty only for a moment, so wait for the second round of attempts instead.
+	for deadline := time.Now().Add(10 * time.Second); failures.Load() < 6; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the redriven message was not attempted again: %d failures", failures.Load())
+		}
+	}
 	waitForDeadLetters(1)
 	fixed.Store(true)
 	redrive()
@@ -1080,5 +1087,109 @@ func TestRabbitMQBusReconnectsAndHandlesTheInterruptedDeliveryAgain(t *testing.T
 	waitForPending(t, bus, queue, 0)
 	if dead := bus.DeadLetterCount(ctx, queue); dead != 0 {
 		t.Fatalf("expected no dead letters, got %d", dead)
+	}
+}
+
+// The broker can end one channel and keep the connection open: a consumer whose queue is deleted, or a publish to
+// an exchange that is gone. The bus must recover from both without a restart.
+func TestRabbitMQBusRecoversFromAClosedChannel(t *testing.T) {
+	brokerURL := os.Getenv("APP_TEST_RABBITMQ_URL")
+	if brokerURL == "" {
+		t.Skip("APP_TEST_RABBITMQ_URL not set")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	prefix := "go-test-" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
+	queue := prefix + ".channel"
+	handled := make(chan uuid.UUID, 16)
+	subs := eventbus.NewSubscriptions()
+	eventbus.Subscribe(subs, queue, "Handler", func(_ context.Context, evt stockReserved) error {
+		handled <- evt.ID
+		return nil
+	})
+	bus := eventbus.NewRabbitMQBus(eventbus.RabbitMQOptions{URL: brokerURL, Exchange: prefix + "-events"}, subs, eventbus.NewDispatcher(fastOptions(), nil), nil)
+	bus.Start(ctx)
+
+	conn, err := amqp.Dial(brokerURL)
+	if err != nil {
+		t.Fatalf("dial broker: %v", err)
+	}
+	defer conn.Close()
+	ch, err := conn.Channel()
+	if err != nil {
+		t.Fatalf("open channel: %v", err)
+	}
+	defer cleanupRabbitTopology(ch, prefix, []string{queue})
+
+	// Events published while the queue is missing are lost with it, so keep publishing until one arrives.
+	expectDelivery := func(what string) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); {
+			evt := newEvent()
+			if bus.Publish(ctx, evt) != nil {
+				continue
+			}
+			for timeout := time.After(time.Second); ; {
+				select {
+				case id := <-handled:
+					if id == evt.ID {
+						return
+					}
+					continue
+				case <-timeout:
+				}
+				break
+			}
+		}
+		t.Fatalf("%s: no event was handled", what)
+	}
+	expectDelivery("at start")
+	if _, err := ch.QueueDelete(queue, false, false, false); err != nil {
+		t.Fatalf("delete the queue: %v", err)
+	}
+	expectDelivery("after the queue was deleted")
+	if err := ch.ExchangeDelete(prefix+"-events", false, false); err != nil {
+		t.Fatalf("delete the exchange: %v", err)
+	}
+	if err := bus.Publish(ctx, newEvent()); err == nil {
+		t.Fatal("a publish to a missing exchange must fail")
+	}
+	expectDelivery("after the exchange was deleted")
+
+	// Asking about a missing queue does not hide the depth of the others.
+	if err := ch.PublishWithContext(ctx, "", queue+".dead-letter", false, false, amqp.Publishing{Body: []byte("{}")}); err != nil {
+		t.Fatalf("publish a dead letter: %v", err)
+	}
+	waitForQueueDepth(t, ch, queue+".dead-letter", 1)
+	if missing, dead := bus.DeadLetterCount(ctx, prefix+".missing"), bus.DeadLetterCount(ctx, queue); missing != 0 || dead != 1 {
+		t.Fatalf("expected 0 and 1 dead letters, got %d and %d", missing, dead)
+	}
+}
+
+func TestRabbitMQBusDoesNotBlockCallersWhileItConnects(t *testing.T) {
+	// The kernel accepts the connection, but nothing ever answers the handshake.
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer silent.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	subs := eventbus.NewSubscriptions()
+	eventbus.Subscribe(subs, "silent.ok", "Handler", func(context.Context, stockReserved) error { return nil })
+	dispatcher := eventbus.NewDispatcher(fastOptions(), nil)
+	bus := eventbus.NewRabbitMQBus(eventbus.RabbitMQOptions{URL: "amqp://guest:guest@" + silent.Addr().String() + "/", Exchange: "silent-events"}, subs, dispatcher, nil)
+	bus.Start(ctx)
+	time.Sleep(50 * time.Millisecond)
+
+	start := time.Now()
+	publishCtx, stop := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer stop()
+	if err := bus.Publish(publishCtx, newEvent()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected the caller's deadline, got %v", err)
+	}
+	eventbus.NewDiagnostics(bus, subs, dispatcher).Snapshot(ctx)
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("callers waited %s for the dial", elapsed)
 	}
 }

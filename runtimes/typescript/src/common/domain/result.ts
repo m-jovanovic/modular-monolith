@@ -24,7 +24,6 @@ export function isValidationError(error: DomainError): error is ValidationDomain
 }
 
 export const Errors = {
-  none: { code: "", description: "", type: ErrorType.Failure } as DomainError,
   nullValue: {
     code: "General.Null",
     description: "Null value was provided.",

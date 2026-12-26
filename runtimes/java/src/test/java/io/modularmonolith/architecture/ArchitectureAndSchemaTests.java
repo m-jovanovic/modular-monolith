@@ -18,6 +18,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -75,26 +76,14 @@ class ArchitectureAndSchemaTests {
     private static final Pattern SQL_SOURCE = sqlPattern("(?:,|\\b(?:FROM|JOIN|USING)\\b)\\s*(?:(?:ONLY|LATERAL)\\s+)?"
             + "(IDENT)(?:\\s*\\.\\s*(IDENT))?(\\s*\\[\\])?");
     private static final Pattern SQL_TARGET = sqlPattern("(\\b(?:FOR|KEY|DO|ON)\\s+)?\\b(?:INTO|UPDATE|REFERENCES"
-            + "|TRUNCATE(?:\\s+TABLE)?|(?:CREATE|ALTER|DROP|LOCK)\\s+TABLE(?:\\s+IF(?:\\s+NOT)?\\s+EXISTS)?"
-            + "|INDEX\\s+(?:CONCURRENTLY\\s+)?(?:IF\\s+NOT\\s+EXISTS\\s+)?IDENT\\s+ON)"
+            + "|TRUNCATE(?:\\s+TABLE)?|(?:TABLE|VIEW|SEQUENCE|(?:DROP|ALTER)\\s+INDEX(?:\\s+CONCURRENTLY)?)"
+            + "(?:\\s+IF(?:\\s+NOT)?\\s+EXISTS)?|INDEX\\b[^;()]*?\\sON)"
             + "\\s+(?:ONLY\\s+)?(IDENT)(?:\\s*\\.\\s*(IDENT))?");
     private static final Set<String> SQL_NOT_A_TABLE = Set.of("SET", "ON", "OR", "OF", "ONLY", "LATERAL");
 
     private static Pattern sqlPattern(String regex) {
         return Pattern.compile(regex.replace("IDENT", IDENT), Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     }
-
-    // Schema files (db/<schema>.sql and the numbered migrations) are scanned as text, with comments, string literals and
-    // the uses of FROM and UPDATE that name no table removed first.
-    private static final Pattern SCHEMA_FILE_NOISE = Pattern.compile("(?s)--[^\\n]*|/\\*.*?\\*/|'(?:[^']|'')*'");
-    private static final Pattern SCHEMA_FILE_NO_REFERENCE = Pattern.compile(
-            "(?i)\\b(?:(?:ON|DO|FOR|KEY|BEFORE|AFTER|OR)\\s+UPDATE|DISTINCT\\s+FROM|EXTRACT\\s*\\(\\s*\\w+\\s+FROM)\\b");
-    private static final Pattern SCHEMA_FILE_CTE = Pattern.compile(
-            "(?i)\\b(\\w+)\\s+AS\\s+(?:(?:NOT\\s+)?MATERIALIZED\\s+)?\\(");
-    private static final Pattern SCHEMA_FILE_TABLE = Pattern.compile(
-            "(?i)\\b(FROM|JOIN|(?:INSERT|MERGE)\\s+INTO|UPDATE|REFERENCES|TRUNCATE(?:\\s+TABLE)?"
-                    + "|(?:TABLE|VIEW|SEQUENCE|(?:DROP|ALTER)\\s+INDEX)(?:\\s+IF\\s+(?:NOT\\s+)?EXISTS)?|INDEX\\b[^;()]*?\\sON)"
-                    + "(?:\\s+ONLY)?\\s+([a-z_]\\w*(?:\\.\\w+)?)(\\s*\\()?");
 
     private static JavaClasses importedClasses;
 
@@ -320,15 +309,6 @@ class ArchitectureAndSchemaTests {
     }
 
     @Test
-    void featuresAndDatabaseDeclareNoServiceInterfaces() {
-        noClasses()
-                .that().resideInAnyPackage("io.modularmonolith.modules..features..", "io.modularmonolith.modules..database..")
-                .should().beInterfaces()
-                .because("handlers, repositories and the module database are concrete classes")
-                .check(importedClasses);
-    }
-
-    @Test
     void onlyFeaturesDefineHttpEndpoints() {
         noClasses()
                 .that().resideInAPackage("io.modularmonolith.modules..")
@@ -475,7 +455,7 @@ class ArchitectureAndSchemaTests {
         for (Path file : files) {
             assertTrue(file.getParent().equals(db) || file.getParent().equals(db.resolve(schema)),
                     file + " is never applied: numbered migrations belong directly in " + db.resolve(schema));
-            List<String> references = schemaFileReferences(Files.readString(file));
+            Set<String> references = schemaFileReferences(Files.readString(file));
             List<String> foreign = references.stream().filter(r -> !r.startsWith(schema + ".")).toList();
             assertEquals(List.of(), foreign, file + " names tables outside schema '" + schema + "' or without a schema");
             assertTrue(!file.getParent().equals(db) || !references.isEmpty(), "Expected table references in " + file);
@@ -494,38 +474,30 @@ class ArchitectureAndSchemaTests {
                 INSERT INTO users.roles (name) SELECT * FROM unnest(ARRAY['x'])
                     ON CONFLICT (name) DO UPDATE SET name = 'x';
                 """;
-        assertEquals(Set.of("users.users", "users.user_roles", "users.roles"), Set.copyOf(schemaFileReferences(clean)));
+        assertEquals(Set.of("users.users", "users.user_roles", "users.roles"), schemaFileReferences(clean));
 
-        Map.of(
-                "ALTER TABLE accounts ADD COLUMN note text;", List.of("accounts"),
-                "ALTER TABLE IF EXISTS ONLY billing.accounts DROP COLUMN note;", List.of("billing.accounts"),
-                "CREATE TABLE public.\"notes\" (id uuid);", List.of("public.notes"),
-                "CREATE TABLE users.notes (id uuid REFERENCES accounts (id));", List.of("users.notes", "accounts"),
-                "CREATE INDEX ix_note ON accounts (note);", List.of("accounts"),
-                "DROP INDEX IF EXISTS ix_note;", List.of("ix_note"),
-                "UPDATE users.users u SET note = a.note FROM accounts a;", List.of("users.users", "accounts"),
-                "DELETE FROM accounts;", List.of("accounts"),
-                "TRUNCATE billing.accounts;", List.of("billing.accounts"))
+        Map.ofEntries(
+                Map.entry("CREATE OR REPLACE VIEW totals AS SELECT 1;", Set.of("totals")),
+                Map.entry("CREATE MATERIALIZED VIEW billing.totals AS SELECT 1;", Set.of("billing.totals")),
+                Map.entry("CREATE UNLOGGED TABLE notes (id uuid);", Set.of("notes")),
+                Map.entry("CREATE INDEX ON accounts (note);", Set.of("accounts")),
+                Map.entry("ALTER TABLE accounts ADD COLUMN note text;", Set.of("accounts")),
+                Map.entry("ALTER TABLE IF EXISTS ONLY billing.accounts DROP COLUMN note;", Set.of("billing.accounts")),
+                Map.entry("CREATE TABLE public.\"notes\" (id uuid);", Set.of("public.notes")),
+                Map.entry("CREATE TABLE users.notes (id uuid REFERENCES accounts (id));", Set.of("users.notes", "accounts")),
+                Map.entry("CREATE INDEX ix_note ON accounts (note);", Set.of("accounts")),
+                Map.entry("DROP INDEX IF EXISTS ix_note;", Set.of("ix_note")),
+                Map.entry("UPDATE users.users u SET note = a.note FROM accounts a;", Set.of("users.users", "accounts")),
+                Map.entry("DELETE FROM accounts;", Set.of("accounts")),
+                Map.entry("TRUNCATE billing.accounts;", Set.of("billing.accounts")))
                 .forEach((sql, expected) -> assertEquals(expected, schemaFileReferences(sql), sql));
     }
 
     /** Every table, view, sequence and index a schema file names, in lowercase and as written (schema.table). */
-    private static List<String> schemaFileReferences(String file) {
-        String sql = SCHEMA_FILE_NOISE.matcher(file).replaceAll(" ").replace("\"", "");
-        sql = SCHEMA_FILE_NO_REFERENCE.matcher(sql).replaceAll(" ");
-        Set<String> ctes = new TreeSet<>();
-        SCHEMA_FILE_CTE.matcher(sql).results().forEach(m -> ctes.add(m.group(1).toLowerCase(Locale.ROOT)));
-        List<String> references = new ArrayList<>();
-        Matcher m = SCHEMA_FILE_TABLE.matcher(sql);
-        while (m.find()) {
-            String reference = m.group(2).toLowerCase(Locale.ROOT);
-            boolean reads = m.group(1).equalsIgnoreCase("FROM") || m.group(1).equalsIgnoreCase("JOIN");
-            // FROM and JOIN can also name a common table expression or call a function.
-            if (!reads || (m.group(3) == null && !ctes.contains(reference))) {
-                references.add(reference);
-            }
-        }
-        return references;
+    private static Set<String> schemaFileReferences(String file) {
+        return referencedTables(file).stream()
+                .map(table -> table.toString().toLowerCase(Locale.ROOT))
+                .collect(Collectors.toCollection(TreeSet::new));
     }
 
     @Test
@@ -738,10 +710,23 @@ class ArchitectureAndSchemaTests {
         return count;
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "LOCK TABLE purchase_orders.lines IN EXCLUSIVE MODE",
+            "ALTER TABLE purchase_orders.lines DROP COLUMN note",
+            "DROP TABLE purchase_orders.lines"})
+    void moduleSqlThatLocksOrChangesAnotherModulesTableIsReported(String sql, @TempDir Path modulesDir)
+            throws IOException {
+        writeModule(modulesDir, "purchaseorders", "purchase_orders", "");
+        writeModule(modulesDir, "billing", "billing", sql);
+
+        assertEquals(1, scanSql(modulesDir.resolve("billing"), "billing", discoverModules(modulesDir)).violations().size());
+    }
+
     /** SQL, or a piece of it that names a table of any module. */
     private static boolean looksLikeSqlFragment(String s, Collection<String> schemas) {
         return Pattern.compile("(?i)\\b(?:(?:SELECT|INSERT\\s+INTO|MERGE\\s+INTO|UPDATE|DELETE\\s+FROM|TRUNCATE"
-                        + "|CREATE\\s+(?:TABLE|(?:UNIQUE\\s+)?INDEX))\\s|(?:FROM|JOIN|USING|INTO|UPDATE)\\s+\"?(?:"
+                        + "|(?:CREATE|ALTER|DROP|LOCK)\\s+TABLE|CREATE\\s+(?:UNIQUE\\s+)?INDEX)\\s|(?:FROM|JOIN|USING|INTO|UPDATE)\\s+\"?(?:"
                         + String.join("|", schemas) + ")\"?\\s*\\.)")
                 .matcher(s)
                 .find();

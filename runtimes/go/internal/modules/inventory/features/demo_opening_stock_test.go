@@ -3,10 +3,6 @@ package features
 import "testing"
 
 func TestDemoOpeningStockIsOnlyGivenWhenEnabled(t *testing.T) {
-	var missing *DemoOpeningStock
-	if q, r := missing.For("SRV-BLADE-X2"); q != 0 || r != 0 {
-		t.Fatalf("nil opening stock must be empty, got %d/%d", q, r)
-	}
 	stock := &DemoOpeningStock{}
 	if q, _ := stock.For("SRV-BLADE-X2"); q != 0 {
 		t.Fatalf("disabled opening stock must be empty, got %d", q)

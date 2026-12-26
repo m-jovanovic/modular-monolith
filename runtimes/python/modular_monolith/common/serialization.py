@@ -1,9 +1,12 @@
 """JSON wire format shared by the outbox, the inbox and the RabbitMQ transport: camelCase keys,
-UUIDs and decimals as strings, ISO-8601 timestamps."""
+decimals as exact JSON numbers, UUIDs as strings, ISO-8601 timestamps."""
 
 from __future__ import annotations
 
 import dataclasses
+import json
+import re
+import secrets
 import types
 import typing
 from datetime import datetime
@@ -16,7 +19,7 @@ from uuid import UUID
 T = TypeVar("T")
 
 
-def _camel(name: str) -> str:
+def camel(name: str) -> str:
     first, *rest = name.split("_")
     return first + "".join(word.capitalize() for word in rest)
 
@@ -24,22 +27,51 @@ def _camel(name: str) -> str:
 @cache
 def _wire_fields(cls: type) -> tuple[tuple[str, str], ...]:
     """Each field of a dataclass with its camelCase key, worked out once per class."""
-    return tuple((f.name, _camel(f.name)) for f in dataclasses.fields(cls))
+    return tuple((f.name, camel(f.name)) for f in dataclasses.fields(cls))
 
 
 def encode(value: Any) -> Any:
-    """Turns an event dataclass (and nested contracts) into JSON-ready data with camelCase keys."""
+    """Turns an event dataclass (and nested contracts) into JSON-ready data with camelCase keys.
+    Decimals stay as they are: write the result with `to_json`."""
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return {key: encode(getattr(value, name)) for name, key in _wire_fields(type(value))}
     if isinstance(value, (list, tuple)):
         return [encode(item) for item in value]
     if isinstance(value, Enum):
         return value.value
-    if isinstance(value, UUID | Decimal):
+    if isinstance(value, UUID):
         return str(value)
     if isinstance(value, datetime):
         return value.isoformat()
     return value
+
+
+# A Decimal is first written as a string that carries this per-process token, then the quoted string is replaced by
+# the bare number. Text can never forge the token: it is random, and json.dumps escapes the NUL it starts with.
+_DECIMAL_TOKEN = f"\u0000{secrets.token_hex(8)}:"
+_DECIMAL_PLACEHOLDER = re.compile('"' + re.escape(json.dumps(_DECIMAL_TOKEN)[1:-1]) + r'(-?[0-9]+(?:\.[0-9]+)?)"')
+
+
+def _encode_decimal(value: object) -> str:
+    if isinstance(value, Decimal) and value.is_finite():
+        return _DECIMAL_TOKEN + format(value, "f")
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+# One encoder for every call: json.dumps builds a new one each time when it is given any option.
+_ENCODE_JSON = json.JSONEncoder(
+    ensure_ascii=False, allow_nan=False, separators=(",", ":"), default=_encode_decimal
+).encode
+
+
+def to_json(value: Any) -> str:
+    """JSON text with Decimal amounts as exact JSON numbers, never through a binary float."""
+    return _DECIMAL_PLACEHOLDER.sub(r"\1", _ENCODE_JSON(value))
+
+
+def from_json(text: str | bytes) -> Any:
+    """Reads JSON with its fractional numbers as exact Decimals."""
+    return json.loads(text, parse_float=Decimal)
 
 
 @cache

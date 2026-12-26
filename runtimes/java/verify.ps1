@@ -6,6 +6,7 @@ param(
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $MountPath = $ScriptDir -replace '\\', '/'
+$MavenImage = (Select-String -Path (Join-Path $ScriptDir "Dockerfile") -Pattern "^FROM (\S+)" | Select-Object -First 1).Matches[0].Groups[1].Value
 $HasLocalMvn = $null -ne (Get-Command mvn -ErrorAction SilentlyContinue)
 
 if ($Fast) {
@@ -24,12 +25,12 @@ if ($Fast) {
         }
     }
     else {
-        Write-Host "Local 'mvn' not found; executing inside Docker (maven:3.10.0-eclipse-temurin-27) with modular-monolith-m2-cache..." -ForegroundColor DarkGray
+        Write-Host "Local 'mvn' not found; executing inside Docker ($MavenImage) with modular-monolith-m2-cache..." -ForegroundColor DarkGray
         & docker run --rm `
             -v "${MountPath}:/workspace" `
             -v "modular-monolith-m2-cache:/root/.m2" `
             -w /workspace `
-            maven:3.10.0-eclipse-temurin-27 `
+            $MavenImage `
             mvn -B test
         if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
@@ -54,14 +55,11 @@ $PrevRabbitUrl = $env:APP_TEST_RABBITMQ_URL
 
 $PrevAppTestDbUrl = $env:APP_TEST_DATABASE_URL
 $PrevDatabaseUrl = $env:DATABASE_URL
-$PrevSpringUrl = $env:SPRING_DATASOURCE_URL
-$PrevSpringUser = $env:SPRING_DATASOURCE_USERNAME
-$PrevSpringPass = $env:SPRING_DATASOURCE_PASSWORD
 
 function Wait-PostgresReady {
     param([string]$ContainerName)
     for ($i = 0; $i -lt 60; $i++) {
-        & docker exec $ContainerName pg_isready -U modular_monolith -d modular_monolith 2>$null | Out-Null
+        & docker exec $ContainerName pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith 2>$null | Out-Null
         if ($LASTEXITCODE -eq 0) {
             return
         }
@@ -85,9 +83,9 @@ try {
     if ([string]::IsNullOrWhiteSpace($PrevRabbitUrl)) {
         Write-Host "Starting ephemeral RabbitMQ container ($RabbitContainer)..." -ForegroundColor DarkGray
         $RabbitArgs = if ($HasLocalMvn) { @("-p", "127.0.0.1:0:5672") } else { @("--network-alias", "rabbitmq") }
-        & docker run -d --rm --name $RabbitContainer @NetworkArgs @RabbitArgs rabbitmq:4.2-alpine | Out-Null
+        & docker run -d --rm --name $RabbitContainer @NetworkArgs @RabbitArgs rabbitmq:4.4-alpine | Out-Null
         if ($LASTEXITCODE -ne 0) {
-            throw "Failed to start rabbitmq:4.2-alpine container."
+            throw "Failed to start rabbitmq:4.4-alpine container."
         }
         $StartedRabbit = $true
         # Wait for AMQP without invoking Erlang as root while RabbitMQ is still creating its cookie.
@@ -133,9 +131,6 @@ try {
             $HostPort = $Matches[1]
             $env:APP_TEST_DATABASE_URL = "postgres://modular_monolith:modular_monolith_dev_password@127.0.0.1:$HostPort/modular_monolith"
             $env:DATABASE_URL = $env:APP_TEST_DATABASE_URL
-            $env:SPRING_DATASOURCE_URL = "jdbc:postgresql://127.0.0.1:$HostPort/modular_monolith"
-            $env:SPRING_DATASOURCE_USERNAME = "modular_monolith"
-            $env:SPRING_DATASOURCE_PASSWORD = "modular_monolith_dev_password"
         }
 
         Push-Location $ScriptDir
@@ -148,7 +143,7 @@ try {
         }
     }
     else {
-        Write-Host "Local 'mvn' not found; executing inside Docker (maven:3.10.0-eclipse-temurin-27) with modular-monolith-m2-cache..." -ForegroundColor DarkGray
+        Write-Host "Local 'mvn' not found; executing inside Docker ($MavenImage) with modular-monolith-m2-cache..." -ForegroundColor DarkGray
         if (-not $ExternalDbConfigured) {
             Write-Host "Starting ephemeral postgres:18-alpine container ($PgContainer) on network '$NetName'..." -ForegroundColor DarkGray
             & docker run -d --rm `
@@ -171,12 +166,10 @@ try {
                 -v "modular-monolith-m2-cache:/root/.m2" `
                 -w /workspace `
                 -e APP_TEST_RABBITMQ_URL `
+                -e APP_TEST_EVENT_BUS `
                 -e "APP_TEST_DATABASE_URL=postgres://modular_monolith:modular_monolith_dev_password@postgres:5432/modular_monolith" `
                 -e "DATABASE_URL=postgres://modular_monolith:modular_monolith_dev_password@postgres:5432/modular_monolith" `
-                -e "SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/modular_monolith" `
-                -e "SPRING_DATASOURCE_USERNAME=modular_monolith" `
-                -e "SPRING_DATASOURCE_PASSWORD=modular_monolith_dev_password" `
-                maven:3.10.0-eclipse-temurin-27 `
+                $MavenImage `
                 mvn -B verify
             $RunExitCode = $LASTEXITCODE
         }
@@ -193,11 +186,12 @@ try {
                 --add-host=host.docker.internal:host-gateway `
                 @NetworkArgs `
                 -e APP_TEST_RABBITMQ_URL `
+                -e APP_TEST_EVENT_BUS `
                 @DockerEnvArgs `
                 -v "${MountPath}:/workspace" `
                 -v "modular-monolith-m2-cache:/root/.m2" `
                 -w /workspace `
-                maven:3.10.0-eclipse-temurin-27 `
+                $MavenImage `
                 mvn -B verify
             $RunExitCode = $LASTEXITCODE
         }
@@ -216,9 +210,6 @@ finally {
     }
     $env:APP_TEST_DATABASE_URL = $PrevAppTestDbUrl
     $env:DATABASE_URL = $PrevDatabaseUrl
-    $env:SPRING_DATASOURCE_URL = $PrevSpringUrl
-    $env:SPRING_DATASOURCE_USERNAME = $PrevSpringUser
-    $env:SPRING_DATASOURCE_PASSWORD = $PrevSpringPass
 }
 
 if ($RunExitCode -ne 0) {

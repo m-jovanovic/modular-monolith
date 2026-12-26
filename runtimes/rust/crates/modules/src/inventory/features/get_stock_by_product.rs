@@ -10,7 +10,6 @@ use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::web::api_problem;
 use modular_monolith_common::web::parse_uuid_param;
-use modular_monolith_common::web::RawIdPath;
 use sqlx::PgPool;
 use sqlx::Row;
 use std::sync::Arc;
@@ -20,31 +19,7 @@ pub struct GetStockByProductHandler;
 
 impl GetStockByProductHandler {
     pub async fn handle(pool: &PgPool, product_id: Uuid) -> AppResult<StockItemResponse> {
-        query_get_stock_by_product(pool, product_id)
-            .await?
-            .ok_or_else(|| InventoryErrors::stock_item_not_found(product_id))
-    }
-}
-
-pub(crate) async fn get_stock_by_product(
-    State(module): State<Arc<InventoryModule>>,
-    axum::extract::Path(raw_product_id): RawIdPath,
-) -> Response {
-    let product_id = match parse_uuid_param(&raw_product_id, "productId") {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    match GetStockByProductHandler::handle(&module.pool, product_id).await {
-        Ok(item) => (StatusCode::OK, Json(item)).into_response(),
-        Err(err) => api_problem(err),
-    }
-}
-
-pub(crate) async fn query_get_stock_by_product(
-    pool: &PgPool,
-    product_id: Uuid,
-) -> AppResult<Option<StockItemResponse>> {
-    let row_opt = sqlx::query(
+        let row = sqlx::query(
         r#"SELECT
             s.id,
             s.product_id,
@@ -65,7 +40,20 @@ pub(crate) async fn query_get_stock_by_product(
     .await
     .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
 
-    Ok(row_opt.map(|r| map_stock_response(&r)))
+        row.map(|r| map_stock_response(&r))
+            .ok_or_else(|| InventoryErrors::stock_item_not_found(product_id))
+    }
+}
+
+pub(crate) async fn get_stock_by_product(
+    State(module): State<Arc<InventoryModule>>,
+    axum::extract::Path(raw_product_id): axum::extract::Path<String>,
+) -> Result<Response, Response> {
+    let product_id = parse_uuid_param(&raw_product_id, "productId")?;
+    let item = GetStockByProductHandler::handle(&module.pool, product_id)
+        .await
+        .map_err(api_problem)?;
+    Ok((StatusCode::OK, Json(item)).into_response())
 }
 
 pub(crate) fn map_stock_response(r: &sqlx::postgres::PgRow) -> StockItemResponse {

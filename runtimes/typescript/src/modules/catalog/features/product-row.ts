@@ -31,6 +31,10 @@ export interface ProductSqlRow extends Record<string, unknown> {
   updated_at_utc: Date | string;
 }
 
+/** The select list of a `ProductSqlRow`, for products `p` joined with their categories `c`. */
+export const PRODUCT_COLUMNS = `p.id, p.category_id, c.name AS category_name, p.sku, p.name, p.description, p.unit_price,
+  p.currency, p.weight_grams, p.status, p.created_at_utc, p.updated_at_utc`;
+
 export function mapProductRow(row: ProductSqlRow): ProductResponse {
   return {
     id: row.id,

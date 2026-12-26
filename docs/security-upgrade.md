@@ -25,9 +25,11 @@ A new installation has no administrator. Name one in the configuration before th
 
 The settings do nothing while an active user has the `Admin` role, so they can stay in place. Remove the password once the account works. A refusal, such as a weak password or an email registered with another password, is logged as an error and the API still starts. After that, the administrator assigns the other roles through the Users API.
 
-## Moving a native-runtime database to .NET
+## Moving a database with `schema_migrations` to .NET
 
-Check migration history in each of the five module schemas. EF tracks its migrations in `"__EFMigrationsHistory"`. A native runtime records versions in `schema_migrations`. On a database initialized by a native runtime, .NET can attempt the initial EF migration and fail with PostgreSQL error `42P07` on an existing table. An empty EF history table from an earlier startup attempt has the same effect. A native version marker alone is insufficient evidence to insert an EF history row.
+This applies only to databases from older versions of the template, where the Rust, Go, TypeScript, Python and Java runtimes recorded versions in `schema_migrations`. Every current runtime writes the same `"__EFMigrationsHistory"` rows as EF Core, so its database needs no move.
+
+Check migration history in each of the five module schemas. On a database with `schema_migrations`, .NET can attempt the initial EF migration and fail with PostgreSQL error `42P07` on an existing table. An empty EF history table from an earlier startup attempt has the same effect. A `schema_migrations` row alone is insufficient evidence to insert an EF history row.
 
 Use a fresh, EF-managed destination when the existing tables lack matching EF history. Rehearse on a backup with the actual source data and both release versions. The following commands use PostgreSQL 18 client tools and libpq connection service names `modular_monolith_source` and `modular_monolith_destination` for two separate databases.
 

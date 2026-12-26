@@ -1,8 +1,8 @@
 import { ShipmentsDb } from "../database/shipments-db.js";
-import { type Clock, isValidUuid, Validator } from "../../../common/kernel.js";
+import { type Clock, Validator } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, noContent, requirePermission, uuidParam } from "../../../common/web/api-results.js";
 import { SHIPMENTS_MANAGE_PERMISSION } from "./permissions.js";
 
 export interface MarkShipmentPackedCommand {
@@ -42,16 +42,11 @@ export function registerMarkShipmentPackedEndpoint(
   router.post(
     "/api/shipments/:id/pack",
     requirePermission(SHIPMENTS_MANAGE_PERMISSION),
+    uuidParam("id"),
     async (c) => {
       const id = c.req.param("id");
-      if (!isValidUuid(id)) {
-        return c.body(null, 404);
-      }
       const result = await deps.markPackedHandler.handle({ shipmentId: id });
-      if (result.isFailure) {
-        return resultProblemResponse(c, result);
-      }
-      return c.body(null, 204);
+      return noContent(c, result);
     },
   );
 }

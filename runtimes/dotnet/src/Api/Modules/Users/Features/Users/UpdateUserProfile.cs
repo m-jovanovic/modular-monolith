@@ -1,8 +1,5 @@
 using System.Security.Claims;
 using FluentValidation;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -36,13 +33,11 @@ internal sealed class UpdateUserProfileCommandHandler(
                     return Result.Failure(UserErrors.NotFound(command.UserId));
                 }
 
-                Result result = user.UpdateProfile(command.FirstName, command.LastName);
-                if (result.IsFailure || user.DomainEvents.Count == 0)
+                if (user.UpdateProfile(command.FirstName, command.LastName))
                 {
-                    return result;
+                    await db.UpdateProfileAsync(user, cancellationToken);
                 }
 
-                await db.UpdateProfileAsync(user, cancellationToken);
                 return Result.Success();
             },
             cancellationToken);
@@ -54,8 +49,8 @@ internal sealed class UpdateUserProfileCommandValidator : AbstractValidator<Upda
     public UpdateUserProfileCommandValidator()
     {
         RuleFor(c => c.UserId).NotEmpty();
-        RuleFor(c => c.FirstName).NotEmpty().MaximumLength(100);
-        RuleFor(c => c.LastName).NotEmpty().MaximumLength(100);
+        RuleFor(c => c.FirstName).NotEmpty().MaxCodePoints(100);
+        RuleFor(c => c.LastName).NotEmpty().MaxCodePoints(100);
     }
 }
 

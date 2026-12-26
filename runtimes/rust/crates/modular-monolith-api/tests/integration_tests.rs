@@ -96,13 +96,14 @@ struct TestDatabase {
 
 impl TestDatabase {
     /// Creates `<APP_TEST_DATABASE_URL's database>_<name>`, replacing what an earlier run left there.
-    /// `None` when no test server is configured.
-    async fn create(name: &str) -> Option<Self> {
+    /// Panics when no test server is configured.
+    async fn create(name: &str) -> Self {
         static SLOTS: OnceCell<Semaphore> = OnceCell::const_new();
 
         let server_url = env::var("APP_TEST_DATABASE_URL")
             .ok()
-            .filter(|url| !url.trim().is_empty())?;
+            .filter(|url| !url.trim().is_empty())
+            .expect("APP_TEST_DATABASE_URL is not set");
         let mut url = reqwest::Url::parse(server_url.trim())
             .expect("APP_TEST_DATABASE_URL is a postgres:// URL");
         let slots = SLOTS
@@ -126,10 +127,10 @@ impl TestDatabase {
         server.close().await;
 
         url.set_path(&database);
-        Some(Self {
+        Self {
             url: url.into(),
             _slot: slot,
-        })
+        }
     }
 }
 
@@ -303,10 +304,9 @@ async fn poll_order_status(
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
-    let Some(db) = TestDatabase::create("e2e").await else {
-        return;
-    };
+    let db = TestDatabase::create("e2e").await;
     let db_url = db.url.clone();
 
     // Spin up local mock OTLP collector to exercise OtlpHttpExporter + all SpanSink branches
@@ -2126,10 +2126,9 @@ async fn spawn_mock_oidc_idp() -> (
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay() {
-    let Some(db) = TestDatabase::create("oidc").await else {
-        return;
-    };
+    let db = TestDatabase::create("oidc").await;
     let db_url = db.url.clone();
 
     let (idp_issuer, idp_key, idp_kid, idp_handle) = spawn_mock_oidc_idp().await;
@@ -2386,10 +2385,9 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
-    let Some(db) = TestDatabase::create("module_tx").await else {
-        return;
-    };
+    let db = TestDatabase::create("module_tx").await;
     let db_url = db.url.clone();
 
     let mut cfg = default_test_config(db_url.clone());
@@ -3087,12 +3085,11 @@ async fn call_system(
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn operators_can_list_and_recover_failed_events_over_http() {
     use reqwest::Method;
 
-    let Some(db) = TestDatabase::create("failed_events").await else {
-        return;
-    };
+    let db = TestDatabase::create("failed_events").await;
     let db_url = db.url.clone();
     let mut cfg = default_test_config(db_url);
     // A dead letter whose handler can never succeed, on the transport without a broker queue.
@@ -3302,12 +3299,11 @@ async fn wait_until_processed(pool: &sqlx::PgPool, ids: &[Uuid]) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn outbox_workers_of_one_module_dispatch_in_parallel_and_each_message_once() {
     const WORKERS: usize = 4;
     const MESSAGES: usize = 200;
-    let Some(db) = TestDatabase::create("outbox_workers").await else {
-        return;
-    };
+    let db = TestDatabase::create("outbox_workers").await;
     let db_url = db.url.clone();
     let mut cfg = default_test_config(db_url);
     // More than the pool allows: the host starts six workers per module instead (64 / (2 * 5)).
@@ -3396,12 +3392,11 @@ async fn outbox_workers_of_one_module_dispatch_in_parallel_and_each_message_once
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn one_outbox_worker_dispatches_several_messages_at_once_and_retries_only_the_failed_one() {
     const MESSAGES: usize = 60;
     const CONCURRENCY: usize = 3;
-    let Some(db) = TestDatabase::create("outbox_concurrency").await else {
-        return;
-    };
+    let db = TestDatabase::create("outbox_concurrency").await;
     let db_url = db.url.clone();
     let app = app_with_idle_users_outbox(default_test_config(db_url)).await;
 
@@ -3507,12 +3502,11 @@ async fn one_outbox_worker_dispatches_several_messages_at_once_and_retries_only_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn one_outbox_worker_and_one_consumer_handle_events_in_outbox_order() {
     // More than two batches.
     const MESSAGES: usize = 60;
-    let Some(db) = TestDatabase::create("outbox_order").await else {
-        return;
-    };
+    let db = TestDatabase::create("outbox_order").await;
     let db_url = db.url.clone();
     let app = app_with_idle_users_outbox(default_test_config(db_url)).await;
 

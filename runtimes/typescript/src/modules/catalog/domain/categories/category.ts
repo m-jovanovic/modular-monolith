@@ -56,6 +56,6 @@ export class Category extends Entity {
   }
 
   public static rehydrate(props: CategoryProps): Category {
-    return new Category({ ...props });
+    return new Category(props);
   }
 }
