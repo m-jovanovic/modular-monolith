@@ -364,10 +364,12 @@ func (b *RabbitMQBus) Redrive(ctx context.Context, subscription string) (int, er
 	if err != nil {
 		return 0, err
 	}
-	// A copy published to a missing queue would be confirmed and lost.
-	if _, err := ch.QueueDeclarePassive(subscription, true, false, false, false, nil); err != nil {
+	// With no copies to route, still report a missing destination.
+	if queue.Messages == 0 {
+		_, err := ch.QueueDeclarePassive(subscription, true, false, false, false, nil)
 		return 0, err
 	}
+	returns := ch.NotifyReturn(make(chan amqp.Return, 1))
 	moved := 0
 	// Only what is there now: a message that fails again comes back to this queue.
 	for range queue.Messages {
@@ -382,7 +384,7 @@ func (b *RabbitMQBus) Redrive(ctx context.Context, subscription string) (int, er
 		if traceParent, ok := d.Headers["traceparent"]; ok {
 			headers["traceparent"] = traceParent
 		}
-		confirm, err := ch.PublishWithDeferredConfirmWithContext(ctx, "", subscription, false, false, amqp.Publishing{
+		confirm, err := ch.PublishWithDeferredConfirmWithContext(ctx, "", subscription, true, false, amqp.Publishing{
 			MessageId:    d.MessageId,
 			Type:         d.Type,
 			ContentType:  d.ContentType,
@@ -400,6 +402,16 @@ func (b *RabbitMQBus) Redrive(ctx context.Context, subscription string) (int, er
 		}
 		if !acked {
 			return moved, fmt.Errorf("RabbitMQ rejected dead letter %s", d.MessageId)
+		}
+		// A mandatory publish can be returned and then confirmed. This channel has only one
+		// outstanding copy, so any return was queued before its confirm and belongs to it.
+		select {
+		case returned, ok := <-returns:
+			if !ok {
+				return moved, amqp.ErrClosed
+			}
+			return moved, fmt.Errorf("RabbitMQ could not route dead letter to %s: %s", subscription, returned.ReplyText)
+		default:
 		}
 		if err := d.Ack(false); err != nil {
 			return moved, err

@@ -415,14 +415,26 @@ func TestRabbitMQBusDeliversAndDeadLetters(t *testing.T) {
 		t.Fatalf("declare %s: %v", orphans, err)
 	}
 	defer func() { _, _ = ch.QueueDelete(orphans, false, false, false) }()
-	if err := ch.PublishWithContext(ctx, "", orphans, false, false, amqp.Publishing{Body: []byte("{}")}); err != nil {
+	if _, err := bus.Redrive(ctx, prefix+".orphan"); err == nil {
+		t.Fatal("a missing destination must be reported even for an empty dead-letter queue")
+	}
+	if _, err := ch.QueueDeclare(prefix+".orphan", true, false, false, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := ch.PublishWithContext(ctx, "", orphans, false, false, amqp.Publishing{MessageId: "orphan", Body: []byte("{}")}); err != nil {
 		t.Fatalf("publish an orphan: %v", err)
+	}
+	if _, err := ch.QueueDelete(prefix+".orphan", false, false, false); err != nil {
+		t.Fatal(err)
 	}
 	if moved, err := bus.Redrive(ctx, prefix+".orphan"); moved != 0 || err == nil {
 		t.Fatalf("expected a missing queue to be reported, moved %d (%v)", moved, err)
 	}
 	if q, err := ch.QueueDeclarePassive(orphans, true, false, false, false, nil); err != nil || q.Messages != 1 {
 		t.Fatalf("the orphan must still be there: %+v (%v)", q, err)
+	}
+	if d, ok, err := ch.Get(orphans, true); err != nil || !ok || !d.Redelivered || d.MessageId != "orphan" {
+		t.Fatalf("expected the original to be requeued after the copy was returned: %+v (%v)", d, err)
 	}
 	if err := bus.Publish(ctx, nil); err == nil {
 		t.Fatal("expected a nil event to be rejected")

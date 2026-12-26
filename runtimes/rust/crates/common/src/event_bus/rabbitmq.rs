@@ -13,7 +13,9 @@ use lapin::options::{
 };
 use lapin::types::{AMQPValue, FieldTable, LongString, ShortString};
 use lapin::uri::AMQPUri;
-use lapin::{BasicProperties, Channel, Connection, ConnectionProperties, ExchangeKind};
+use lapin::{
+    BasicProperties, Channel, Confirmation, Connection, ConnectionProperties, ExchangeKind,
+};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -387,10 +389,18 @@ async fn move_dead_letters(
     let depth = existing_queue_depth(channel, &source)
         .await
         .map_err(|e| e.to_string())?;
-    // A copy published to a missing queue would be confirmed and lost.
-    existing_queue_depth(channel, subscription_name)
-        .await
-        .map_err(|e| e.to_string())?;
+    // With no copies to route, still report a missing destination.
+    if depth == 0 {
+        existing_queue_depth(channel, subscription_name)
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    // A queue can disappear between copies. A mandatory publish attaches any return to its confirm.
+    let mandatory = BasicPublishOptions {
+        mandatory: true,
+        ..BasicPublishOptions::default()
+    };
     // Only what is there now: a message that fails again comes back to this queue.
     for _ in 0..depth {
         let Some(message) = channel
@@ -405,7 +415,7 @@ async fn move_dead_letters(
             .basic_publish(
                 "".into(),
                 subscription_name.into(),
-                BasicPublishOptions::default(),
+                mandatory,
                 &delivery.data,
                 redriven_properties(&delivery.properties),
             )
@@ -413,8 +423,10 @@ async fn move_dead_letters(
             .map_err(|e| e.to_string())?
             .await
             .map_err(|e| e.to_string())?;
-        if confirmation.is_nack() {
-            return Err("RabbitMQ rejected the copy of a dead letter.".into());
+        if !matches!(confirmation, Confirmation::Ack(None)) {
+            return Err(format!(
+                "RabbitMQ did not confirm a routed copy to {subscription_name}."
+            ));
         }
         let acked = delivery
             .acker
@@ -696,6 +708,94 @@ mod broker_tests {
                 "the queue was not consumed again"
             );
         }
+        bus.stop().await;
+    }
+
+    fn test_bus(exchange: &str, subscriptions: Arc<Subscriptions>) -> RabbitMqEventBus {
+        let connection_string =
+            std::env::var("APP_TEST_RABBITMQ_URL").expect("APP_TEST_RABBITMQ_URL is set");
+        RabbitMqEventBus::new(
+            RabbitMqOptions {
+                connection_string,
+                exchange: exchange.into(),
+            },
+            subscriptions,
+            Arc::new(SubscriptionDispatcher::new(Default::default(), None)),
+            2,
+        )
+    }
+
+    async fn cleanup(channel: &Channel, exchange: &str, queues: &[&str]) {
+        for name in queues {
+            channel
+                .queue_delete((*name).into(), Default::default())
+                .await
+                .unwrap();
+        }
+        for name in [exchange, &format!("{exchange}.dead-letter")] {
+            channel
+                .exchange_delete(name.into(), Default::default())
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs APP_TEST_RABBITMQ_URL"]
+    async fn redrive_requeues_the_original_when_a_confirmed_copy_is_returned() {
+        let name = format!("test-{}.orphan", Uuid::now_v7());
+        let bus = test_bus(&name, Arc::new(Subscriptions::default()));
+        bus.inner.connect().await.unwrap();
+        let channel = bus.inner.publish_channel(Duration::ZERO).await.unwrap();
+        let source = dead_letter_queue(&name);
+        channel
+            .queue_declare(
+                source.as_str().into(),
+                QueueDeclareOptions::durable(),
+                FieldTable::default(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            bus.redrive(&name).await.is_err(),
+            "empty source, missing destination"
+        );
+        channel
+            .queue_declare(
+                name.as_str().into(),
+                QueueDeclareOptions::durable(),
+                FieldTable::default(),
+            )
+            .await
+            .unwrap();
+        channel
+            .basic_publish(
+                "".into(),
+                source.as_str().into(),
+                BasicPublishOptions::default(),
+                b"orphan",
+                BasicProperties::default(),
+            )
+            .await
+            .unwrap()
+            .await
+            .unwrap();
+        channel
+            .queue_delete(name.as_str().into(), Default::default())
+            .await
+            .unwrap();
+
+        let error = bus.redrive(&name).await.unwrap_err();
+        assert_eq!(error.code, "EventBus.RedriveFailed");
+        assert_eq!(bus.dead_letter_count(&name).await, 1);
+        let original = channel
+            .basic_get(source.as_str().into(), BasicGetOptions::default())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(original.delivery.redelivered);
+        assert_eq!(original.delivery.data, b"orphan");
+        cleanup(&channel, &name, &[&source]).await;
         bus.stop().await;
     }
 }
