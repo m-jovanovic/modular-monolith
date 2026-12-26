@@ -14,14 +14,12 @@ services:
     volumes:
       - modular-monolith-postgres-data:/var/lib/postgresql
     healthcheck:
-      # Docker waits a whole interval before the first check. The server that creates the database only answers on the
-      # socket, so the check asks over TCP.
+      # The API waits for this, and Docker waits a whole interval before the first check. The server that creates the
+      # database only answers on the socket, so the check asks over TCP.
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-modular_monolith} -d ${POSTGRES_DB:-modular_monolith}"]
-      interval: 3s
+      interval: 1s
       timeout: 3s
-      retries: 20
-      start_period: 60s
-      start_interval: 200ms
+      retries: 60
 
   otel-lgtm:
     image: grafana/otel-lgtm:latest
@@ -121,11 +119,9 @@ services:
       - "127.0.0.1:${API_PORT:-5000}:8080"
     healthcheck:
       test: ["CMD", "traefik", "healthcheck", "--ping"]
-      interval: 5s
+      interval: 2s
       timeout: 3s
-      retries: 10
-      start_period: 60s
-      start_interval: 200ms
+      retries: 25
 
   rabbitmq:
     image: rabbitmq:4.4-management-alpine
