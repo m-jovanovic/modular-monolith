@@ -61,7 +61,8 @@ public sealed class PasswordHasherTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => PasswordHasher.RunAsync<bool>(
             oneThread, () => throw new InvalidOperationException(), CancellationToken.None));
 
-        Assert.True(await PasswordHasher.RunAsync(oneThread, () => true, CancellationToken.None));
+        Assert.False(await PasswordHasher.RunAsync(
+            oneThread, () => Thread.CurrentThread.IsThreadPoolThread, CancellationToken.None));
     }
 
     [Fact]

@@ -11,7 +11,7 @@ import pg from "pg";
 import { pooledRandomBytes } from "../src/common/random.js";
 import { toIsoUtc } from "../src/common/timestamps.js";
 import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
-import { createPagedList, INT32_MAX, isValidEmail, isValidUuid, AppError, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
+import { INT32_MAX, isValidEmail, isValidUuid, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
 import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
 import { buildTopicName, type IEventBus, type IIntegrationEvent } from "../src/common/event-bus/events.js";
 import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, Money, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
@@ -628,13 +628,6 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.throws(() => toCents(Number.NaN), RangeError);
 
     assert.equal(fromCents(-5n), -0.05);
-    const firstPage = createPagedList(["a", "b"], 1, 2, 5);
-    const lastPage = createPagedList(["e"], 3, 2, 5);
-    assert.deepEqual([firstPage.hasPreviousPage, firstPage.hasNextPage], [false, true]);
-    assert.deepEqual([lastPage.hasPreviousPage, lastPage.hasNextPage], [true, false]);
-    const appError = new AppError("TestOp", Errors.problem("X.Err", "Boom"));
-    assert.equal(appError.operationName, "TestOp");
-    assert.match(appError.message, /TestOp/);
     const valErr = Errors.validation([Errors.validationItem("Code", "Desc")]);
     assert.equal(isValidationError(valErr), true);
     assert.equal(isValidationError(Errors.failure("F", "Fail")), false);

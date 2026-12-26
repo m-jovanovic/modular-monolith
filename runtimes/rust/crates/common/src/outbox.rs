@@ -687,7 +687,7 @@ mod tests {
 
         let outcome = processor.dispatch(&message, None).await;
         let error = outcome.result.unwrap_err();
-        assert!(error.contains("Outbox.Deserialize"));
+        assert!(error.starts_with("Outbox.Deserialize: "));
         assert!(outcome.handlers_that_ran.is_empty());
         let spans = sink.recorded();
         let span = &spans[0];

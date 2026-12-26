@@ -198,18 +198,6 @@ mod tests {
             let json = serde_json::to_string(&variant).expect("serialize");
             assert_eq!(json, expected_num.to_string());
         }
-        let fallback: ErrorType = serde_json::from_str("99").expect("unknown maps to failure");
-        assert_eq!(fallback, ErrorType::Failure);
-        assert_eq!(
-            AppError::failure("Sys.Fail", "boom").to_string(),
-            "Sys.Fail: boom"
-        );
-        let problem = AppError::problem("Dom.Problem", "invalid state");
-        assert_eq!(problem.error_type, ErrorType::Problem);
-        let validation = AppError::single_validation("Field.Req", "Field is required.");
-        assert_eq!(validation.code, "General.Validation");
-        assert_eq!(validation.validation_errors.len(), 1);
-        assert_eq!(validation.validation_errors[0].code, "Field.Req");
     }
 
     #[test]

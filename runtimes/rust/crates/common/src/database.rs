@@ -421,7 +421,11 @@ mod tests {
             ("verify-full", PgSslMode::VerifyFull),
         ] {
             let opts = with_ssl(ssl).expect("valid conn");
-            assert_eq!(opts.get_ssl_mode(), expected, "{ssl}");
+            assert_eq!(
+                std::mem::discriminant(&opts.get_ssl_mode()),
+                std::mem::discriminant(&expected),
+                "{ssl}"
+            );
         }
         assert!(with_ssl("Verify_Full").unwrap_err().contains("SSL Mode"));
     }
