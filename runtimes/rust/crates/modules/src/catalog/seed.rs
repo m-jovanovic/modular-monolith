@@ -93,19 +93,24 @@ impl CatalogModule {
     /// Seeds the demo B2B catalog. What is already there stays as it is, so the next start completes a
     /// seed that was interrupted.
     pub async fn seed_demo_catalog(&self) -> AppResult<()> {
-        let existing = GetCategoriesHandler::handle(&self.pool).await?;
-
         for &(slug, name, description, products) in DEMO_CATALOG {
-            let category_id = match existing.iter().find(|c| c.slug == slug) {
-                Some(category) => category.id,
-                None => {
-                    let cmd = CreateCategoryCommand {
-                        slug: slug.into(),
-                        name: name.into(),
-                        description: description.into(),
-                    };
-                    CreateCategoryHandler::handle(&self.db, &self.clock, cmd).await?
+            let cmd = CreateCategoryCommand {
+                slug: slug.into(),
+                name: name.into(),
+                description: description.into(),
+            };
+            let category_id = match CreateCategoryHandler::handle(&self.db, &self.clock, cmd).await
+            {
+                Ok(id) => id,
+                Err(error) if error.code == "Catalog.CategorySlugExists" => {
+                    GetCategoriesHandler::handle(&self.pool)
+                        .await?
+                        .into_iter()
+                        .find(|c| c.slug == slug)
+                        .ok_or(error)?
+                        .id
                 }
+                Err(error) => return Err(error),
             };
             for &(sku, name, description, cents, weight_grams, publish_immediately) in products {
                 let cmd = CreateProductCommand {
