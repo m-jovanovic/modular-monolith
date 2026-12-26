@@ -16,10 +16,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
@@ -45,6 +50,20 @@ public final class OutboxProcessor implements AutoCloseable {
     private static final Duration FALLBACK_POLL = Duration.ofSeconds(2);
     private static final int RETENTION_BATCH_SIZE = 1000;
     private static final Duration RETENTION_INTERVAL = Duration.ofHours(1);
+    /**
+     * A worker waits this long for a message, and then leaves it to finish on its own, so one slow subscriber does
+     * not hold up the module's other events. While any message is left, something is slow and the wait is short.
+     */
+    private static final Duration PATIENCE = Duration.ofSeconds(1);
+    private static final Duration SHORT_PATIENCE = Duration.ofMillis(25);
+    /** Bounds the messages that finish on their own, per module. At the limit the workers wait again. */
+    private static final int MAX_LEFT = 1000;
+    /**
+     * No other worker claims a left message during its lease, which is renewed until the message is finished. If
+     * the process dies, the message is dispatched again when the lease ends.
+     */
+    private static final int LEASE_SECONDS = 30;
+    private static final Duration LEASE_INTERVAL = Duration.ofSeconds(10);
 
     private record OutboxRow(UUID id, String type, String content, String traceParent, Instant occurredOnUtc,
             int attemptCount) {
@@ -69,6 +88,8 @@ public final class OutboxProcessor implements AutoCloseable {
     private final List<String> purgeStatements;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final List<Thread> workerThreads = new ArrayList<>();
+    /** The messages that finish on their own. */
+    private final Set<Future<DispatchOutcome>> left = ConcurrentHashMap.newKeySet();
 
     public OutboxProcessor(
             String schema,
@@ -214,7 +235,11 @@ public final class OutboxProcessor implements AutoCloseable {
             // More rows are probably waiting: let one more idle worker claim the next batch meanwhile.
             wakeupSignal.pulse();
         }
-        completeBatch(dispatchAll(rows, handledBefore(rows)));
+        List<UUID> leftIds = Collections.synchronizedList(new ArrayList<>());
+        completeBatch(dispatchAll(rows, handledBefore(rows), leftIds));
+        if (!leftIds.isEmpty()) {
+            lease(leftIds);
+        }
         return rows.size();
     }
 
@@ -240,9 +265,10 @@ public final class OutboxProcessor implements AutoCloseable {
     /**
      * Starts the messages in claim order with at most {@code dispatchConcurrency} of them in flight, so 1 finishes
      * each message before it starts the next. The handlers run on their own virtual threads, outside this batch's
-     * transaction.
+     * transaction. Adds the messages it left to {@code leftIds}.
      */
-    private List<DispatchOutcome> dispatchAll(List<OutboxRow> rows, Map<UUID, Set<String>> handledBefore) {
+    private List<DispatchOutcome> dispatchAll(
+            List<OutboxRow> rows, Map<UUID, Set<String>> handledBefore, List<UUID> leftIds) {
         if (rows.isEmpty()) {
             return List.of();
         }
@@ -251,7 +277,12 @@ public final class OutboxProcessor implements AutoCloseable {
             List<DispatchOutcome> outcomes = new ArrayList<>();
             for (int index = next.getAndIncrement(); index < rows.size(); index = next.getAndIncrement()) {
                 OutboxRow row = rows.get(index);
-                outcomes.add(dispatch(row, handledBefore.getOrDefault(row.id(), Set.of())));
+                DispatchOutcome outcome = dispatchOrLeave(row, handledBefore.getOrDefault(row.id(), Set.of()));
+                if (outcome == null) {
+                    leftIds.add(row.id());
+                } else {
+                    outcomes.add(outcome);
+                }
             }
             return outcomes;
         };
@@ -268,6 +299,85 @@ public final class OutboxProcessor implements AutoCloseable {
             throw new IllegalStateException("Outbox dispatch for " + contextName + " failed.", ex.getCause());
         }
         return outcomes;
+    }
+
+    /**
+     * Dispatches one message and waits for it, but not longer than its patience. A message that takes longer keeps
+     * running and writes its own outcome; this returns {@code null}. With a {@code dispatchConcurrency} of 1 the
+     * messages are handled in order, so the next one always waits.
+     */
+    private DispatchOutcome dispatchOrLeave(OutboxRow row, Set<String> handledBefore)
+            throws InterruptedException, ExecutionException {
+        if (options.dispatchConcurrency() == 1) {
+            return dispatch(row, handledBefore);
+        }
+        FutureTask<DispatchOutcome> dispatched = new FutureTask<>(() -> dispatch(row, handledBefore));
+        Thread.ofVirtual().start(dispatched);
+        try {
+            Duration patience = left.isEmpty() ? PATIENCE : SHORT_PATIENCE;
+            return dispatched.get(patience.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException slow) {
+            if (left.size() >= MAX_LEFT) {
+                return dispatched.get();
+            }
+        } catch (InterruptedException ex) {
+            dispatched.cancel(true);
+            throw ex;
+        }
+        if (left.isEmpty()) {
+            LOG.warn("Outbox message {} ({}) in {} is slow; the outbox continues without waiting for it",
+                    row.id(), row.type(), contextName);
+        }
+        left.add(dispatched);
+        activityTracker.enterBatch();
+        Thread.ofVirtual().start(() -> finishLeft(row, dispatched));
+        return null;
+    }
+
+    /**
+     * Waits for a message that no batch waits for and writes its outcome. If a write fails, the message is
+     * dispatched again when its lease ends.
+     */
+    private void finishLeft(OutboxRow row, Future<DispatchOutcome> dispatched) {
+        try {
+            while (!dispatched.isDone()) {
+                try {
+                    dispatched.get(LEASE_INTERVAL.toMillis(), TimeUnit.MILLISECONDS);
+                } catch (TimeoutException slow) {
+                    writeLeft(row, () -> lease(List.of(row.id())));
+                }
+            }
+            DispatchOutcome outcome = dispatched.get();
+            // The batch that claimed the message may still hold its row. The update waits for that commit.
+            writeLeft(row, () -> completeBatch(List.of(outcome)));
+        } catch (ExecutionException ex) {
+            LOG.error("Dispatching slow outbox message {} in {} failed", row.id(), contextName, ex.getCause());
+        } catch (CancellationException ex) {
+            LOG.debug("Outbox message {} in {} was still being handled at shutdown", row.id(), contextName);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        } finally {
+            left.remove(dispatched);
+            activityTracker.exitBatch();
+        }
+    }
+
+    private void writeLeft(OutboxRow row, Runnable write) {
+        try {
+            transactionTemplate.executeWithoutResult(status -> write.run());
+        } catch (RuntimeException ex) {
+            LOG.error("Writing the state of slow outbox message {} in {} failed", row.id(), contextName, ex);
+        }
+    }
+
+    private void lease(List<UUID> ids) {
+        jdbcTemplate.update(
+                "UPDATE " + messagesTable + " SET next_attempt_on_utc = clock_timestamp() + make_interval(secs => ?)"
+                        + " WHERE id = ANY(?) AND processed_on_utc IS NULL",
+                ps -> {
+                    ps.setInt(1, LEASE_SECONDS);
+                    ps.setArray(2, ps.getConnection().createArrayOf("uuid", ids.toArray()));
+                });
     }
 
     /**
@@ -403,5 +513,6 @@ public final class OutboxProcessor implements AutoCloseable {
         }
         workerThreads.forEach(Thread::interrupt);
         workerThreads.clear();
+        left.forEach(dispatched -> dispatched.cancel(true));
     }
 }

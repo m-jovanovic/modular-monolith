@@ -17,9 +17,10 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures_util::stream::{self, StreamExt};
+use futures_util::FutureExt;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use sqlx::{AssertSqlSafe, PgPool, Postgres, Row, Transaction};
+use sqlx::{AssertSqlSafe, PgExecutor, PgPool, Postgres, Row, Transaction};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -32,6 +33,18 @@ use crate::telemetry::{
 pub const BATCH_SIZE: i64 = 25;
 const FALLBACK_POLL: Duration = Duration::from_secs(2);
 const MIN_RETRY_DELAY_SECONDS: f64 = 1.0;
+
+/// A worker waits this long for a message, and then leaves it to finish on its own, so one slow subscriber
+/// does not hold up the module's other events. While any message is left, something is slow and the wait is
+/// short.
+const PATIENCE: Duration = Duration::from_secs(1);
+const SHORT_PATIENCE: Duration = Duration::from_millis(25);
+/// Bounds the messages that finish on their own, per module. At the limit the workers wait again.
+const MAX_LEFT: usize = 1000;
+/// No other worker claims a left message during its lease, which is renewed until the message is finished. If the
+/// process dies, the message is dispatched again when the lease ends.
+const LEASE_SECONDS: f64 = 30.0;
+const LEASE_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy)]
 pub struct OutboxOptions {
@@ -200,10 +213,16 @@ struct ClaimedMessage {
 }
 
 /// What one dispatched message writes back: the handlers that ran, and the error when one failed.
-struct DispatchOutcome<'a> {
-    message: &'a ClaimedMessage,
+struct DispatchOutcome {
+    message: ClaimedMessage,
     handlers_that_ran: Vec<&'static str>,
     result: Result<(), String>,
+}
+
+enum Dispatched {
+    Finished(DispatchOutcome),
+    /// Still being handled: the message writes its own outcome later.
+    Left(Uuid),
 }
 
 pub struct OutboxProcessor {
@@ -218,6 +237,8 @@ pub struct OutboxProcessor {
     options: OutboxOptions,
     span_sink: Option<SpanSink>,
     busy: AtomicUsize,
+    /// The messages that finish on their own.
+    left: AtomicUsize,
 }
 
 impl OutboxProcessor {
@@ -260,6 +281,7 @@ impl OutboxProcessor {
             },
             span_sink,
             busy: AtomicUsize::new(0),
+            left: AtomicUsize::new(0),
         }
     }
 
@@ -271,7 +293,7 @@ impl OutboxProcessor {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.busy.load(Ordering::SeqCst) > 0
+        self.busy.load(Ordering::SeqCst) > 0 || self.left.load(Ordering::SeqCst) > 0
     }
 
     /// Starts the module's workers. A commit that wrote outbox rows wakes one idle worker, and a
@@ -287,7 +309,7 @@ impl OutboxProcessor {
             .collect()
     }
 
-    async fn run(&self, polls_on_timer: bool) {
+    async fn run(self: &Arc<Self>, polls_on_timer: bool) {
         let mut next_purge = tokio::time::Instant::now();
         loop {
             if let Err(error) = self.process_pending().await {
@@ -340,20 +362,20 @@ impl OutboxProcessor {
     }
 
     /// Dispatches batches until no message is due.
-    pub async fn process_pending(&self) -> Result<(), String> {
+    pub async fn process_pending(self: &Arc<Self>) -> Result<(), String> {
         while self.process_batch().await? == BATCH_SIZE as usize {}
         Ok(())
     }
 
     /// Claims and dispatches one batch; returns how many rows it claimed.
-    pub async fn process_batch(&self) -> Result<usize, String> {
+    pub async fn process_batch(self: &Arc<Self>) -> Result<usize, String> {
         self.busy.fetch_add(1, Ordering::SeqCst);
         let result = self.claim_and_dispatch().await;
         self.busy.fetch_sub(1, Ordering::SeqCst);
         result
     }
 
-    async fn claim_and_dispatch(&self) -> Result<usize, String> {
+    async fn claim_and_dispatch(self: &Arc<Self>) -> Result<usize, String> {
         let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
         let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT id, type, content, trace_parent, occurred_on_utc, attempt_count FROM {} \
@@ -384,20 +406,132 @@ impl OutboxProcessor {
             self.wakeup.pulse();
         }
 
-        let handled_before = self.handled_before(&mut tx, &messages).await?;
+        let claimed = messages.len();
+        let mut handled_before = self.handled_before(&mut tx, &messages).await?;
         // The messages start in claim order with at most `dispatch_concurrency` of them in flight, so 1
         // finishes each message before it starts the next.
         let dispatches: Vec<_> = messages
-            .iter()
-            .map(|message| self.dispatch(message, handled_before.get(&message.id)))
+            .into_iter()
+            .map(|message| {
+                let handled_before = handled_before.remove(&message.id).unwrap_or_default();
+                self.dispatch_or_leave(message, handled_before)
+            })
             .collect();
-        let outcomes: Vec<DispatchOutcome> = stream::iter(dispatches)
+        let dispatched: Vec<Dispatched> = stream::iter(dispatches)
             .buffer_unordered(self.options.dispatch_concurrency)
             .collect()
             .await;
+        let mut outcomes = Vec::with_capacity(claimed);
+        let mut left = Vec::new();
+        for message in dispatched {
+            match message {
+                Dispatched::Finished(outcome) => outcomes.push(outcome),
+                Dispatched::Left(id) => left.push(id),
+            }
+        }
         self.complete_batch(&mut tx, outcomes).await?;
+        if !left.is_empty() {
+            self.lease(&mut *tx, &left).await?;
+        }
         tx.commit().await.map_err(|e| e.to_string())?;
-        Ok(messages.len())
+        Ok(claimed)
+    }
+
+    /// Dispatches one message and waits for it, but not longer than its patience. A message that takes longer
+    /// keeps running and writes its own outcome. With a `dispatch_concurrency` of 1 the messages are handled in
+    /// order, so the next one always waits.
+    async fn dispatch_or_leave(
+        self: &Arc<Self>,
+        message: ClaimedMessage,
+        handled_before: Vec<String>,
+    ) -> Dispatched {
+        let id = message.id;
+        let event_type = message.event_type.clone();
+        let mut dispatch = Box::pin(Arc::clone(self).dispatch(message, handled_before));
+        if self.options.dispatch_concurrency == 1 {
+            return Dispatched::Finished(dispatch.await);
+        }
+        let patience = if self.left.load(Ordering::SeqCst) == 0 {
+            PATIENCE
+        } else {
+            SHORT_PATIENCE
+        };
+        if let Ok(outcome) = tokio::time::timeout(patience, &mut dispatch).await {
+            return Dispatched::Finished(outcome);
+        }
+        if !self.leave(id, &event_type) {
+            return Dispatched::Finished(dispatch.await);
+        }
+        let processor = Arc::clone(self);
+        tokio::spawn(async move {
+            // A panic also comes back here, so the message is dispatched again when its lease ends.
+            let dispatch = std::panic::AssertUnwindSafe(dispatch).catch_unwind();
+            processor.finish_left(id, dispatch).await;
+            processor.left.fetch_sub(1, Ordering::SeqCst);
+        });
+        Dispatched::Left(id)
+    }
+
+    /// Returns `false` when there is no room for one more message that finishes on its own.
+    fn leave(&self, id: Uuid, event_type: &str) -> bool {
+        let left = self.left.fetch_add(1, Ordering::SeqCst);
+        if left >= MAX_LEFT {
+            self.left.fetch_sub(1, Ordering::SeqCst);
+            return false;
+        }
+        if left == 0 {
+            tracing::warn!(
+                context = self.context_name,
+                %id,
+                event_type,
+                "Outbox message is slow; the outbox continues without waiting for it"
+            );
+        }
+        true
+    }
+
+    /// Waits for a message that no batch waits for and writes its outcome. If a write fails, the message is
+    /// dispatched again when its lease ends.
+    async fn finish_left(
+        &self,
+        id: Uuid,
+        dispatch: impl Future<Output = std::thread::Result<DispatchOutcome>>,
+    ) {
+        let mut dispatch = std::pin::pin!(dispatch);
+        loop {
+            let (written, done) = match tokio::time::timeout(LEASE_INTERVAL, &mut dispatch).await {
+                Err(_) => (self.lease(&self.pool, &[id]).await, false),
+                Ok(Ok(outcome)) => (self.complete_left(outcome).await, true),
+                Ok(Err(_)) => (Err("the handler panicked".to_string()), true),
+            };
+            if let Err(error) = written {
+                tracing::error!(context = self.context_name, %id, %error, "Writing the state of a slow outbox message failed");
+            }
+            if done {
+                return;
+            }
+        }
+    }
+
+    async fn complete_left(&self, outcome: DispatchOutcome) -> Result<(), String> {
+        let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
+        // The batch that claimed the message may still hold its row. The update waits for that commit.
+        self.complete_batch(&mut tx, vec![outcome]).await?;
+        tx.commit().await.map_err(|e| e.to_string())
+    }
+
+    async fn lease(&self, db: impl PgExecutor<'_>, ids: &[Uuid]) -> Result<(), String> {
+        sqlx::query(AssertSqlSafe(format!(
+            "UPDATE {} SET next_attempt_on_utc = clock_timestamp() + make_interval(secs => $2) \
+             WHERE id = ANY($1) AND processed_on_utc IS NULL",
+            self.messages_table
+        )))
+        .bind(ids)
+        .bind(LEASE_SECONDS)
+        .execute(db)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
     }
 
     /// The handlers an earlier attempt already ran, per message. Only a retried message can have any:
@@ -436,7 +570,7 @@ impl OutboxProcessor {
     async fn complete_batch(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        outcomes: Vec<DispatchOutcome<'_>>,
+        outcomes: Vec<DispatchOutcome>,
     ) -> Result<(), String> {
         let mut processed: Vec<Uuid> = Vec::with_capacity(outcomes.len());
         // Parallel arrays: one `outbox_message_consumers` row each.
@@ -566,11 +700,11 @@ impl OutboxProcessor {
         Ok(updated > 0)
     }
 
-    async fn dispatch<'a>(
-        &self,
-        message: &'a ClaimedMessage,
-        handled_before: Option<&Vec<String>>,
-    ) -> DispatchOutcome<'a> {
+    async fn dispatch(
+        self: Arc<Self>,
+        message: ClaimedMessage,
+        handled_before: Vec<String>,
+    ) -> DispatchOutcome {
         let parent = W3cTraceContext::from_parent(message.trace_parent.as_deref());
         let (ctx, parent_span_id) = parent.child_span();
         let traceparent = ctx.to_traceparent();
@@ -582,7 +716,7 @@ impl OutboxProcessor {
                 format!("Unsupported outbox event type '{}'.", message.event_type)
             })?;
             for (handler_name, handler) in handlers {
-                if handled_before.is_some_and(|names| names.iter().any(|n| n == handler_name)) {
+                if handled_before.iter().any(|name| name == handler_name) {
                     continue;
                 }
                 with_trace_parent(
@@ -704,5 +838,84 @@ mod tests {
         for ((attempts, age, longest), expected) in cases {
             assert_eq!(next_attempt(attempts, age, longest), expected, "age {age}");
         }
+    }
+
+    /// Nothing listens on its database's port, so every write fails.
+    fn processor_without_a_database(dispatch_concurrency: usize) -> Arc<OutboxProcessor> {
+        let mut routes = OutboxRoutes::default();
+        routes.on("Fast", "Handler", async |_, _, _: serde_json::Value| Ok(()));
+        routes.on("Slow", "Handler", async |_, _, _: serde_json::Value| {
+            tokio::time::sleep(PATIENCE + Duration::from_millis(300)).await;
+            Ok(())
+        });
+        routes.on("Panics", "Handler", async |_, _, _: serde_json::Value| {
+            tokio::time::sleep(PATIENCE + Duration::from_millis(300)).await;
+            panic!("a bug in the handler")
+        });
+        Arc::new(OutboxProcessor::new(
+            sqlx::postgres::PgPoolOptions::new()
+                .acquire_timeout(Duration::from_millis(50))
+                .connect_lazy("postgres://unused@127.0.0.1:1/unused")
+                .unwrap(),
+            "tests",
+            "TestsDbContext",
+            routes,
+            OutboxWakeupSignal::new(),
+            OutboxOptions {
+                dispatch_concurrency,
+                ..OutboxOptions::default()
+            },
+            None,
+        ))
+    }
+
+    async fn is_left(processor: &Arc<OutboxProcessor>, event_type: &str) -> bool {
+        let message = ClaimedMessage {
+            id: Uuid::now_v7(),
+            event_type: outbox_wire_name(event_type),
+            content: serde_json::json!({}),
+            trace_parent: None,
+            occurred_on_utc: Utc::now(),
+            attempt_count: 0,
+        };
+        match processor.dispatch_or_leave(message, Vec::new()).await {
+            Dispatched::Left(_) => true,
+            Dispatched::Finished(outcome) => {
+                assert_eq!(outcome.result, Ok(()));
+                assert_eq!(outcome.handlers_that_ran, ["Handler"]);
+                false
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_worker_leaves_a_slow_message_unless_the_next_one_must_wait_for_it() {
+        let in_order = processor_without_a_database(1);
+        let side_by_side = processor_without_a_database(2);
+        let (waited, left, left_too) = tokio::join!(
+            is_left(&in_order, "Slow"),
+            is_left(&side_by_side, "Slow"),
+            is_left(&side_by_side, "Panics"),
+        );
+        assert!(!waited && !in_order.is_busy());
+        assert!(left && left_too && side_by_side.is_busy());
+        assert!(!is_left(&side_by_side, "Fast").await);
+
+        // A handler that panics and an outcome that can't be written both give their place back.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while side_by_side.is_busy() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a left message kept its place");
+    }
+
+    #[tokio::test]
+    async fn the_number_of_messages_that_finish_on_their_own_is_limited() {
+        let processor = processor_without_a_database(2);
+        processor.left.store(MAX_LEFT, Ordering::SeqCst);
+        assert!(!is_left(&processor, "Slow").await);
+        assert_eq!(processor.left.load(Ordering::SeqCst), MAX_LEFT);
     }
 }

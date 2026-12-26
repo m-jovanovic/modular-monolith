@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -27,6 +28,19 @@ const (
 	typeVersion    = ".v1"
 	maxErrorLength = 1900
 	minRetryDelay  = time.Second
+)
+
+// A worker waits this long for a message, and then leaves it to finish on its own, so one slow subscriber does not
+// hold up the module's other events. While any message is left, something is slow and the wait is short.
+const (
+	patience      = time.Second
+	shortPatience = 25 * time.Millisecond
+	// maxLeft bounds the messages that finish on their own, per module. At the limit the workers wait again.
+	maxLeft = 1000
+	// No other worker claims a left message during its lease, which is renewed until the message is finished. If the
+	// process dies, the message is dispatched again when the lease ends.
+	lease         = 30 * time.Second
+	leaseInterval = 10 * time.Second
 )
 
 // Options bound how often a failing message is retried, how long processed messages are kept and how
@@ -142,7 +156,7 @@ func On[E any](name string, handle func(ctx context.Context, evt E) error) Handl
 }
 
 type queries struct {
-	claim, consumers, complete, markFailed, listFailed, retry, purgeOutbox, purgeInbox string
+	claim, consumers, complete, lease, markFailed, listFailed, retry, purgeOutbox, purgeInbox string
 }
 
 // purgeSQL deletes one batch of expired processed messages and their consumer rows, returning the count.
@@ -189,6 +203,9 @@ func queriesFor(schema string) queries {
 			UPDATE ` + messages + `
 			SET processed_on_utc = now(), error = NULL, next_attempt_on_utc = NULL
 			WHERE id = ANY($3::uuid[])`,
+		lease: `UPDATE ` + messages + `
+			SET next_attempt_on_utc = clock_timestamp() + $2::interval
+			WHERE id = ANY($1::uuid[]) AND processed_on_utc IS NULL`,
 		markFailed: `UPDATE ` + messages + `
 			SET attempt_count = $2, error = $3, next_attempt_on_utc = clock_timestamp() + $4::interval
 			WHERE id = $1`,
@@ -216,6 +233,7 @@ type Processor struct {
 	opts     Options
 	workers  int
 	running  sync.WaitGroup
+	left     atomic.Int64 // the messages that finish on their own
 
 	nextPurge time.Time
 }
@@ -231,6 +249,11 @@ func NewProcessor(module, schema string, pool *pgxpool.Pool, signal *Signal, han
 		opts:     opts,
 		workers:  max(1, opts.Workers),
 	}
+}
+
+// HasSlowMessages reports whether any handler is still working beyond its batch.
+func (p *Processor) HasSlowMessages() bool {
+	return p.left.Load() > 0
 }
 
 // Start runs the module's outbox workers. The first one drains pending messages on boot, then on every
@@ -402,6 +425,7 @@ func (p *Processor) handledBefore(ctx context.Context, tx pgx.Tx, batch []messag
 type outcome struct {
 	handlers []string
 	err      error
+	left     bool // still being handled: the message writes its own outcome later
 }
 
 // dispatchAll starts the messages in claim order with at most DispatchConcurrency of them in flight, so
@@ -414,21 +438,97 @@ func (p *Processor) dispatchAll(ctx context.Context, batch []message, done map[u
 		slots <- struct{}{}
 		inFlight.Go(func() {
 			defer func() { <-slots }()
-			outcomes[i] = p.dispatch(ctx, msg, done[msg.id])
+			outcomes[i] = p.dispatchOrLeave(ctx, msg, done[msg.id])
 		})
 	}
 	inFlight.Wait()
 	return outcomes
 }
 
+// dispatchOrLeave dispatches one message and waits for it, but not longer than its patience. A message that takes
+// longer keeps running and writes its own outcome. With a DispatchConcurrency of 1 the messages are handled
+// in order, so the next one always waits.
+func (p *Processor) dispatchOrLeave(ctx context.Context, msg message, done []string) outcome {
+	if p.opts.DispatchConcurrency <= 1 {
+		return p.dispatch(ctx, msg, done)
+	}
+	result := make(chan outcome, 1)
+	go func() { result <- p.dispatch(ctx, msg, done) }()
+
+	wait := patience
+	if p.HasSlowMessages() {
+		wait = shortPatience
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case finished := <-result:
+		return finished
+	case <-timer.C:
+	}
+	if !p.leave(ctx, msg) {
+		return <-result
+	}
+	p.running.Go(func() { p.finishLeft(ctx, msg, result) })
+	return outcome{left: true}
+}
+
+// leave reports whether there is room for one more message that finishes on its own.
+func (p *Processor) leave(ctx context.Context, msg message) bool {
+	left := p.left.Add(1)
+	if left > maxLeft {
+		p.left.Add(-1)
+		return false
+	}
+	if left == 1 {
+		slog.WarnContext(ctx, "outbox message is slow; the outbox continues without waiting for it",
+			"module", p.module, "messageId", msg.id, "type", msg.eventType)
+	}
+	return true
+}
+
+// finishLeft waits for a message that no batch waits for and writes its outcome. If a write fails, the message is
+// dispatched again when its lease ends.
+func (p *Processor) finishLeft(ctx context.Context, msg message, result <-chan outcome) {
+	defer p.left.Add(-1)
+	ticker := time.NewTicker(leaseInterval)
+	defer ticker.Stop()
+	written := func(err error) {
+		if err != nil && ctx.Err() == nil {
+			slog.ErrorContext(ctx, "writing the state of a slow outbox message failed",
+				"module", p.module, "messageId", msg.id, "error", err)
+		}
+	}
+	for {
+		select {
+		case <-ticker.C:
+			_, err := p.pool.Exec(ctx, p.sql.lease, []uuid.UUID{msg.id}, lease)
+			written(err)
+		case finished := <-result:
+			if ctx.Err() == nil {
+				// The batch that claimed the message may still hold its row. The update waits for that commit.
+				written(pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+					_, err := p.complete(ctx, tx, []message{msg}, []outcome{finished})
+					return err
+				}))
+			}
+			return
+		}
+	}
+}
+
 // complete writes back what the batch did. It commits or rolls back as one transaction, so everything that
 // succeeded is written once at the end instead of after every message. It returns how many messages failed.
 func (p *Processor) complete(ctx context.Context, tx pgx.Tx, batch []message, outcomes []outcome) (int, error) {
-	var processed, handledIDs []uuid.UUID
+	var processed, handledIDs, left []uuid.UUID
 	var handlerNames []string
 	writes := &pgx.Batch{}
 	failed := 0
 	for i, msg := range batch {
+		if outcomes[i].left {
+			left = append(left, msg.id)
+			continue
+		}
 		for _, name := range outcomes[i].handlers {
 			handledIDs = append(handledIDs, msg.id)
 			handlerNames = append(handlerNames, name)
@@ -451,6 +551,9 @@ func (p *Processor) complete(ctx context.Context, tx pgx.Tx, batch []message, ou
 	}
 	if len(processed) > 0 || len(handledIDs) > 0 {
 		writes.Queue(p.sql.complete, handledIDs, handlerNames, processed)
+	}
+	if len(left) > 0 {
+		writes.Queue(p.sql.lease, left, lease)
 	}
 	if writes.Len() == 0 {
 		return 0, nil

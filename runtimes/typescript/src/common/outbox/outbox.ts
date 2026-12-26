@@ -184,6 +184,21 @@ export function nextOutboxAttempt(
     : { attempts: attempts + 1, delaySeconds: retryDelaySeconds };
 }
 
+/**
+ * A worker waits this long for a message, and then leaves it to finish on its own, so one slow subscriber does not
+ * hold up the module's other events. While any message is left, something is slow and the wait is short.
+ */
+const PATIENCE_MS = 1000;
+const SHORT_PATIENCE_MS = 25;
+/** Bounds the messages that finish on their own, per module. At the limit the workers wait again. */
+const MAX_LEFT = 1000;
+/**
+ * No other worker claims a left message during its lease, which is renewed until the message is finished. If the
+ * process dies, the message is dispatched again when the lease ends.
+ */
+const LEASE_SECONDS = 30;
+const LEASE_INTERVAL_MS = 10_000;
+
 const MAX_FAILED_LISTED = 100;
 
 /** An unprocessed outbox message whose last dispatch failed. */
@@ -246,6 +261,22 @@ interface DispatchOutcome {
   readonly error: string | null;
 }
 
+/** The result of `work`, or null when it takes longer than `ms`. */
+async function settledWithin<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      resolve(null);
+    }, ms);
+    timer.unref();
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Outbox workers per module in this process. A worker keeps its connection for a whole batch while the
  * handlers it waits for need connections of their own, so the claimed batches of all modules together may
@@ -296,6 +327,8 @@ export class ModuleOutboxProcessor {
   private loops: Promise<void>[] = [];
   private nextPurge = 0;
   private stopping = false;
+  /** The number of messages that finish on their own. */
+  private left = 0;
 
   public constructor(params: {
     pool: PgPool;
@@ -430,8 +463,11 @@ export class ModuleOutboxProcessor {
       }
 
       const handledBefore = await this.handledBefore(client, res.rows);
-      const outcomes = await this.dispatchAll(res.rows, handledBefore);
+      const { outcomes, leftIds } = await this.dispatchAll(res.rows, handledBefore);
       await this.completeBatch(client, outcomes);
+      if (leftIds.length > 0) {
+        await this.lease(client, leftIds);
+      }
 
       await client.query("COMMIT");
       return res.rows.length;
@@ -523,20 +559,99 @@ export class ModuleOutboxProcessor {
   private async dispatchAll(
     rows: readonly OutboxRow[],
     handledBefore: ReadonlyMap<string, ReadonlySet<string>>,
-  ): Promise<readonly DispatchOutcome[]> {
-    const outcomes = new Array<DispatchOutcome>(rows.length);
+  ): Promise<{ readonly outcomes: readonly DispatchOutcome[]; readonly leftIds: readonly string[] }> {
+    const outcomes: DispatchOutcome[] = [];
+    const leftIds: string[] = [];
     let next = 0;
     const lane = async (): Promise<void> => {
       while (next < rows.length) {
-        const index = next;
+        const row = rows[next]!;
         next += 1;
-        const row = rows[index]!;
-        outcomes[index] = await this.dispatch(row, handledBefore.get(row.id));
+        const outcome = await this.dispatchOrLeave(row, handledBefore.get(row.id));
+        if (outcome === null) {
+          leftIds.push(row.id);
+        } else {
+          outcomes.push(outcome);
+        }
       }
     };
     const lanes = Math.min(rows.length, Math.max(1, this.options.dispatchConcurrency ?? 1));
     await Promise.all(Array.from({ length: lanes }, lane));
-    return outcomes;
+    return { outcomes, leftIds };
+  }
+
+  /**
+   * Dispatches one message and waits for it, but not longer than its patience. A message that takes longer keeps
+   * running and writes its own outcome; this returns null. With a `dispatchConcurrency` of 1 the messages are
+   * handled in order, so the next one always waits.
+   */
+  private async dispatchOrLeave(row: OutboxRow, handledBefore: ReadonlySet<string> | undefined): Promise<DispatchOutcome | null> {
+    const dispatched = this.dispatch(row, handledBefore);
+    if ((this.options.dispatchConcurrency ?? 1) <= 1) {
+      return dispatched;
+    }
+    const outcome = await settledWithin(dispatched, this.left > 0 ? SHORT_PATIENCE_MS : PATIENCE_MS);
+    if (outcome !== null || this.left >= MAX_LEFT) {
+      return outcome ?? dispatched;
+    }
+    if (this.left === 0) {
+      logger.warn(`Outbox message ${row.id} (${row.type}) in ${this.contextName} is slow; the outbox continues without waiting for it`);
+    }
+    void this.finishLeft(row, dispatched);
+    return null;
+  }
+
+  /**
+   * Waits for a message that no batch waits for and writes its outcome. If a write fails, the message is dispatched
+   * again when its lease ends.
+   */
+  private async finishLeft(row: OutboxRow, dispatched: Promise<DispatchOutcome>): Promise<void> {
+    const written = async (write: Promise<void>): Promise<void> => {
+      try {
+        await write;
+      } catch (err) {
+        if (this.stopping) {
+          return;
+        }
+        logger.error(`Writing the state of slow outbox message ${row.id} in ${this.contextName} failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    };
+    this.left += 1;
+    this.activityTracker.enterBatch();
+    try {
+      let outcome: DispatchOutcome | null = null;
+      while ((outcome = await settledWithin(dispatched, LEASE_INTERVAL_MS)) === null) {
+        await written(this.lease(this.pool, [row.id]));
+      }
+      await written(this.completeLeft(outcome));
+    } finally {
+      this.left -= 1;
+      this.activityTracker.exitBatch();
+    }
+  }
+
+  private async completeLeft(outcome: DispatchOutcome): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      // The batch that claimed the message may still hold its row. The update waits for that commit.
+      await this.completeBatch(client, [outcome]);
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  private async lease(db: PgPool | PgPoolClient, ids: readonly string[]): Promise<void> {
+    await db.query(
+      `UPDATE ${this.schemaName}.outbox_messages
+       SET next_attempt_on_utc = clock_timestamp() + make_interval(secs => $2)
+       WHERE id = ANY($1::uuid[]) AND processed_on_utc IS NULL`,
+      [ids, LEASE_SECONDS],
+    );
   }
 
   /**
