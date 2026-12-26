@@ -178,7 +178,10 @@ public static class InfrastructureConfiguration
         services.TryAddSingleton<OutboxActivityTracker>();
         services.TryAddSingleton<OutboxWorkerCount>();
         services.TryAddSingleton<OutboxRecovery>();
-        services.Configure<OutboxOptions>(configuration.GetSection(OutboxOptions.SectionName));
+        services.AddOptions<OutboxOptions>()
+            .Bind(configuration.GetSection(OutboxOptions.SectionName))
+            .Validate(options => options.MaxAttempts > 0, "Outbox:MaxAttempts must be at least 1.")
+            .ValidateOnStart();
 
         services.AddEventBus(configuration);
 
