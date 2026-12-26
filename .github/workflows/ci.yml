@@ -524,6 +524,8 @@ jobs:
         if: matrix.runtime == 'kotlin'
         with:
           gradle-version: "9.8.1"
+          # Reuse compilation on subsequent builds of the same branch. The test task always executes.
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork }}
 
       - name: Run the Verify Command of the Generated CI Workflow
         run: |
@@ -651,6 +653,8 @@ jobs:
         if: matrix.runtime == 'kotlin'
         with:
           gradle-version: "9.8.1"
+          # Reuse compilation on subsequent builds of the same branch. The test task always executes.
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork }}
 
       - name: Run ${{ matrix.runtime }} Guardrails, Unit + Integration Tests (>= 95% Coverage)
         run: bash "./runtimes/${{ matrix.runtime }}/verify.sh"
@@ -705,15 +709,16 @@ jobs:
             ${{ matrix.runtime == 'rust' && 'CARGO_PROFILE=ci' || '' }}
             ${{ matrix.runtime == 'dotnet' && 'RUN_ANALYZERS=false' || '' }}
             ${{ matrix.runtime == 'dotnet' && 'READY_TO_RUN=false' || '' }}
-          # Keep main's full dependency cache. Save only the small, final Rust image on other refs
+          # Keep main's full dependency cache. Save only the final Rust and Kotlin images on other refs
           # so repeated builds on that ref can reuse the binary without shadowing main's cache.
           cache-from: |
             type=gha,scope=modular-monolith-docker-${{ matrix.runtime }}
-            ${{ matrix.runtime == 'rust' && github.ref != 'refs/heads/main' && 'type=gha,scope=modular-monolith-rust-image' || '' }}
+            ${{ (matrix.runtime == 'rust' || matrix.runtime == 'kotlin') && github.ref != 'refs/heads/main' && format('type=gha,scope=modular-monolith-{0}-image', matrix.runtime) || '' }}
           cache-to: >-
             ${{ github.ref == 'refs/heads/main'
                 && format('type=gha,mode=max,scope=modular-monolith-docker-{0},compression=zstd', matrix.runtime)
-                || matrix.runtime == 'rust' && 'type=gha,mode=min,scope=modular-monolith-rust-image,compression=zstd'
+                || (matrix.runtime == 'rust' || matrix.runtime == 'kotlin')
+                && format('type=gha,mode=min,scope=modular-monolith-{0}-image,compression=zstd', matrix.runtime)
                 || '' }}
 
       - name: Build Image(s), Run SQL Schema Audit & Black-Box Conformance Suite
