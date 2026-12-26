@@ -1,6 +1,5 @@
 use chrono::{DateTime, Utc};
 use modular_monolith_common::domain::iso_utc;
-use modular_monolith_common::event_bus::IntegrationEvent;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -17,14 +16,7 @@ pub struct ShipmentDeliveredIntegrationEvent {
     pub delivered_at_utc: DateTime<Utc>,
 }
 
-impl IntegrationEvent for ShipmentDeliveredIntegrationEvent {
-    const EVENT_TYPE_NAME: &'static str = "ShipmentDeliveredIntegrationEvent";
-
-    fn event_id(&self) -> Uuid {
-        self.id
-    }
-
-    fn occurred_on_utc(&self) -> DateTime<Utc> {
-        self.occurred_on_utc
-    }
-}
+impl_integration_event!(
+    ShipmentDeliveredIntegrationEvent,
+    "ShipmentDeliveredIntegrationEvent"
+);

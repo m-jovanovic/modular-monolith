@@ -1,6 +1,5 @@
 use chrono::{DateTime, Utc};
 use modular_monolith_common::domain::iso_utc;
-use modular_monolith_common::event_bus::IntegrationEvent;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -25,14 +24,4 @@ pub struct OrderPlacedIntegrationEvent {
     pub items: Vec<OrderLineItemContract>,
 }
 
-impl IntegrationEvent for OrderPlacedIntegrationEvent {
-    const EVENT_TYPE_NAME: &'static str = "OrderPlacedIntegrationEvent";
-
-    fn event_id(&self) -> Uuid {
-        self.id
-    }
-
-    fn occurred_on_utc(&self) -> DateTime<Utc> {
-        self.occurred_on_utc
-    }
-}
+impl_integration_event!(OrderPlacedIntegrationEvent, "OrderPlacedIntegrationEvent");
