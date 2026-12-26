@@ -17,16 +17,14 @@ use modular_monolith_common::web::api_problem;
 use modular_monolith_common::web::parse_uuid_param;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::AuthOutcome;
-use modular_monolith_common::web::RawIdPath;
 use rust_decimal::Decimal;
-use serde::Deserialize;
 use serde::Serialize;
 use sqlx::PgPool;
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrderItemResponse {
     pub id: Uuid,
@@ -34,19 +32,13 @@ pub struct OrderItemResponse {
     pub sku: String,
     pub product_name: String,
     pub quantity: i32,
-    #[serde(
-        serialize_with = "modular_monolith_common::web::json_decimal::serialize",
-        deserialize_with = "rust_decimal::serde::arbitrary_precision::deserialize"
-    )]
+    #[serde(serialize_with = "modular_monolith_common::web::json_decimal::serialize")]
     pub unit_price: Decimal,
-    #[serde(
-        serialize_with = "modular_monolith_common::web::json_decimal::serialize",
-        deserialize_with = "rust_decimal::serde::arbitrary_precision::deserialize"
-    )]
+    #[serde(serialize_with = "modular_monolith_common::web::json_decimal::serialize")]
     pub line_total: Decimal,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrderResponse {
     pub id: Uuid,
@@ -59,10 +51,7 @@ pub struct OrderResponse {
     pub shipping_country: String,
     pub shipping_postal_code: String,
     pub currency: String,
-    #[serde(
-        serialize_with = "modular_monolith_common::web::json_decimal::serialize",
-        deserialize_with = "rust_decimal::serde::arbitrary_precision::deserialize"
-    )]
+    #[serde(serialize_with = "modular_monolith_common::web::json_decimal::serialize")]
     pub total_amount: Decimal,
     pub status: String,
     pub carrier: Option<String>,
@@ -84,8 +73,40 @@ impl GetOrderByIdHandler {
         order_id: Uuid,
         owner: Option<Uuid>,
     ) -> AppResult<OrderResponse> {
-        query_get_order_by_id(pool, order_id, owner)
-            .await?
+        let row = sqlx::query(concat!(
+            r#"SELECT
+            o.id,
+            o.order_number,
+            o.customer_id,
+            o.customer_name,
+            o.customer_email,
+            o.shipping_street,
+            o.shipping_city,
+            o.shipping_country,
+            o.shipping_postal_code,
+            o.currency,
+            o.total_amount,
+            o.status,
+            o.carrier,
+            o.tracking_code,
+            o.rejection_reason,
+            o.cancellation_reason,
+            o.created_at_utc,
+            o.updated_at_utc,
+            i.*
+        FROM orders.orders o
+        "#,
+            order_items_lateral!("o.id"),
+            r#"
+        WHERE o.id = $1 AND ($2::uuid IS NULL OR o.customer_id = $2)"#
+        ))
+        .bind(order_id)
+        .bind(owner)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| AppError::failure("Orders.QueryError", e.to_string()))?;
+
+        row.map(|row| map_order_response(&row, order_items_from_row(&row)))
             .ok_or_else(|| OrderErrors::not_found(order_id))
     }
 }
@@ -93,21 +114,15 @@ impl GetOrderByIdHandler {
 pub(crate) async fn get_order_by_id(
     State(module): State<Arc<OrdersModule>>,
     auth: Option<Extension<AuthOutcome>>,
-    axum::extract::Path(raw_id): RawIdPath,
-) -> Response {
-    let principal = match require_permission(auth.as_ref().map(|e| &e.0), PERM_READ_ORDERS) {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
+    axum::extract::Path(raw_id): axum::extract::Path<String>,
+) -> Result<Response, Response> {
+    let principal = require_permission(auth.as_ref().map(|e| &e.0), PERM_READ_ORDERS)?;
     let owner = (!principal.has_permission(PERM_MANAGE_ORDERS)).then_some(principal.user_id);
-    let id = match parse_uuid_param(&raw_id, "id") {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    match GetOrderByIdHandler::handle(&module.pool, id, owner).await {
-        Ok(order) => (StatusCode::OK, Json(order)).into_response(),
-        Err(err) => api_problem(err),
-    }
+    let id = parse_uuid_param(&raw_id, "id")?;
+    let order = GetOrderByIdHandler::handle(&module.pool, id, owner)
+        .await
+        .map_err(api_problem)?;
+    Ok((StatusCode::OK, Json(order)).into_response())
 }
 
 /// Joined after an `o` (or `p`) row source: the order's lines as one array per column, in SKU
@@ -167,47 +182,6 @@ pub(crate) fn order_items_from_row(row: &sqlx::postgres::PgRow) -> Vec<OrderItem
             },
         )
         .collect()
-}
-
-pub(crate) async fn query_get_order_by_id(
-    pool: &PgPool,
-    order_id: Uuid,
-    owner: Option<Uuid>,
-) -> AppResult<Option<OrderResponse>> {
-    let row = sqlx::query(concat!(
-        r#"SELECT
-            o.id,
-            o.order_number,
-            o.customer_id,
-            o.customer_name,
-            o.customer_email,
-            o.shipping_street,
-            o.shipping_city,
-            o.shipping_country,
-            o.shipping_postal_code,
-            o.currency,
-            o.total_amount,
-            o.status,
-            o.carrier,
-            o.tracking_code,
-            o.rejection_reason,
-            o.cancellation_reason,
-            o.created_at_utc,
-            o.updated_at_utc,
-            i.*
-        FROM orders.orders o
-        "#,
-        order_items_lateral!("o.id"),
-        r#"
-        WHERE o.id = $1 AND ($2::uuid IS NULL OR o.customer_id = $2)"#
-    ))
-    .bind(order_id)
-    .bind(owner)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| AppError::failure("Orders.QueryError", e.to_string()))?;
-
-    Ok(row.map(|row| map_order_response(&row, order_items_from_row(&row))))
 }
 
 pub(crate) fn map_order_response(

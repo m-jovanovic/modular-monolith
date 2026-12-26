@@ -9,7 +9,6 @@ import io.modularmonolith.modules.shipments.contracts.ShipmentDeliveredIntegrati
 import java.util.UUID;
 import java.util.function.Function;
 
-/** The MarkOrderDelivered use case: its request types, handler, endpoint and event handlers. */
 public final class MarkOrderDelivered {
     private MarkOrderDelivered() {
     }
@@ -18,7 +17,7 @@ public final class MarkOrderDelivered {
     }
 
     public static final class MarkOrderDeliveredCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final OrdersDb uow;
 
         public MarkOrderDeliveredCommandHandler(Clock clock, OrdersDb uow) {
@@ -26,13 +25,7 @@ public final class MarkOrderDelivered {
             this.uow = uow;
         }
         public Result<Void> handle(MarkOrderDeliveredCommand cmd) {
-            return uow.inTransaction(() -> {
-                uow.getOrderForUpdate(cmd.orderId()).ifPresent(o -> {
-                    o.markDelivered(clock.utcNow());
-                    uow.update(o);
-                });
-                return Result.success();
-            });
+            return uow.applySagaChange(cmd.orderId(), o -> o.markDelivered(clock.utcNow()));
         }
     }
 

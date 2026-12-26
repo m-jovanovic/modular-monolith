@@ -8,13 +8,12 @@ The primary key is the lock: a concurrent duplicate blocks on the insert until t
 
 from __future__ import annotations
 
-import json
 from collections.abc import Awaitable, Callable
 
 from modular_monolith.common.database import ModuleDatabase, qualified_table
 from modular_monolith.common.event_bus.events import E, build_topic_name
 from modular_monolith.common.event_bus.subscriptions import Subscriptions
-from modular_monolith.common.serialization import encode
+from modular_monolith.common.serialization import encode, to_json
 
 
 def idempotent(
@@ -40,7 +39,7 @@ def idempotent(
                     event.id,
                     consumer_name,
                     build_topic_name(type(event)),
-                    json.dumps(encode(event)),
+                    to_json(encode(event)),
                     event.occurred_on_utc,
                 ),
             )

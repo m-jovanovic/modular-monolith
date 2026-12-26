@@ -1,6 +1,5 @@
 //! Per-request W3C trace context, server span and bearer-token authentication.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::extract::{MatchedPath, Request, State};
@@ -75,8 +74,8 @@ pub(crate) async fn trace_and_auth_middleware(
             with_trace_parent(Some(active_tp.clone()), next.run(req)).await
         }
         Err(error) => {
-            tracing::error!(code = %error.code, error = %error.description, "Permission resolution failed");
-            api_problem(error)
+            // Inside the trace, so the logged cause carries its id.
+            with_trace_parent(Some(active_tp.clone()), async { api_problem(error) }).await
         }
     };
     let end_ns = unix_time_nanos();
@@ -161,79 +160,56 @@ async fn resolve_auth_outcome(
         return Ok(AuthOutcome::Anonymous);
     };
 
-    let trimmed = raw_auth.trim();
-    let Some(token) = trimmed
-        .strip_prefix("Bearer ")
-        .or_else(|| trimmed.strip_prefix("bearer "))
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
+    let Some(token) = raw_auth
+        .trim()
+        .split_once(' ')
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
+        .map(|(_, token)| token.trim())
     else {
         return Ok(AuthOutcome::InvalidToken);
     };
 
-    if !state.auth_config.is_oidc_mode() {
-        let Ok(claims) = verify_hs512_jwt(&state.auth_config, token) else {
-            return Ok(AuthOutcome::InvalidToken);
-        };
-
-        let identity_id = claims.nameid.clone().unwrap_or_else(|| claims.sub.clone());
-
-        let Some(perms_resp) = get_cached_or_load_permissions(state, &identity_id, None).await?
-        else {
-            return Ok(AuthOutcome::InvalidToken);
-        };
-
-        let permissions: HashSet<String> = perms_resp.permissions.into_iter().collect();
-        return Ok(AuthOutcome::Authenticated(AuthenticatedPrincipal {
-            user_id: perms_resp.user_id,
-            identity_id,
-            email: claims.email,
-            permissions,
-        }));
-    }
-
-    let Some(verifier) = &state.oidc_verifier else {
-        return Ok(AuthOutcome::InvalidToken);
-    };
-    let Ok(claims) = verifier.verify_token(token).await else {
-        return Ok(AuthOutcome::InvalidToken);
-    };
-    let identity_id = external_identity_key(&claims.iss, &claims.sub);
-    let email = claims.email.clone().unwrap_or_else(|| {
-        format!(
-            "{}@external.idp.local",
-            identity_id.trim_start_matches("oidc:")
-        )
-    });
-    let first_name = claims
-        .given_name
-        .clone()
-        .unwrap_or_else(|| email.split('@').next().unwrap_or("External").to_string());
-    let last_name = claims
-        .family_name
-        .clone()
-        .unwrap_or_else(|| "User".to_string());
-
-    let ext = ExternalIdentityInfo {
-        identity_id: identity_id.clone(),
-        email: email.clone(),
-        first_name,
-        last_name,
-        first_admin: state.auth_config.first_admin_oidc_subject.as_deref()
-            == Some(claims.sub.as_str()),
+    let (identity_id, email, external_info) = match &state.oidc_verifier {
+        None => {
+            let Ok(claims) = verify_hs512_jwt(&state.auth_config, token) else {
+                return Ok(AuthOutcome::InvalidToken);
+            };
+            (claims.nameid.unwrap_or(claims.sub), claims.email, None)
+        }
+        Some(verifier) => {
+            let Ok(claims) = verifier.verify_token(token).await else {
+                return Ok(AuthOutcome::InvalidToken);
+            };
+            let identity_id = external_identity_key(&claims.iss, &claims.sub);
+            let email = claims.email.unwrap_or_else(|| {
+                format!(
+                    "{}@external.idp.local",
+                    identity_id.trim_start_matches("oidc:")
+                )
+            });
+            let external_info = ExternalIdentityInfo {
+                identity_id: identity_id.clone(),
+                email: email.clone(),
+                first_name: claims
+                    .given_name
+                    .unwrap_or_else(|| email.split('@').next().unwrap_or("External").to_string()),
+                last_name: claims.family_name.unwrap_or_else(|| "User".to_string()),
+                first_admin: state.auth_config.first_admin_oidc_subject.as_deref()
+                    == Some(claims.sub.as_str()),
+            };
+            (identity_id, Some(email), Some(external_info))
+        }
     };
 
-    let Some(perms_resp) = get_cached_or_load_permissions(state, &identity_id, Some(ext)).await?
-    else {
-        return Ok(AuthOutcome::InvalidToken);
-    };
-    let permissions: HashSet<String> = perms_resp.permissions.into_iter().collect();
-    Ok(AuthOutcome::Authenticated(AuthenticatedPrincipal {
-        user_id: perms_resp.user_id,
-        identity_id,
-        email: Some(email),
-        permissions,
-    }))
+    let loaded = get_cached_or_load_permissions(state, &identity_id, external_info).await?;
+    Ok(match loaded {
+        Some(loaded) => AuthOutcome::Authenticated(AuthenticatedPrincipal {
+            user_id: loaded.user_id,
+            email,
+            permissions: loaded.permissions.into_iter().collect(),
+        }),
+        None => AuthOutcome::InvalidToken,
+    })
 }
 
 async fn get_cached_or_load_permissions(

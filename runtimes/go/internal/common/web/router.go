@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Route is one mapped endpoint.
@@ -40,6 +41,10 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		*route = pattern
 	}
 	if pattern != "" {
+		if !hasReadableQuery(req) {
+			WriteProblem(w, invalidJSON())
+			return
+		}
 		r.mux.ServeHTTP(w, req)
 		return
 	}
@@ -57,6 +62,18 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.mux.ServeHTTP(w, req)
 }
 
+// hasReadableQuery reports whether PostgreSQL can store every query value: valid UTF-8 without a NUL character.
+func hasReadableQuery(req *http.Request) bool {
+	for _, values := range req.URL.Query() {
+		for _, value := range values {
+			if !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 type statusProbe struct {
 	header http.Header
 	status int
@@ -67,11 +84,6 @@ func (p *statusProbe) Header() http.Header { return p.header }
 func (p *statusProbe) Write(b []byte) (int, error) { return len(b), nil }
 
 func (p *statusProbe) WriteHeader(status int) { p.status = status }
-
-// Routes returns every mapped endpoint.
-func (r *Router) Routes() []Route {
-	return append([]Route(nil), r.routes...)
-}
 
 var pathParam = regexp.MustCompile(`\{(\w+)\}`)
 

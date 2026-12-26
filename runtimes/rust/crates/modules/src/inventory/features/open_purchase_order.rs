@@ -58,12 +58,10 @@ pub(crate) async fn open_purchase_order(
     auth: Option<Extension<AuthOutcome>>,
 
     ApiJson(req): ApiJson<OpenRequest>,
-) -> Response {
-    if let Err(resp) = require_permission(auth.as_ref().map(|ext| &ext.0), PERM_MODIFY_INVENTORY) {
-        return resp;
-    }
+) -> Result<Response, Response> {
+    require_permission(auth.as_ref().map(|ext| &ext.0), PERM_MODIFY_INVENTORY)?;
 
-    match OpenPurchaseOrderHandler::handle(
+    let id = OpenPurchaseOrderHandler::handle(
         &module.db,
         &module.clock,
         req.product_id,
@@ -71,14 +69,12 @@ pub(crate) async fn open_purchase_order(
         req.quantity,
     )
     .await
-    {
-        Ok(id) => (
-            StatusCode::CREATED,
-            Json(OpenedOrder {
-                purchase_order_id: id,
-            }),
-        )
-            .into_response(),
-        Err(err) => api_problem(err),
-    }
+    .map_err(api_problem)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(OpenedOrder {
+            purchase_order_id: id,
+        }),
+    )
+        .into_response())
 }

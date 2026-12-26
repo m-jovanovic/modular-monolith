@@ -28,7 +28,6 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The RegisterUser use case: its request types, handler, endpoint and event handlers. */
 public final class RegisterUser {
     private RegisterUser() {
     }
@@ -58,8 +57,9 @@ public final class RegisterUser {
         /** Registers an account with an explicit role; used only by demo seeding and the first administrator. */
         public Result<UUID> handle(RegisterUserCommand cmd, Role role) {
             Optional<ValidationDomainError> err = ValidationSupport.create()
-                    .notBlank("Email", cmd.email()).email("Email", cmd.email())
+                    .notBlank("Email", cmd.email())
                     .maxLength("Email", cmd.email() == null ? null : cmd.email().toLowerCase(Locale.ROOT), 256)
+                    .email("Email", cmd.email())
                     .notBlank("Password", cmd.password()).minLength("Password", cmd.password(), 8).maxLength("Password", cmd.password(), 128)
                     .notBlank("FirstName", cmd.firstName()).maxLength("FirstName", cmd.firstName(), 100)
                     .notBlank("LastName", cmd.lastName()).maxLength("LastName", cmd.lastName(), 100)

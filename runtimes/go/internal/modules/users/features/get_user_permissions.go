@@ -2,38 +2,11 @@ package features
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 )
-
-type GetUserPermissionsQuery struct {
-	IdentityID string
-}
-
-type GetUserPermissionsHandler struct {
-	pool *pgxpool.Pool
-}
-
-func NewGetUserPermissionsHandler(pool *pgxpool.Pool) *GetUserPermissionsHandler {
-	return &GetUserPermissionsHandler{pool: pool}
-}
-
-func (h *GetUserPermissionsHandler) Handle(ctx context.Context, query GetUserPermissionsQuery) (domain.Result[auth.UserPermissions], error) {
-	perms, found, err := queryUserPermissions(ctx, h.pool, query.IdentityID)
-	if err != nil {
-		return domain.Result[auth.UserPermissions]{}, err
-	}
-	if !found {
-		return domain.Failure[auth.UserPermissions](
-			domain.NewNotFound("Users.PermissionsNotFound", fmt.Sprintf("No active permissions found for identity '%s'.", query.IdentityID)),
-		), nil
-	}
-	return domain.Success(perms), nil
-}
 
 func queryUserPermissions(ctx context.Context, pool *pgxpool.Pool, identityID string) (auth.UserPermissions, bool, error) {
 	const sql = `

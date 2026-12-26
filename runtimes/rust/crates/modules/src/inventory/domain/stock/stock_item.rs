@@ -19,7 +19,7 @@ pub struct StockItem {
     pub reorder_threshold: i32,
     pub is_discontinued: bool,
     pub updated_at_utc: DateTime<Utc>,
-    domain_events: Vec<DomainEventEnvelope>,
+    pub(crate) domain_events: Vec<DomainEventEnvelope>,
 }
 
 impl StockItem {
@@ -65,33 +65,6 @@ impl StockItem {
             None
         };
         (item, movement)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn rehydrate(
-        id: Uuid,
-        product_id: Uuid,
-        sku: String,
-        product_name: String,
-        quantity_on_hand: i32,
-        quantity_reserved: i32,
-        reorder_threshold: i32,
-        is_discontinued: bool,
-        updated_at_utc: DateTime<Utc>,
-    ) -> Self {
-        Self {
-            id,
-            product_id,
-            sku,
-            version: None,
-            product_name,
-            quantity_on_hand,
-            quantity_reserved,
-            reorder_threshold,
-            is_discontinued,
-            updated_at_utc,
-            domain_events: Vec::new(),
-        }
     }
 
     pub fn restock(
@@ -336,16 +309,6 @@ mod tests {
     #[test]
     fn stock_item_adjust_restock_discontinue_and_reservation_cover_all_branches() {
         let now = Utc::now();
-        for mt in [
-            StockMovementType::InitialStock,
-            StockMovementType::Restock,
-            StockMovementType::Adjustment,
-            StockMovementType::Reserved,
-            StockMovementType::Released,
-            StockMovementType::Dispatched,
-        ] {
-            assert!(!mt.as_str().is_empty());
-        }
         for (st, raw) in [
             (ReservationStatus::Reserved, "Reserved"),
             (ReservationStatus::Committed, "Committed"),
@@ -393,19 +356,6 @@ mod tests {
         item.mark_discontinued(now);
         assert!(item.restock(1, "blocked", now).is_err());
 
-        let rehydrated = StockItem::rehydrate(
-            item.id,
-            item.product_id,
-            item.sku.clone(),
-            item.product_name.clone(),
-            5,
-            1,
-            2,
-            false,
-            now,
-        );
-        assert_eq!(rehydrated.available_quantity(), 4);
-
         let mut res = StockReservation::create_reserved(
             Uuid::now_v7(),
             None,
@@ -424,27 +374,13 @@ mod tests {
             now,
         );
         assert_eq!(res.take_domain_events().len(), 1);
+        let mut res2 = res.clone();
         assert!(res.mark_released(now));
         assert!(!res.mark_released(now));
         // A shipment that left before the cancellation landed still commits the released hold.
         assert!(res.mark_committed(now));
         assert!(!res.mark_committed(now));
 
-        let mut res2 = StockReservation::rehydrate(
-            Uuid::now_v7(),
-            Uuid::now_v7(),
-            "ORD-101".into(),
-            "Buyer".into(),
-            "Street".into(),
-            "City".into(),
-            "US".into(),
-            "10001".into(),
-            ReservationStatus::Reserved,
-            None,
-            now,
-            now,
-            vec![],
-        );
         assert!(res2.mark_committed(now));
         assert!(!res2.mark_committed(now));
 
@@ -457,7 +393,5 @@ mod tests {
         );
         assert_eq!(rejected.status, ReservationStatus::Rejected);
         assert_eq!(rejected.take_domain_events().len(), 1);
-
-        let _ = InventoryErrors::stock_item_not_found(product_id);
     }
 }

@@ -3,8 +3,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import re
-import secrets
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -23,6 +21,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Error, ErrorType, ValidationError
+from modular_monolith.common.serialization import to_json
 from modular_monolith.common.trusted_proxies import TrustedProxies
 
 logger = logging.getLogger("modular_monolith.web")
@@ -49,29 +48,11 @@ def to_money(value: Decimal | float | int) -> Decimal:
     return amount.quantize(_CENT)
 
 
-# A Decimal is first written as a string that carries this per-process token, then the quoted string is replaced by
-# the bare number. Request text can never forge the token: it is random, and json.dumps escapes the NUL it starts with.
-_DECIMAL_TOKEN = f"\u0000{secrets.token_hex(8)}:"
-_DECIMAL_PLACEHOLDER = re.compile('"' + re.escape(json.dumps(_DECIMAL_TOKEN)[1:-1]) + r'(-?[0-9]+(?:\.[0-9]+)?)"')
-
-
-def _encode_decimal(value: object) -> str:
-    if isinstance(value, Decimal) and value.is_finite():
-        return _DECIMAL_TOKEN + format(value, "f")
-    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
-
-
-# One encoder for every response: json.dumps builds a new one per call when it is given any option.
-_ENCODE_JSON = json.JSONEncoder(
-    ensure_ascii=False, allow_nan=False, separators=(",", ":"), default=_encode_decimal
-).encode
-
-
 class ExactJSONResponse(JSONResponse):
     """A JSON response that writes Decimal amounts as exact JSON numbers, never through a binary float."""
 
     def render(self, content: Any) -> bytes:
-        return _DECIMAL_PLACEHOLDER.sub(r"\1", _ENCODE_JSON(content)).encode("utf-8")
+        return to_json(content).encode("utf-8")
 
 
 def problem_response(error: Error) -> JSONResponse:
@@ -263,17 +244,51 @@ def no_content_response() -> Response:
     return Response(status_code=204)
 
 
+class UnhandledExceptionMiddleware:
+    """Answers 500 to an unexpected exception inside the other middleware, so the response still gets its CORS and
+    `traceparent` headers and is counted in the request metric. The exception is raised again afterwards, which marks
+    the server span as failed. Starlette runs a handler for `Exception` outside all of them."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        started = False
+
+        async def send_tracked(message: Message) -> None:
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self._app(scope, receive, send_tracked)
+        except Exception as exc:
+            if scope["type"] == "http":
+                logger.error("Unhandled exception on %s %s", scope["method"], scope["path"], exc_info=exc)
+                if not started:
+                    error = Error.failure("Server.Failure", "An unexpected error occurred.")
+                    await problem_response(error)(scope, receive, send_tracked)
+            raise
+
+
+def _unreadable_body_response() -> JSONResponse:
+    return problem_response(
+        ValidationError.create(
+            [Error.validation("Request.InvalidJson", "The request body is not valid JSON for this endpoint.")]
+        )
+    )
+
+
 def register_exception_handlers(app: FastAPI) -> None:
+    """Call it before adding other middleware, which then runs around the 500 response."""
+    app.add_middleware(UnhandledExceptionMiddleware)
+
     @app.exception_handler(RequestValidationError)
     async def _handle_validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
         # A path id that is not a UUID matches no resource; any other unreadable input is Request.InvalidJson.
         if any(err.get("loc", ("",))[0] == "path" for err in exc.errors()):
             return routing_problem_response(404)
-        return problem_response(
-            ValidationError.create(
-                [Error.validation("Request.InvalidJson", "The request body is not valid JSON for this endpoint.")]
-            )
-        )
+        return _unreadable_body_response()
 
     @app.exception_handler(StarletteHTTPException)
     async def _handle_http_exception(_request: Request, exc: StarletteHTTPException) -> Response:
@@ -283,6 +298,9 @@ def register_exception_handlers(app: FastAPI) -> None:
             return routing_problem_response(exc.status_code, exc.headers)
         if exc.status_code == 413:
             return payload_too_large_response()
+        if exc.status_code == 400:
+            # FastAPI's own body parsing: invalid UTF-8, nesting that is too deep or a number that is too long.
+            return _unreadable_body_response()
         return problem_response(Error.problem("General.BadRequest", str(exc.detail or "Bad request.")))
 
     @app.exception_handler(RateLimitExceeded)
@@ -298,11 +316,6 @@ def register_exception_handlers(app: FastAPI) -> None:
             media_type="application/problem+json",
             headers={"Retry-After": str(exc.retry_after_seconds)},
         )
-
-    @app.exception_handler(Exception)
-    async def _handle_unhandled_exception(request: Request, exc: Exception) -> JSONResponse:
-        logger.error("Unhandled exception on %s %s", request.method, request.url.path, exc_info=exc)
-        return problem_response(Error.failure("Server.Failure", "An unexpected error occurred."))
 
 
 async def optional_authentication(request: Request) -> AuthContext | None:

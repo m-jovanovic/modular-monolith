@@ -18,7 +18,7 @@ import {
   Warehouse,
   X
 } from 'lucide-react';
-import { api, onExpired, type ArchitectureSnapshot, type AuthSession, type DemoPersona } from './api';
+import { api, sessionRejected, type ArchitectureSnapshot, type AuthSession, type DemoPersona } from './api';
 import Catalog from './Catalog';
 import Fulfillment from './Fulfillment';
 import { Inventory, Overview, Purchasing } from './Inventory';
@@ -243,13 +243,6 @@ export default function App() {
     setAccount(false);
   }
   useEffect(() => {
-    onExpired((token) => {
-      if (token !== session?.accessToken) return;
-      setSignInError('Your session has ended. Sign in to continue.');
-      setAccount(true);
-    });
-  }, [session]);
-  useEffect(() => {
     let active = true;
     async function bootstrap() {
       const [people, arch] = await Promise.all([
@@ -290,6 +283,18 @@ export default function App() {
       active = false;
     };
   }, []);
+  useEffect(() => {
+    const reject = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== session?.accessToken) return;
+      localStorage.removeItem(sessionKey);
+      // An open form stays with its values, so signing in to the same account can finish it.
+      if (!document.querySelector('dialog')) setSession(null);
+      setSignInError('Your session has expired. Sign in again.');
+      setAccount(true);
+    };
+    window.addEventListener(sessionRejected, reject);
+    return () => window.removeEventListener(sessionRejected, reject);
+  }, [session]);
   return (
     <>
       {booting ? (

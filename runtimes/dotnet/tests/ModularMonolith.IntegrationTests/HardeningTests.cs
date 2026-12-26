@@ -61,8 +61,8 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
     {
         using HttpClient admin = await factory.CreateAuthenticatedClientAsync("admin@example.com", "Demo!Admin123");
         using HttpClient buyer = await factory.CreateAuthenticatedClientAsync("buyer@example.com", "Demo!Buyer123");
-        Guid productId = await CreateStockedProductAsync(admin, admin, "TICK", 3);
-        Guid id = await PlaceOrderAsync(buyer, productId, 1, idempotencyKey: null);
+        Guid productId = await factory.CreateStockedProductAsync(admin, admin, "TICK", 3);
+        Guid id = await buyer.PlaceOrderAsync(productId, 1);
         await factory.WaitForAsyncProcessingAsync();
 
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
@@ -82,10 +82,10 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
         using HttpClient admin = await factory.CreateAuthenticatedClientAsync("admin@example.com", "Demo!Admin123");
         using HttpClient buyer = await factory.CreateAuthenticatedClientAsync("buyer@example.com", "Demo!Buyer123");
         using HttpClient warehouse = await factory.CreateAuthenticatedClientAsync("warehouse@example.com", "Demo!Warehouse123");
-        Guid productId = await CreateStockedProductAsync(admin, warehouse, "IDEM", 5);
+        Guid productId = await factory.CreateStockedProductAsync(admin, warehouse, "IDEM", 5);
 
         string key = $"checkout-{Guid.CreateVersion7():N}";
-        Guid[] orderIds = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => PlaceOrderAsync(buyer, productId, 1, key)));
+        Guid[] orderIds = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => buyer.PlaceOrderAsync(productId, 1, key)));
 
         Assert.Single(orderIds.Distinct());
         Assert.Matches("^ORD-\\d{8}-[0-9A-F]{12}$", (await buyer.GetFromJsonAsync<OrderResponse>($"/api/orders/{orderIds[0]}"))!.OrderNumber);
@@ -95,8 +95,8 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
             "SELECT COUNT(*)::int FROM orders.orders WHERE idempotency_key = @key", new { key }));
 
         // A different key is a different order; an oversized key is a validation error.
-        Assert.NotEqual(orderIds[0], await PlaceOrderAsync(buyer, productId, 1, $"{key}-2"));
-        using HttpRequestMessage oversized = OrderRequest(productId, 1, new string('k', 101));
+        Assert.NotEqual(orderIds[0], await buyer.PlaceOrderAsync(productId, 1, $"{key}-2"));
+        using HttpRequestMessage oversized = CommerceTestExtensions.OrderRequest(productId, 1, new string('k', 101));
         Assert.Equal(HttpStatusCode.BadRequest, (await buyer.SendAsync(oversized)).StatusCode);
     }
 
@@ -107,9 +107,9 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
         using HttpClient admin = await factory.CreateAuthenticatedClientAsync("admin@example.com", "Demo!Admin123");
         using HttpClient buyer = await factory.CreateAuthenticatedClientAsync("buyer@example.com", "Demo!Buyer123");
         using HttpClient warehouse = await factory.CreateAuthenticatedClientAsync("warehouse@example.com", "Demo!Warehouse123");
-        Guid productId = await CreateStockedProductAsync(admin, warehouse, "PICK", 4);
+        Guid productId = await factory.CreateStockedProductAsync(admin, warehouse, "PICK", 4);
 
-        Guid orderId = await PlaceOrderAsync(buyer, productId, 2, idempotencyKey: null);
+        Guid orderId = await buyer.PlaceOrderAsync(productId, 2);
         await factory.WaitForAsyncProcessingAsync();
         ShipmentResponse shipment = (await warehouse.GetFromJsonAsync<PagedList<ShipmentResponse>>("/api/shipments?pageSize=100"))!
             .Items.Single(s => s.OrderId == orderId);
@@ -156,7 +156,7 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
         await factory.WaitForAsyncProcessingAsync();
         using HttpClient admin = await factory.CreateAuthenticatedClientAsync("admin@example.com", "Demo!Admin123");
         using HttpClient warehouse = await factory.CreateAuthenticatedClientAsync("warehouse@example.com", "Demo!Warehouse123");
-        Guid productId = await CreateStockedProductAsync(admin, warehouse, "RLS", 10);
+        Guid productId = await factory.CreateStockedProductAsync(admin, warehouse, "RLS", 10);
         StockItemResponse before = (await warehouse.GetFromJsonAsync<StockItemResponse>($"/api/inventory/stock/{productId}"))!;
 
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
@@ -393,10 +393,10 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
 
         // The loser of an idempotency-key race gets the order that won.
         Guid winner = Guid.CreateVersion7();
-        Guid productId = await CreateStockedProductAsync(admin, admin, "RACE", 5);
+        Guid productId = await factory.CreateStockedProductAsync(admin, admin, "RACE", 5);
         await using NpgsqlConnection connection = new(factory.ConnectionString);
         Guid buyerId = await connection.ExecuteScalarAsync<Guid>("SELECT id FROM users.users WHERE email = 'buyer@example.com'");
-        using HttpRequestMessage retry = OrderRequest(productId, 1, $"race-{token}");
+        using HttpRequestMessage retry = CommerceTestExtensions.OrderRequest(productId, 1, $"race-{token}");
         using HttpResponseMessage placed = await WhileRowIsUncommittedAsync(
             """
             INSERT INTO orders.orders (id, order_number, customer_id, customer_name, customer_email, shipping_street, shipping_city,
@@ -406,18 +406,8 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
             new { winner, number = $"ORD-{token}", buyerId, key = $"race-{token}" },
             () => buyer.SendAsync(retry));
         Assert.Equal(HttpStatusCode.Created, placed.StatusCode);
-        Assert.Equal(winner, (await placed.Content.ReadFromJsonAsync<CreatedOrder>())!.OrderId);
+        Assert.Equal(winner, (await placed.Content.ReadFromJsonAsync<CreatedOrderDto>())!.OrderId);
         await factory.WaitForAsyncProcessingAsync();
-    }
-
-    [Fact]
-    public async Task PlaceOrder_ForAnUnknownCustomerWithoutAnEmail_IsRefused()
-    {
-        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
-        PlaceOrderCommandHandler handler = scope.ServiceProvider.GetRequiredService<PlaceOrderCommandHandler>();
-        Result<Guid> refused = await handler.Handle(new PlaceOrderCommand(
-            Guid.CreateVersion7(), " ", null, "1 St", "City", "US", "10001", [new PlaceOrderLineRequest(Guid.CreateVersion7(), 1)]));
-        Assert.Equal("Orders.CustomerNotFound", refused.Error.Code);
     }
 
     /// <summary>Sends the request while the competing row is inserted but not committed, then commits the row.</summary>
@@ -451,61 +441,29 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
         }
     }
 
-    private async Task<Guid> CreateStockedProductAsync(HttpClient admin, HttpClient warehouse, string prefix, int quantity)
+    [Fact]
+    public async Task UnreadableRequests_AnswerWithAProblemInsteadOfAServerError()
     {
-        CategoryResponse[] categories = (await admin.GetFromJsonAsync<CategoryResponse[]>("/api/catalog/categories"))!;
-        using HttpResponseMessage created = await admin.PostAsJsonAsync("/api/catalog/products", new
-        {
-            categoryId = categories[0].Id,
-            sku = $"{prefix}-{Guid.CreateVersion7().ToString("N")[^6..].ToUpperInvariant()}",
-            name = $"{prefix} test unit",
-            description = "Hardening test product",
-            unitPrice = 100m,
-            currency = "USD",
-            weightGrams = 500,
-            publishImmediately = true
-        });
-        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        Guid productId = (await created.Content.ReadFromJsonAsync<CreatedProduct>())!.ProductId;
-        await factory.WaitForAsyncProcessingAsync();
+        using HttpClient client = factory.CreateClient();
 
-        StockItemResponse provisioned = (await warehouse.GetFromJsonAsync<StockItemResponse>($"/api/inventory/stock/{productId}"))!;
-        Assert.Equal(0, provisioned.QuantityOnHand);
-        await warehouse.StockAsync(productId, quantity, 1);
-        return productId;
-    }
+        await ExpectAsync(await client.GetAsync("/api/catalog/products?search=a%00b"), 400, "General.Validation");
+        await ExpectAsync(await PostLoginAsync("""{"email":"a\u0000@example.com","password":"x"}""", "application/json"), 400, "General.Validation");
+        await ExpectAsync(await PostLoginAsync("""{"email":"a@example.com","password":"x\u0000"}""", "application/json"), 400, "Users.InvalidCredentials");
+        await ExpectAsync(await PostLoginAsync("{}", "text/plain"), 415, "Request.UnsupportedMediaType");
+        await ExpectAsync(await PostLoginAsync("{}", null), 415, "Request.UnsupportedMediaType");
 
-    private static async Task<Guid> PlaceOrderAsync(HttpClient buyer, Guid productId, int quantity, string? idempotencyKey)
-    {
-        using HttpRequestMessage request = OrderRequest(productId, quantity, idempotencyKey);
-        using HttpResponseMessage response = await buyer.SendAsync(request);
-        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
-        return (await response.Content.ReadFromJsonAsync<CreatedOrder>())!.OrderId;
-    }
-
-    private static HttpRequestMessage OrderRequest(Guid productId, int quantity, string? idempotencyKey)
-    {
-        HttpRequestMessage request = new(HttpMethod.Post, "/api/orders")
+        Task<HttpResponseMessage> PostLoginAsync(string body, string? mediaType)
         {
-            Content = JsonContent.Create(new
-            {
-                recipientName = "Receiving dock",
-                shippingStreet = "1 Hardening Way",
-                shippingCity = "Austin",
-                shippingCountry = "USA",
-                shippingPostalCode = "78701",
-                items = new[] { new { productId, quantity } }
-            })
-        };
-        if (idempotencyKey is not null)
-        {
-            request.Headers.Add("Idempotency-Key", idempotencyKey);
+            ByteArrayContent content = new(System.Text.Encoding.UTF8.GetBytes(body));
+            content.Headers.ContentType = mediaType is null ? null : new(mediaType);
+            return client.PostAsync("/api/users/login", content);
         }
 
-        return request;
+        static async Task ExpectAsync(HttpResponseMessage response, int status, string title)
+        {
+            Assert.Equal(status, (int)response.StatusCode);
+            Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+            Assert.Equal(title, (await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("title").GetString());
+        }
     }
-
-    private sealed record CreatedProduct(Guid ProductId);
-
-    private sealed record CreatedOrder(Guid OrderId);
 }

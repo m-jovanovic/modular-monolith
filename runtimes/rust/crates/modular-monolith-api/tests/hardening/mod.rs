@@ -20,7 +20,7 @@ use modular_monolith_modules::users::features::change_user_role::{
 use modular_monolith_modules::users::features::provision_external_user::{
     ProvisionExternalUserCommand, ProvisionExternalUserHandler,
 };
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, Method, StatusCode};
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -38,35 +38,48 @@ struct Harness {
 }
 
 impl Harness {
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        token: &str,
+        body: Option<&Value>,
+    ) -> (StatusCode, Value) {
+        let mut request = self
+            .client
+            .request(method, format!("{}{path}", self.base))
+            .bearer_auth(token);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
     async fn create_product(&self, stock: i32) -> Uuid {
         let suffix = &Uuid::now_v7().simple().to_string()[20..];
-        let created: Value = self
-            .client
-            .post(format!("{}/api/catalog/products", self.base))
-            .bearer_auth(&self.catalog)
-            .json(&json!({
-                "categoryId": self.category_id, "sku": format!("HRD-{suffix}"), "name": "Hardening",
-                "unitPrice": 10, "currency": "USD", "weightGrams": 100, "publishImmediately": true,
-            }))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let product = json!({
+            "categoryId": self.category_id, "sku": format!("HRD-{suffix}"), "name": "Hardening",
+            "unitPrice": 10, "currency": "USD", "weightGrams": 100, "publishImmediately": true,
+        });
+        let (_, created) = self
+            .send(
+                Method::POST,
+                "/api/catalog/products",
+                &self.catalog,
+                Some(&product),
+            )
+            .await;
         let id = Uuid::parse_str(created["productId"].as_str().unwrap()).unwrap();
         wait_for_async_drain(&self.app).await;
-        let adjusted = self
-            .client
-            .put(format!("{}/api/inventory/stock/{id}/adjust", self.base))
-            .bearer_auth(&self.warehouse)
-            .json(
-                &json!({"quantityDelta": stock, "reorderThreshold": 1, "reason": "Opening stock"}),
-            )
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(adjusted.status(), StatusCode::NO_CONTENT);
+        let adjustment =
+            json!({"quantityDelta": stock, "reorderThreshold": 1, "reason": "Opening stock"});
+        let path = format!("/api/inventory/stock/{id}/adjust");
+        let (status, _) = self
+            .send(Method::PUT, &path, &self.warehouse, Some(&adjustment))
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
         id
     }
 
@@ -98,16 +111,8 @@ impl Harness {
     }
 
     async fn stock_of(&self, product_id: Uuid) -> (i64, i64) {
-        let item: Value = self
-            .client
-            .get(format!("{}/api/inventory/stock/{product_id}", self.base))
-            .bearer_auth(&self.warehouse)
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let path = format!("/api/inventory/stock/{product_id}");
+        let (_, item) = self.send(Method::GET, &path, &self.warehouse, None).await;
         (
             item["quantityOnHand"].as_i64().unwrap(),
             item["quantityReserved"].as_i64().unwrap(),
@@ -138,10 +143,9 @@ fn is_business_number(value: &str, prefix: &str) -> bool {
 }
 
 #[tokio::test]
-async fn review_hardening() {
-    let Some(db) = TestDatabase::create("hardening").await else {
-        return;
-    };
+#[ignore = "needs APP_TEST_DATABASE_URL"]
+async fn concurrent_requests_retries_and_late_events_keep_data_consistent() {
+    let db = TestDatabase::create("hardening").await;
     let db_url = db.url.clone();
     let app = build_app(default_test_config(db_url))
         .await
@@ -185,14 +189,10 @@ async fn review_hardening() {
     permission_lookup_faults_are_server_errors(&h).await;
 
     // Customers see their orders and shipments, not the warehouse ledger.
-    let movements = h
-        .client
-        .get(format!("{}/api/inventory/movements", h.base))
-        .bearer_auth(&h.buyer)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(movements.status(), StatusCode::FORBIDDEN);
+    let (status, _) = h
+        .send(Method::GET, "/api/inventory/movements", &h.buyer, None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
     h.app.shutdown().await;
     server.abort();
@@ -254,16 +254,8 @@ async fn idempotency_key_returns_the_first_order(h: &Harness) {
     let (status, _) = h.place_order(product_id, Some(&"k".repeat(101)), 1).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    let order: Value = h
-        .client
-        .get(format!("{}/api/orders/{}", h.base, attempts[0].1))
-        .bearer_auth(&h.buyer)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let path = format!("/api/orders/{}", attempts[0].1);
+    let (_, order) = h.send(Method::GET, &path, &h.buyer, None).await;
     let number = order["orderNumber"].as_str().unwrap();
     assert!(
         is_business_number(number, "ORD-"),
@@ -309,16 +301,14 @@ async fn cancel_is_refused_once_picking_starts(h: &Harness) {
     assert_eq!(status, StatusCode::CREATED);
     wait_for_async_drain(&h.app).await;
 
-    let shipments: Value = h
-        .client
-        .get(format!("{}/api/shipments?pageSize=100", h.base))
-        .bearer_auth(&h.warehouse)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let (_, shipments) = h
+        .send(
+            Method::GET,
+            "/api/shipments?pageSize=100",
+            &h.warehouse,
+            None,
+        )
+        .await;
     let shipment = shipments["items"]
         .as_array()
         .unwrap()
@@ -332,40 +322,23 @@ async fn cancel_is_refused_once_picking_starts(h: &Harness) {
     );
     let shipment_id = shipment["id"].as_str().unwrap().to_string();
 
-    let picking = h
-        .client
-        .post(format!(
-            "{}/api/shipments/{shipment_id}/start-picking",
-            h.base
-        ))
-        .bearer_auth(&h.warehouse)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(picking.status(), StatusCode::NO_CONTENT);
+    let path = format!("/api/shipments/{shipment_id}/start-picking");
+    let (status, _) = h.send(Method::POST, &path, &h.warehouse, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
     wait_for_async_drain(&h.app).await;
 
-    let cancel = h
-        .client
-        .post(format!("{}/api/orders/{order_id}/cancel", h.base))
-        .bearer_auth(&h.buyer)
-        .json(&json!({"reason": "Changed my mind"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(cancel.status(), StatusCode::CONFLICT);
-    let problem: Value = cancel.json().await.unwrap();
+    let path = format!("/api/orders/{order_id}/cancel");
+    let reason = json!({"reason": "Changed my mind"});
+    let (status, problem) = h.send(Method::POST, &path, &h.buyer, Some(&reason)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(problem["title"], "Orders.FulfilmentStarted");
 
-    let dispatch = h
-        .client
-        .post(format!("{}/api/shipments/{shipment_id}/dispatch", h.base))
-        .bearer_auth(&h.warehouse)
-        .json(&json!({"carrier": "DHL"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(dispatch.status(), StatusCode::NO_CONTENT);
+    let path = format!("/api/shipments/{shipment_id}/dispatch");
+    let carrier = json!({"carrier": "DHL"});
+    let (status, _) = h
+        .send(Method::POST, &path, &h.warehouse, Some(&carrier))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
     wait_for_async_drain(&h.app).await;
     assert_eq!(h.stock_of(product_id).await, (2, 0));
 }
@@ -455,26 +428,16 @@ async fn repeated_stock_and_cancellation_events_change_nothing(h: &Harness) {
 
 async fn purchase_orders_are_refused_for_discontinued_stock_and_past_the_stock_limit(h: &Harness) {
     let product_id = h.create_product(1).await;
-    let url = format!("{}/api/inventory/purchase-orders", h.base);
-    let post = |url: String, body: Value| async move {
-        let response = h
-            .client
-            .post(url)
-            .bearer_auth(&h.warehouse)
-            .json(&body)
-            .send()
-            .await
-            .unwrap();
-        let status = response.status();
-        let body: Value = response.json().await.unwrap_or(Value::Null);
-        (status, body)
+    let path = "/api/inventory/purchase-orders";
+    let post = |path: String, body: Value| async move {
+        h.send(Method::POST, &path, &h.warehouse, Some(&body)).await
     };
     let order = json!({"productId": product_id, "supplier": "Allied", "quantity": 5});
     let receipt = json!({"quantity": 5, "receiptReference": "Slip 1"});
-    let (status, created) = post(url.clone(), order.clone()).await;
+    let (status, created) = post(path.into(), order.clone()).await;
     assert_eq!(status, StatusCode::CREATED);
     let receive = format!(
-        "{url}/{}/receive",
+        "{path}/{}/receive",
         created["purchaseOrderId"].as_str().unwrap()
     );
     let set_stock = |sql: &'static str| async move {
@@ -485,7 +448,11 @@ async fn purchase_orders_are_refused_for_discontinued_stock_and_past_the_stock_l
             .unwrap();
     };
 
-    let (status, body) = post(format!("{url}/{}/receive", Uuid::now_v7()), receipt.clone()).await;
+    let (status, body) = post(
+        format!("{path}/{}/receive", Uuid::now_v7()),
+        receipt.clone(),
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["title"], "Inventory.PurchaseOrderNotFound");
     let (status, _) = post(
@@ -505,8 +472,8 @@ async fn purchase_orders_are_refused_for_discontinued_stock_and_past_the_stock_l
 
     set_stock("UPDATE inventory.stock_items SET is_discontinued = TRUE WHERE product_id = $1")
         .await;
-    for (url, body) in [(receive, receipt), (url, order)] {
-        let (status, body) = post(url, body).await;
+    for (path, body) in [(receive, receipt), (path.into(), order)] {
+        let (status, body) = post(path, body).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(body["title"], "Inventory.ProductDiscontinued");
     }

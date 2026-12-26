@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import ConfigDict
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
@@ -48,9 +47,7 @@ class UpdateUserProfileCommandHandler:
 
         # The profile-updated event takes its timestamp here, under the row lock, so two updates of one user
         # are stamped in the order they commit. Consumers keep the profile with the newest timestamp.
-        res = user.update_profile(command.first_name, command.last_name)
-        if res.is_failure:
-            return res
+        user.update_profile(command.first_name, command.last_name)
 
         self._db.update_profile(user)
         await self._db.save_changes()
@@ -75,7 +72,6 @@ class UserProfileUpdatedDomainEventHandler:
 
 
 class UpdateProfileRequest(RequestModel):
-    model_config = ConfigDict(populate_by_name=True)
     firstName: str = ""
     lastName: str = ""
 

@@ -102,12 +102,6 @@ public final class User extends Entity {
         return user;
     }
 
-    public void linkExternalIdentity(String newIdentityId) {
-        if (newIdentityId != null && !newIdentityId.isBlank()) {
-            this.identityId = newIdentityId.trim();
-        }
-    }
-
     public Result<Void> updateProfile(String newFirstName, String newLastName, Instant occurredAtUtc) {
         String trimmedFirst = newFirstName.trim();
         String trimmedLast = newLastName.trim();

@@ -17,7 +17,7 @@ public interface IEventBus
         CancellationToken cancellationToken = default)
         where TIntegrationEvent : IIntegrationEvent;
 
-    /// <summary>Messages waiting for, or being processed by, one subscription.</summary>
+    /// <summary>Messages waiting for one subscription. RabbitMQ also counts the deliveries it has not acked yet.</summary>
     ValueTask<int> GetPendingCountAsync(string subscriptionName, CancellationToken cancellationToken = default);
 
     /// <summary>Messages in one subscription's broker dead-letter queue, or 0 while the broker is unreachable.</summary>

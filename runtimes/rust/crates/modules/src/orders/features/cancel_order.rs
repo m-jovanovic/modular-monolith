@@ -22,7 +22,6 @@ use modular_monolith_common::web::parse_uuid_param;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::AuthOutcome;
 use modular_monolith_common::web::OptionalJson;
-use modular_monolith_common::web::RawIdPath;
 use serde::Deserialize;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -89,24 +88,18 @@ pub(crate) struct CancelOrderRequest {
 pub(crate) async fn cancel_order(
     State(module): State<Arc<OrdersModule>>,
     auth: Option<Extension<AuthOutcome>>,
-    axum::extract::Path(raw_id): RawIdPath,
+    axum::extract::Path(raw_id): axum::extract::Path<String>,
     OptionalJson(req_opt): OptionalJson<CancelOrderRequest>,
-) -> Response {
-    let principal = match require_permission(auth.as_ref().map(|e| &e.0), PERM_CREATE_ORDERS) {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
+) -> Result<Response, Response> {
+    let principal = require_permission(auth.as_ref().map(|e| &e.0), PERM_CREATE_ORDERS)?;
     let owner = (!principal.has_permission(PERM_MANAGE_ORDERS)).then_some(principal.user_id);
-    let id = match parse_uuid_param(&raw_id, "id") {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
+    let id = parse_uuid_param(&raw_id, "id")?;
     let reason = req_opt
         .and_then(|r| r.reason)
         .unwrap_or_else(|| "Cancelled via API".to_string());
 
-    match CancelOrderHandler::handle(&module.db, &module.clock, id, &reason, owner).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => api_problem(err),
-    }
+    CancelOrderHandler::handle(&module.db, &module.clock, id, &reason, owner)
+        .await
+        .map_err(api_problem)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }

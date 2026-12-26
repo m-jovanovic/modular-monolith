@@ -7,9 +7,6 @@ public static class InventoryErrors
     public static Error StockItemNotFound(Guid productId) =>
         Error.NotFound("Inventory.StockItemNotFound", $"Stock item for product '{productId}' was not found.");
 
-    public static Error ReservationNotFound(Guid orderId) =>
-        Error.NotFound("Inventory.ReservationNotFound", $"Stock reservation for order '{orderId}' was not found.");
-
     public static readonly Error InvalidQuantity =
         Error.Problem("Inventory.InvalidQuantity", "Stock quantity must be positive.");
 

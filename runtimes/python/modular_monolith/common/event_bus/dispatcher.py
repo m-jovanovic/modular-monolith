@@ -98,7 +98,7 @@ class SubscriptionDispatcher:
     async def replay(self, dead_letter_id: UUID, transport_name: str) -> Result[None]:
         found = next(((key, d) for key, d in self._dead_letters.items() if d.item.id == dead_letter_id), None)
         if found is None:
-            return Result.failure(Error.not_found("EventBus.DeadLetterNotFound", "The dead letter was not found."))
+            return Result.failure(Error.not_found("General.NotFound", "There is no dead letter with this id."))
         key, stored = found
         if await self.deliver(stored.subscription, stored.event, None, transport_name):
             return Result.success(None)

@@ -70,7 +70,7 @@ impl CreateProductHandler {
         );
         v.finish()?;
 
-        if db.get_category_by_id(cmd.category_id).await?.is_none() {
+        if !db.exists_category_by_id(cmd.category_id).await? {
             return Err(CatalogErrors::category_not_found(cmd.category_id));
         }
 
@@ -131,11 +131,9 @@ pub(crate) async fn create_product(
     State(module): State<Arc<CatalogModule>>,
     auth: Option<Extension<AuthOutcome>>,
     ApiJson(req): ApiJson<CreateProductRequest>,
-) -> Response {
-    if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), PERM_MODIFY_CATALOG) {
-        return resp;
-    }
-    match CreateProductHandler::handle(
+) -> Result<Response, Response> {
+    require_permission(auth.as_ref().map(|e| &e.0), PERM_MODIFY_CATALOG)?;
+    let id = CreateProductHandler::handle(
         &module.db,
         &module.clock,
         CreateProductCommand {
@@ -150,13 +148,11 @@ pub(crate) async fn create_product(
         },
     )
     .await
-    {
-        Ok(id) => (
-            StatusCode::CREATED,
-            [(header::LOCATION, format!("/api/catalog/products/{id}"))],
-            Json(serde_json::json!({ "productId": id })),
-        )
-            .into_response(),
-        Err(err) => api_problem(err),
-    }
+    .map_err(api_problem)?;
+    Ok((
+        StatusCode::CREATED,
+        [(header::LOCATION, format!("/api/catalog/products/{id}"))],
+        Json(serde_json::json!({ "productId": id })),
+    )
+        .into_response())
 }

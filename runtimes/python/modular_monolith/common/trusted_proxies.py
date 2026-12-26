@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import ipaddress
-from typing import Union
 
-_Network = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]  # noqa: UP007
-_Address = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]  # noqa: UP007
+_Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+_Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 _LOOPBACK: tuple[_Network, ...] = (ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128"))
 

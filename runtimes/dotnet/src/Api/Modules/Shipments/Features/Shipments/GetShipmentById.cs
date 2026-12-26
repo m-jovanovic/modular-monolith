@@ -1,9 +1,6 @@
 using System.Data.Common;
 using System.Security.Claims;
 using Dapper;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
@@ -42,30 +39,14 @@ internal sealed class GetShipmentByIdQueryHandler(NpgsqlDataSource dataSource)
     private static string Sql(string where) =>
         $"""
         SELECT
-            s.id AS Id,
-            s.shipment_number AS ShipmentNumber,
-            s.order_id AS OrderId,
-            s.order_number AS OrderNumber,
-            s.recipient_name AS RecipientName,
-            s.shipping_street AS ShippingStreet,
-            s.shipping_city AS ShippingCity,
-            s.shipping_country AS ShippingCountry,
-            s.shipping_postal_code AS ShippingPostalCode,
-            s.status AS Status,
-            s.carrier AS Carrier,
-            s.tracking_code AS TrackingCode,
-            s.created_at_utc AS CreatedAtUtc,
-            s.dispatched_at_utc AS DispatchedAtUtc,
-            s.delivered_at_utc AS DeliveredAtUtc
+            s.id, s.shipment_number, s.order_id, s.order_number, s.recipient_name, s.shipping_street,
+            s.shipping_city, s.shipping_country, s.shipping_postal_code, s.status, s.carrier, s.tracking_code,
+            s.created_at_utc, s.dispatched_at_utc, s.delivered_at_utc
         FROM shipments.shipments s
         {where};
 
         SELECT
-            si.id AS Id,
-            si.product_id AS ProductId,
-            si.sku AS Sku,
-            si.product_name AS ProductName,
-            si.quantity AS Quantity
+            si.id, si.product_id, si.sku, si.product_name, si.quantity
         FROM shipments.shipment_items si
         JOIN shipments.shipments s ON s.id = si.shipment_id
         {where}

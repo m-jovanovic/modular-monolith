@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
@@ -27,10 +26,7 @@ func NewDB(pool *pgxpool.Pool, signal *outbox.Signal) *DB {
 
 // ExecuteInTx runs fn in one transaction (joining an ambient one), so GetOrder locks the row it reads.
 func (s *DB) ExecuteInTx(ctx context.Context, fn func(txCtx context.Context) error) error {
-	if _, _, ok := common.AmbientTx(ctx); ok {
-		return fn(ctx)
-	}
-	return common.ExecuteWithNewTx(ctx, s.pool, func(txCtx context.Context, _ pgx.Tx) error { return fn(txCtx) })
+	return common.RunInTx(ctx, s.pool, func(txCtx context.Context, _ pgx.Tx, _ func(func())) error { return fn(txCtx) })
 }
 
 const findOrderByIdempotencyKeySQL = `SELECT id FROM orders.orders WHERE customer_id = $1 AND idempotency_key = $2`
@@ -74,8 +70,7 @@ func (s *DB) GetCustomerAndReplayedOrder(ctx context.Context, customerID uuid.UU
 
 // IsIdempotencyKeyConflict reports whether err is the unique violation of (customer_id, idempotency_key).
 func IsIdempotencyKeyConflict(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "ix_orders_customer_id_idempotency_key"
+	return common.IsUniqueViolation(err, "ix_orders_customer_id_idempotency_key")
 }
 
 // UpsertCustomer projects a Users event into orders.customers. The newest profile wins: an event older than the
@@ -94,7 +89,12 @@ func (s *DB) UpsertCustomer(ctx context.Context, c *orddomain.Customer, profileU
 	})
 }
 
+// GetOrder locks the order's row until the ambient transaction ends.
 func (s *DB) GetOrder(ctx context.Context, id uuid.UUID) (*orddomain.Order, error) {
+	tx, _, ok := common.AmbientTx(ctx)
+	if !ok {
+		return nil, errors.New("GetOrder requires active transaction")
+	}
 	const sql = `
 		SELECT id, order_number, customer_id, customer_name, customer_email,
 		       shipping_street, shipping_city, shipping_country, shipping_postal_code,
@@ -102,28 +102,18 @@ func (s *DB) GetOrder(ctx context.Context, id uuid.UUID) (*orddomain.Order, erro
 		       rejection_reason, cancellation_reason, idempotency_key, fulfilment_started_at_utc,
 		       created_at_utc, updated_at_utc
 		FROM orders.orders
-		WHERE id = $1`
+		WHERE id = $1
+		FOR UPDATE`
 
 	var o orddomain.Order
 	var statusStr string
-	var err error
-	if tx, _, ok := common.AmbientTx(ctx); ok {
-		err = tx.QueryRow(ctx, sql+" FOR UPDATE", id).Scan(
-			&o.ID, &o.OrderNumber, &o.CustomerID, &o.CustomerName, &o.CustomerEmail,
-			&o.ShippingStreet, &o.ShippingCity, &o.ShippingCountry, &o.ShippingPostalCode,
-			&o.Currency, &o.TotalAmount, &statusStr, &o.Carrier, &o.TrackingCode,
-			&o.RejectionReason, &o.CancellationReason, &o.IdempotencyKey, &o.FulfilmentStartedAtUTC,
-			&o.CreatedAtUTC, &o.UpdatedAtUTC,
-		)
-	} else {
-		err = s.pool.QueryRow(ctx, sql, id).Scan(
-			&o.ID, &o.OrderNumber, &o.CustomerID, &o.CustomerName, &o.CustomerEmail,
-			&o.ShippingStreet, &o.ShippingCity, &o.ShippingCountry, &o.ShippingPostalCode,
-			&o.Currency, &o.TotalAmount, &statusStr, &o.Carrier, &o.TrackingCode,
-			&o.RejectionReason, &o.CancellationReason, &o.IdempotencyKey, &o.FulfilmentStartedAtUTC,
-			&o.CreatedAtUTC, &o.UpdatedAtUTC,
-		)
-	}
+	err := tx.QueryRow(ctx, sql, id).Scan(
+		&o.ID, &o.OrderNumber, &o.CustomerID, &o.CustomerName, &o.CustomerEmail,
+		&o.ShippingStreet, &o.ShippingCity, &o.ShippingCountry, &o.ShippingPostalCode,
+		&o.Currency, &o.TotalAmount, &statusStr, &o.Carrier, &o.TrackingCode,
+		&o.RejectionReason, &o.CancellationReason, &o.IdempotencyKey, &o.FulfilmentStartedAtUTC,
+		&o.CreatedAtUTC, &o.UpdatedAtUTC,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -140,19 +130,32 @@ func numericText(m domain.Money) string {
 	return v.(string)
 }
 
-// InsertOrderWithOptionalCustomer writes the order with its lines in one statement and its outbox events in the
+// EnsureCustomer adds a customer whose profile has not arrived from Users yet and returns the row that is there
+// afterwards, which is the real profile when that committed first.
+func (s *DB) EnsureCustomer(ctx context.Context, fallback *orddomain.Customer) (*orddomain.Customer, error) {
+	const insertSQL = `
+		INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (id) DO NOTHING`
+	const selectSQL = `SELECT id, email, first_name, last_name, created_at_utc FROM orders.customers WHERE id = $1`
+	var c orddomain.Customer
+	err := common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, _ func(func())) error {
+		// A second statement, because the insert does not return a row that was already there.
+		batch := &pgx.Batch{}
+		batch.Queue(insertSQL, fallback.ID, fallback.Email, fallback.FirstName, fallback.LastName, fallback.CreatedAtUTC)
+		batch.Queue(selectSQL, fallback.ID).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&c.ID, &c.Email, &c.FirstName, &c.LastName, &c.CreatedAtUTC)
+		})
+		return tx.SendBatch(ctx, batch).Close()
+	})
+	return &c, err
+}
+
+// InsertOrder writes the order with its lines in one statement and its outbox events in the
 // same batch: one round trip whatever the size of the order.
-func (s *DB) InsertOrderWithOptionalCustomer(ctx context.Context, newCustomer *orddomain.Customer, order *orddomain.Order) error {
+func (s *DB) InsertOrder(ctx context.Context, order *orddomain.Order) error {
 	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
 		batch := &pgx.Batch{}
-		if newCustomer != nil {
-			const custSQL = `
-				INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc)
-				VALUES ($1, $2, $3, $4, $5)
-				ON CONFLICT (id) DO NOTHING`
-			batch.Queue(custSQL, newCustomer.ID, newCustomer.Email, newCustomer.FirstName, newCustomer.LastName, newCustomer.CreatedAtUTC)
-		}
-
 		// The foreign key of the lines is checked when the statement ends, so both rows are there by then.
 		const orderSQL = `
 			WITH new_order AS (
@@ -188,18 +191,7 @@ func (s *DB) InsertOrderWithOptionalCustomer(ctx context.Context, newCustomer *o
 			itemIDs, productIDs, skus, productNames, quantities, unitPrices, lineTotals,
 		)
 
-		events := order.DomainEvents()
-		if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {
-			return err
-		}
-		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-			return err
-		}
-		order.ClearDomainEvents()
-		if len(events) > 0 {
-			afterCommit(func() { s.signal.Notify() })
-		}
-		return nil
+		return outbox.SendWithEvents(ctx, tx, batch, SchemaName, &order.Aggregate, afterCommit, s.signal)
 	})
 }
 
@@ -229,17 +221,6 @@ func (s *DB) SaveOrder(ctx context.Context, order *orddomain.Order) error {
 			order.UpdatedAtUTC,
 		)
 
-		events := order.DomainEvents()
-		if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {
-			return err
-		}
-		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-			return err
-		}
-		order.ClearDomainEvents()
-		if len(events) > 0 {
-			afterCommit(func() { s.signal.Notify() })
-		}
-		return nil
+		return outbox.SendWithEvents(ctx, tx, batch, SchemaName, &order.Aggregate, afterCommit, s.signal)
 	})
 }

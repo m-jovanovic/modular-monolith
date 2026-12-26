@@ -1,7 +1,4 @@
 using FluentValidation;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -44,8 +41,8 @@ internal sealed class DispatchShipmentCommandValidator : AbstractValidator<Dispa
     public DispatchShipmentCommandValidator()
     {
         RuleFor(c => c.ShipmentId).NotEmpty();
-        RuleFor(c => c.Carrier).NotEmpty().MaximumLength(80);
-        RuleFor(c => c.TrackingCode).MaximumLength(80);
+        RuleFor(c => c.Carrier).NotEmpty().MaxCodePoints(80);
+        RuleFor(c => c.TrackingCode).MaxCodePoints(80);
     }
 }
 

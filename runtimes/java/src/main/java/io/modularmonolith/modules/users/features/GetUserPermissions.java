@@ -5,7 +5,6 @@ import io.modularmonolith.common.domain.DomainError;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.modules.users.database.UsersDb;
 
-/** The GetUserPermissions use case: its request types, handler, endpoint and event handlers. */
 public final class GetUserPermissions {
     private GetUserPermissions() {
     }

@@ -4,7 +4,10 @@
 set -euo pipefail
 
 msg_file="$1"
-ai_identity='claude|anthropic|codex|copilot|openai|chatgpt|gemini|cursor(agent)?|devin'
+# A product name on its own ("Claude Code", "Copilot"), so that a person called Claude Martin or Devin Smith can commit.
+ai_name='(claude([ -]?(code|ai|agent|opus|sonnet|haiku|fable|[0-9])[^<(]*)?|anthropic|(openai )?codex( cli)?|((github|microsoft) )?copilot( [^<(]*)?|openai|chatgpt|gpt-?[0-9][^<(]*|(google )?gemini([ -]?(ai|cli|code|pro|flash|[0-9])[^<(]*)?|cursor( ?(agent|ai))?|devin( ai)?)(\[bot\])?'
+ai_email='@([a-z0-9-]+\.)*(anthropic|openai|cursor|cognition|devin)\.(com|ai)|(claude|codex|copilot|gemini|cursor|devin)[a-z-]*(\[bot\])?@users\.noreply\.github\.com|copilot@github\.com'
+ai_identity="$ai_name[[:space:]]*(\$|[<(])|.*<[^>]*($ai_email)"
 
 # Ignore comment lines git strips anyway.
 body="$(grep -v '^#' "$msg_file" || true)"
@@ -15,7 +18,7 @@ fail() {
   exit 1
 }
 
-trailers="$(grep -iE '^(Claude-Session:|(Co-Authored-By|Generated-By|Assisted-By):.*('"$ai_identity"'))' <<<"$body" || true)"
+trailers="$(grep -iE '^(Claude-Session:|(Co-Authored-By|Generated-By|Assisted-By):[[:space:]]*('"$ai_identity"'))' <<<"$body" || true)"
 if [ -n "$trailers" ]; then
   fail "remove the AI attribution trailer(s):
 $(sed 's/^/    /' <<<"$trailers")"
@@ -27,7 +30,7 @@ fi
 
 for who in GIT_AUTHOR_IDENT GIT_COMMITTER_IDENT; do
   ident="$(git var "$who" | sed -E 's/ [0-9]+ [+-][0-9]{4}$//')"
-  if grep -qiE "$ai_identity|noreply@anthropic\.com" <<<"$ident"; then
+  if grep -qiE "^($ai_identity)" <<<"$ident"; then
     fail "${who%_IDENT} is an AI agent identity ($ident). Set git config user.name and user.email to a person."
   fi
 done

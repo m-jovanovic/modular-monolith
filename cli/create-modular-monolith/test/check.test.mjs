@@ -20,7 +20,7 @@ import {
 } from "../src/check.mjs";
 import { createPalette } from "../src/banner.mjs";
 import { runCli } from "../src/cli.mjs";
-import { expandRustUseTree, extractReferences, lexSource, lineAt } from "../src/source-scan.mjs";
+import { expandRustUseTree, extractReferences, lexSource } from "../src/source-scan.mjs";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CLI_ROOT = path.resolve(THIS_DIR, "..");
@@ -366,7 +366,6 @@ describe("check: source scanning", () => {
       ['x "y" z', "\n  raw {a}\n  ", "p"],
     );
     assert.equal(code.split("\n").length, text.split("\n").length);
-    assert.equal(lineAt(text, text.indexOf("var d")), 7);
   });
 
   it("reads Go raw strings, Rust byte strings and unterminated input", () => {
@@ -383,6 +382,14 @@ describe("check: source scanning", () => {
     assert.deepEqual(lexSource('var s = $"""abc', "csharp").strings.map((s) => s.value), ["abc"]);
     assert.deepEqual(lexSource("let s = r#\"abc", "rust").strings.map((s) => s.value), ["abc"]);
     assert.deepEqual(lexSource("/* open", "typescript").strings, []);
+  });
+
+  it("reads the code around JavaScript regular expressions that hold quotes", () => {
+    const values = (text) => lexSource(text, "typescript").strings.map((s) => s.value);
+    assert.deepEqual(values('const s = v.replace(/`/g, "");\nconst q = `SELECT 1`;'), ["", "SELECT 1"]);
+    assert.deepEqual(values("return /[/'\"]\\/`/.test(v) ? `a` : 'b';"), ["a", "b"]);
+    assert.deepEqual(values('const n = (a + b) / 2, r = i++ / c / "d".length;'), ["d"]);
+    assert.deepEqual(values('<a b="x" /> <p>{y}</p> "z" / 2'), ["x", "z"]);
   });
 
   it("finds Python plain imports, including several on one line", () => {
@@ -440,6 +447,13 @@ describe("check: manifest", () => {
     assert.throws(() => loadManifest(path.join(broken, "modular-monolith.json")), /Could not read/);
     const empty = writeTree({ "modular-monolith.json": { version: 1, roots: ["x"] } });
     assert.throws(() => loadManifest(path.join(empty, "modular-monolith.json")), /modules/);
+  });
+
+  it("is written by --init with schema names that check accepts", async () => {
+    const root = writeTree(moduleSkeleton("src/Modules", ["Acme.Orders", "2Orders", "Order Lines"], ".cs"));
+    await runCommand(["--init"], root);
+    const written = loadManifest(path.join(root, "modular-monolith.json"));
+    assert.deepEqual(written.modules.map((m) => m.schema).sort(), ["_2_orders", "acme_orders", "order_lines"]);
   });
 
   it("is found in a parent folder", () => {
@@ -570,6 +584,32 @@ describe("check: regression cases from existing repositories", () => {
       "MM012 modules/orders/database/db.cs:1",
       "MM012 modules/orders/database/db.cs:7",
     ]);
+  });
+
+  it("reads USING and TRUNCATE lists as relations", () => {
+    assert.deepEqual(check({
+      "modules/orders/database/db.cs": [
+        'var a = "DELETE FROM orders.lines l USING catalog.products p WHERE p.id = l.id";',
+        'var b = "MERGE INTO orders.o t USING catalog.products p ON p.id = t.id WHEN MATCHED THEN UPDATE SET a = 1, b = 2";',
+        'var c = "TRUNCATE orders.a, catalog.b";',
+        'var d = "TRUNCATE TABLE orders.a, orders.b CASCADE";',
+        'var e = "SELECT * FROM orders.a JOIN orders.b USING (id)";',
+        'var f = "CREATE INDEX ix ON orders.a USING gin (tags)";',
+        'var g = "ALTER TABLE orders.a ALTER COLUMN x TYPE int USING x::int";',
+        'var h = "INSERT INTO orders.a (id) SELECT id FROM orders.b ON CONFLICT (id) DO UPDATE SET x = 1, y = 2";',
+      ].join("\n"),
+    }), [1, 2, 3].map((line) => `MM010 modules/orders/database/db.cs:${line}`));
+  });
+
+  it("does not take a function's FROM or a CTE with a column list for a table", () => {
+    assert.deepEqual(check({
+      "modules/orders/database/db.cs": [
+        'var a = "SELECT extract(epoch FROM o.created_at - now()) FROM orders.orders o";',
+        'var b = "SELECT trim(both from lower(o.name)), substring(o.name from 2) FROM orders.orders o";',
+        'var c = "WITH totals(id, n) AS (SELECT id, 1 FROM orders.orders) SELECT * FROM totals";',
+        'var d = "SELECT trim((SELECT p.name FROM catalog.products p)) FROM orders.orders";',
+      ].join("\n"),
+    }), ["MM010 modules/orders/database/db.cs:4"]);
   });
 
   it("checks SQL inside modules and mapped resources with exclusions and accurate lines", () => {

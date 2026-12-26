@@ -61,9 +61,9 @@ func (h *CreateCategoryHandler) Handle(ctx context.Context, cmd CreateCategoryCo
 }
 
 type createCategoryRequest struct {
-	Slug        string  `json:"slug"`
-	Name        string  `json:"name"`
-	Description *string `json:"description"`
+	Slug        string `json:"slug"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
 }
 
 func CreateCategoryEndpoint(h *CreateCategoryHandler) http.HandlerFunc {
@@ -73,25 +73,15 @@ func CreateCategoryEndpoint(h *CreateCategoryHandler) http.HandlerFunc {
 			web.WriteProblem(w, verr)
 			return
 		}
-		desc := ""
-		if req.Description != nil {
-			desc = *req.Description
-		}
 
 		res, err := h.Handle(r.Context(), CreateCategoryCommand{
 			Slug:        req.Slug,
 			Name:        req.Name,
-			Description: desc,
+			Description: req.Description,
 		})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
+		if web.WriteFailure(w, res, err) {
 			return
 		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-
 		idStr := res.Value().String()
 		w.Header().Set("Location", "/api/catalog/categories/"+idStr)
 		web.WriteJSON(w, http.StatusCreated, map[string]string{"categoryId": idStr})

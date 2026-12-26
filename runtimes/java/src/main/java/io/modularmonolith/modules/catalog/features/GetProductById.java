@@ -13,7 +13,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The GetProductById use case: its request types, handler, endpoint and event handlers. */
 public final class GetProductById {
     private GetProductById() {
     }

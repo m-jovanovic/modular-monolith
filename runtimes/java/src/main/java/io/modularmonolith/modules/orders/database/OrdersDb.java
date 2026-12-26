@@ -1,6 +1,7 @@
 package io.modularmonolith.modules.orders.database;
 
 import io.modularmonolith.common.SqlFilters;
+import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.modules.orders.domain.customers.Customer;
 import io.modularmonolith.modules.orders.domain.orders.Order;
@@ -12,6 +13,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -37,7 +39,7 @@ public final class OrdersDb {
     public Optional<Customer> getCustomerById(UUID id) {
         List<Customer> rows = jdbc.query(
                 "SELECT id, email, first_name, last_name, created_at_utc FROM orders.customers WHERE id = ?",
-                (rs, n) -> Customer.rehydrate(
+                (rs, n) -> Customer.create(
                         rs.getObject("id", UUID.class),
                         rs.getString("email"),
                         rs.getString("first_name"),
@@ -67,7 +69,7 @@ public final class OrdersDb {
                     UUID id = rs.getObject("id", UUID.class);
                     Optional<Customer> customer = id == null
                             ? Optional.empty()
-                            : Optional.of(Customer.rehydrate(
+                            : Optional.of(Customer.create(
                                     id,
                                     rs.getString("email"),
                                     rs.getString("first_name"),
@@ -83,7 +85,6 @@ public final class OrdersDb {
         jdbc.update(
                 "INSERT INTO orders.customers (id, email, first_name, last_name, created_at_utc) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
                 c.id(), c.email(), c.firstName(), c.lastName(), Timestamp.from(c.createdAtUtc()));
-        outbox.persistDomainEvents(List.of(c));
     }
 
     /**
@@ -101,7 +102,6 @@ public final class OrdersDb {
                 """,
                 c.id(), c.email(), c.firstName(), c.lastName(), Timestamp.from(c.createdAtUtc()),
                 Timestamp.from(profileUpdatedAtUtc));
-        outbox.persistDomainEvents(List.of(c));
     }
 
     // ---- Order ----
@@ -132,6 +132,17 @@ public final class OrdersDb {
         return ts == null ? null : ts.toInstant();
     }
 
+
+    /** Applies a saga step to the order under its row lock; an order that does not exist is ignored. */
+    public Result<Void> applySagaChange(UUID orderId, Consumer<Order> change) {
+        return inTransaction(() -> {
+            getOrderForUpdate(orderId).ifPresent(order -> {
+                change.accept(order);
+                update(order);
+            });
+            return Result.success();
+        });
+    }
 
     /**
      * Locks the order row for a status change. The order's lines are not loaded: no transition reads them, and
@@ -169,8 +180,7 @@ public final class OrdersDb {
                         rs.getString("idempotency_key"),
                         instantOrNull(rs.getTimestamp("fulfilment_started_at_utc")),
                         rs.getTimestamp("created_at_utc").toInstant(),
-                        rs.getTimestamp("updated_at_utc").toInstant(),
-                        List.of()),
+                        rs.getTimestamp("updated_at_utc").toInstant()),
                 filters.args()).stream().findFirst();
     }
     public void insert(Order o) {

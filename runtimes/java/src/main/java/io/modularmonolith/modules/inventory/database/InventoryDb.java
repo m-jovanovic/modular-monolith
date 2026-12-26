@@ -1,14 +1,13 @@
 package io.modularmonolith.modules.inventory.database;
 
+import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.modules.inventory.domain.purchaseorders.PurchaseOrder;
 import io.modularmonolith.modules.inventory.domain.reservations.ReservationStatus;
 import io.modularmonolith.modules.inventory.domain.reservations.StockReservation;
+import io.modularmonolith.modules.inventory.domain.stock.InventoryErrors;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
 import io.modularmonolith.modules.inventory.domain.stock.StockMovement;
-import java.sql.Array;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -19,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.PreparedStatementCallback;
@@ -78,6 +78,22 @@ public final class InventoryDb {
 
     // ---- Stock ----
 
+    /** Locks the product's stock, applies {@code transition} and saves both the stock and the movement it returns. */
+    public Result<Void> changeStock(UUID productId, Function<StockItem, Result<StockMovement>> transition) {
+        return inTransaction(() -> {
+            Optional<StockItem> found = getByProductId(productId);
+            if (found.isEmpty()) {
+                return Result.failure(InventoryErrors.stockItemNotFound(productId));
+            }
+            Result<StockMovement> movement = transition.apply(found.get());
+            if (movement.isFailure()) {
+                return Result.failure(movement.error());
+            }
+            saveStock(List.of(found.get()), List.of(movement.value()));
+            return Result.success();
+        });
+    }
+
     public Optional<StockItem> getByProductId(UUID productId) {
         List<StockItem> rows = jdbc.query(
                 "SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued, updated_at_utc "
@@ -91,24 +107,16 @@ public final class InventoryDb {
             return Map.of();
         }
         UUID[] ordered = productIds.stream().distinct().sorted().toArray(UUID[]::new);
-        return jdbc.execute((Connection conn) -> {
-            Array arr = conn.createArrayOf("uuid", ordered);
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued, updated_at_utc, xmin::text "
-                            + "FROM inventory.stock_items WHERE product_id = ANY(?) ORDER BY product_id FOR UPDATE")) {
-                ps.setArray(1, arr);
-                try (ResultSet rs = ps.executeQuery()) {
-                    Map<UUID, StockItem> locked = new LinkedHashMap<>();
-                    while (rs.next()) {
-                        StockItem item = mapStockItem(rs);
-                        locked.put(item.productId(), item);
-                    }
-                    return locked;
-                }
-            } finally {
-                arr.free();
-            }
-        });
+        Map<UUID, StockItem> locked = new LinkedHashMap<>();
+        jdbc.query(
+                "SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued, updated_at_utc "
+                        + "FROM inventory.stock_items WHERE product_id = ANY(?) ORDER BY product_id FOR UPDATE",
+                ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", ordered)),
+                (ResultSet rs) -> {
+                    StockItem item = mapStockItem(rs);
+                    locked.put(item.productId(), item);
+                });
+        return locked;
     }
     public void insertStockItem(StockItem i) {
         jdbc.update(

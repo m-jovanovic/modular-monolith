@@ -8,21 +8,6 @@ export interface UserProfileUpdatedIntegrationEvent extends IIntegrationEvent {
   readonly lastName: string;
 }
 
-export function createUserProfileUpdatedIntegrationEvent(params: {
-  id: string;
-  occurredOnUtc: Date;
-  userId: string;
-  email: string;
-  firstName: string;
-  lastName: string;
-}): UserProfileUpdatedIntegrationEvent {
-  return {
-    id: params.id,
-    eventTypeName: "UserProfileUpdatedIntegrationEvent",
-    occurredOnUtc: params.occurredOnUtc,
-    userId: params.userId,
-    email: params.email,
-    firstName: params.firstName,
-    lastName: params.lastName,
-  };
+export function createUserProfileUpdatedIntegrationEvent(params: Omit<UserProfileUpdatedIntegrationEvent, "eventTypeName">): UserProfileUpdatedIntegrationEvent {
+  return { ...params, eventTypeName: "UserProfileUpdatedIntegrationEvent" };
 }

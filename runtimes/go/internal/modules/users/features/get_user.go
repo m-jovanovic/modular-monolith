@@ -3,8 +3,6 @@ package features
 import (
 	"context"
 	"net/http"
-	"sort"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -56,15 +54,7 @@ func GetCurrentUserEndpoint(h *GetUserHandler) http.HandlerFunc {
 		}
 
 		res, err := h.Handle(r.Context(), GetUserQuery{UserID: principal.UserID})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		web.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteOK(w, res, err)
 	}
 }
 
@@ -81,44 +71,9 @@ func queryUserByID(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID) (*User
 	}
 	defer rows.Close()
 
-	var found bool
-	var resp UserResponse
-	roleSet := make(map[string]struct{})
-	for rows.Next() {
-		var uid uuid.UUID
-		var email, firstName, lastName string
-		var isActive bool
-		var createdAt time.Time
-		var roleName *string
-		if err := rows.Scan(&uid, &email, &firstName, &lastName, &isActive, &createdAt, &roleName); err != nil {
-			return nil, err
-		}
-		if !found {
-			found = true
-			resp = UserResponse{
-				ID:           uid.String(),
-				Email:        email,
-				FirstName:    firstName,
-				LastName:     lastName,
-				IsActive:     isActive,
-				CreatedAtUTC: domain.FormatUTC(createdAt),
-			}
-		}
-		if roleName != nil && *roleName != "" {
-			roleSet[*roleName] = struct{}{}
-		}
-	}
-	if err := rows.Err(); err != nil {
+	found, err := readUsersPage(rows)
+	if err != nil || len(found) == 0 {
 		return nil, err
 	}
-	if !found {
-		return nil, nil
-	}
-	roles := make([]string, 0, len(roleSet))
-	for r := range roleSet {
-		roles = append(roles, r)
-	}
-	sort.Strings(roles)
-	resp.Roles = roles
-	return &resp, nil
+	return &found[0], nil
 }

@@ -28,16 +28,21 @@ Thumbs.db
 
 # Frontend & Polyglot Runtimes
 node_modules/
-**/node_modules/
 web/dist/
 web/.vite/
 runtimes/typescript/dist/
 runtimes/rust/target/
 runtimes/java/target/
+runtimes/java/.mvn/
+*.iml
 **/__pycache__/
 **/.venv/
 **/.pytest_cache/
 **/.ruff_cache/
+**/.mypy_cache/
+runtimes/python/venv/
+runtimes/python/dist/
+runtimes/python/build/
 *.egg-info/
 *.tsbuildinfo
 

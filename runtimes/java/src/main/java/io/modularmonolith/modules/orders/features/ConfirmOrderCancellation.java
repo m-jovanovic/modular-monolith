@@ -28,13 +28,7 @@ public final class ConfirmOrderCancellation {
         }
 
         public Result<Void> handle(ConfirmOrderCancellationCommand cmd) {
-            return uow.inTransaction(() -> {
-                uow.getOrderForUpdate(cmd.orderId()).ifPresent(o -> {
-                    o.confirmCancellation(clock.utcNow());
-                    uow.update(o);
-                });
-                return Result.success();
-            });
+            return uow.applySagaChange(cmd.orderId(), o -> o.confirmCancellation(clock.utcNow()));
         }
     }
 

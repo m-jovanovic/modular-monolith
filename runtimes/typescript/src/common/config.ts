@@ -54,7 +54,11 @@ import type { EventBusConfig, EventBusTransport } from "./event-bus/create-event
 
 export interface AppConfig {
   readonly port: number;
-  /** Server__Workers: Node processes (cluster workers). One process runs on one core; production runs one per core. */
+  /**
+   * Server__Workers: Node processes (cluster workers). One process runs on one core; production runs one per core.
+   * Each process counts its share of the login limit and keeps its own dead-letter list, so with several of them a
+   * dead letter can only be listed and replayed when the request reaches the process that holds it.
+   */
   readonly workers: number;
   readonly database: PgConnectionOptions;
   readonly applyMigrationsOnStartup: boolean;
@@ -92,31 +96,60 @@ export interface AppConfig {
   };
 }
 
-function parseBool(raw: string | undefined, defaultValue: boolean): boolean {
-  if (raw === undefined || raw.trim() === "") {
+/** The first of the named settings that is not blank, trimmed. Docker Compose passes an unset setting as an empty string. */
+function readSetting(env: NodeJS.ProcessEnv, ...names: readonly string[]): { name: string; value: string } | undefined {
+  for (const name of names) {
+    const value = env[name]?.trim();
+    if (value) {
+      return { name, value };
+    }
+  }
+  return undefined;
+}
+
+function readText(env: NodeJS.ProcessEnv, defaultValue: string, ...names: readonly string[]): string {
+  return readSetting(env, ...names)?.value ?? defaultValue;
+}
+
+function readBool(env: NodeJS.ProcessEnv, defaultValue: boolean, ...names: readonly string[]): boolean {
+  const setting = readSetting(env, ...names);
+  if (setting === undefined) {
     return defaultValue;
   }
-  const normalized = raw.trim().toLowerCase();
-  if (normalized === "true" || normalized === "1" || normalized === "yes") {
+  const value = setting.value.toLowerCase();
+  if (["true", "1", "yes", "on"].includes(value)) {
     return true;
   }
-  if (normalized === "false" || normalized === "0" || normalized === "no") {
+  if (["false", "0", "no", "off"].includes(value)) {
     return false;
   }
-  return defaultValue;
+  throw new Error(`${setting.name} must be true or false, but is '${setting.value}'.`);
 }
 
-/** The first value that is not blank, trimmed. Docker Compose passes a setting that is not set as an empty string. */
-function firstNonEmpty(...values: readonly (string | undefined)[]): string {
-  return values.map((value) => value?.trim() ?? "").find((value) => value.length > 0) ?? "";
-}
-
-function parseIntOrDefault(raw: string | undefined, defaultValue: number): number {
-  if (raw === undefined || raw.trim() === "") {
-    return defaultValue;
+function parseInteger(name: string, value: string): number {
+  if (!/^[+-]?\d+$/.test(value)) {
+    throw new Error(`${name} must be a whole number, but is '${value}'.`);
   }
-  const parsed = Number.parseInt(raw.trim(), 10);
-  return Number.isFinite(parsed) ? parsed : defaultValue;
+  return Number(value);
+}
+
+function readInt(env: NodeJS.ProcessEnv, defaultValue: number, ...names: readonly string[]): number {
+  const setting = readSetting(env, ...names);
+  return setting === undefined ? defaultValue : parseInteger(setting.name, setting.value);
+}
+
+/** Applies `sslmode` as the key-value form does: node-postgres alone reads `require` as `verify-full`. */
+function parseConnectionUrl(url: string): PgConnectionOptions {
+  const rawMode = /[?&]sslmode=([^&]*)/i.exec(url)?.[1];
+  if (!rawMode) {
+    return { connectionString: url };
+  }
+  const sslMode = parseSslMode(decodeURIComponent(rawMode));
+  if (/[?&]ssl(?:rootcert|cert|key)=/i.test(url)) {
+    // node-postgres loads the certificate files itself; this makes it read the mode as libpq does.
+    return { connectionString: /[?&]uselibpqcompat=/i.test(url) ? url : `${url}&uselibpqcompat=true` };
+  }
+  return { connectionString: url.replace(/([?&])sslmode=[^&]*(&|$)/i, (_, lead: string, tail: string) => (tail ? lead : "")), sslMode };
 }
 
 export function parseDatabaseConnection(rawInput: string): PgConnectionOptions {
@@ -126,7 +159,7 @@ export function parseDatabaseConnection(rawInput: string): PgConnectionOptions {
   }
 
   if (trimmed.startsWith("postgres://") || trimmed.startsWith("postgresql://")) {
-    return { connectionString: trimmed };
+    return parseConnectionUrl(trimmed);
   }
 
   const kv = new Map<string, string>();
@@ -145,8 +178,7 @@ export function parseDatabaseConnection(rawInput: string): PgConnectionOptions {
   }
 
   const host = kv.get("host") ?? kv.get("server") ?? "localhost";
-  const portRaw = kv.get("port");
-  const port = portRaw ? Number.parseInt(portRaw, 10) : 5432;
+  const port = parseInteger("Port in the database connection string", kv.get("port") || "5432");
   const database = kv.get("database") ?? kv.get("initial catalog") ?? "modular_monolith";
   const user = kv.get("username") ?? kv.get("user id") ?? kv.get("uid") ?? kv.get("user") ?? "modular_monolith";
   const password = kv.get("password") ?? kv.get("pwd") ?? "";
@@ -154,7 +186,7 @@ export function parseDatabaseConnection(rawInput: string): PgConnectionOptions {
 
   return {
     host,
-    port: Number.isFinite(port) ? port : 5432,
+    port,
     database,
     user,
     password,
@@ -172,75 +204,56 @@ export function isKnownInsecureJwtSecret(secret: string): boolean {
   );
 }
 
-function parseTransport(raw: string | undefined): EventBusTransport {
-  const value = (raw ?? "InMemory").trim().toLowerCase();
+function parseTransport(raw: string): EventBusTransport {
+  const value = raw.toLowerCase();
   if (value === "inmemory") return "InMemory";
   if (value === "rabbitmq") return "RabbitMq";
   throw new Error("EventBus__Transport must be InMemory or RabbitMq.");
 }
 
 export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
-  const rawPort = (env["PORT"] ?? env["ASPNETCORE_HTTP_PORTS"] ?? "8080").split(";")[0];
-  const port = parseIntOrDefault(rawPort, 8080);
+  // ASPNETCORE_HTTP_PORTS can list several ports; the first one is used.
+  const port = parseInteger("PORT", readText(env, "8080", "PORT", "ASPNETCORE_HTTP_PORTS").split(";")[0]!.trim());
 
-  const rawDb =
-    env["DATABASE_URL"] ??
-    env["ConnectionStrings__Database"] ??
-    "Host=localhost;Port=5432;Database=modular_monolith;Username=modular_monolith;Password=modular_monolith_dev_password";
-  const database = parseDatabaseConnection(rawDb);
-
-  const applyMigrationsOnStartup = parseBool(
-    env["Database__ApplyMigrationsOnStartup"] ?? env["DATABASE_APPLY_MIGRATIONS"],
-    true,
+  const database = parseDatabaseConnection(
+    readText(
+      env,
+      "Host=localhost;Port=5432;Database=modular_monolith;Username=modular_monolith;Password=modular_monolith_dev_password",
+      "DATABASE_URL",
+      "ConnectionStrings__Database",
+    ),
   );
 
-  const rawAuthMode = (env["Authentication__Mode"] ?? env["AUTH_MODE"] ?? "LocalJwt").trim();
+  const applyMigrationsOnStartup = readBool(env, true, "Database__ApplyMigrationsOnStartup", "DATABASE_APPLY_MIGRATIONS");
+
+  const rawAuthMode = readText(env, "LocalJwt", "Authentication__Mode", "AUTH_MODE");
   const isOidcMode = rawAuthMode.toLowerCase() === "oidc";
   const authMode: "LocalJwt" | "Oidc" = isOidcMode ? "Oidc" : "LocalJwt";
 
-  const envName = (
-    env["ASPNETCORE_ENVIRONMENT"] ??
-    env["APP_ENV"] ??
-    env["NODE_ENV"] ??
-    ""
-  )
-    .trim()
-    .toLowerCase();
-  const isDevelopment = envName === "development";
+  const isDevelopment = readText(env, "", "ASPNETCORE_ENVIRONMENT", "APP_ENV", "NODE_ENV").toLowerCase() === "development";
 
-  const seedDemoData = isDevelopment && !isOidcMode && parseBool(
-    env["Database__SeedDemoData"] ?? env["DATABASE_SEED_DEMO_DATA"], true,
-  );
+  const seedDemoData =
+    readBool(env, true, "Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA") && isDevelopment && !isOidcMode;
   if (!["localjwt", "oidc"].includes(rawAuthMode.toLowerCase())) {
     throw new Error("Authentication:Mode must be LocalJwt or Oidc.");
   }
   const oidc: OidcConfig = {
-    authority: (env["Authentication__Oidc__Authority"] ?? env["AUTH_OIDC_AUTHORITY"] ?? "").trim(),
-    audience: (env["Authentication__Oidc__Audience"] ?? env["AUTH_OIDC_AUDIENCE"] ?? "").trim(),
-    metadataAddress: (
-      env["Authentication__Oidc__MetadataAddress"] ??
-      env["AUTH_OIDC_METADATA_ADDRESS"] ??
-      ""
-    ).trim(),
-    requireHttpsMetadata: parseBool(
-      env["Authentication__Oidc__RequireHttpsMetadata"] ?? env["AUTH_OIDC_REQUIRE_HTTPS"],
-      true,
-    ),
-    autoProvisionUsers: parseBool(
-      env["Authentication__Oidc__AutoProvisionUsers"] ?? env["AUTH_OIDC_AUTO_PROVISION_USERS"],
-      true,
-    ),
-    identityClaimType: env["Authentication__Oidc__IdentityClaimType"] ?? "sub",
-    emailClaimType: env["Authentication__Oidc__EmailClaimType"] ?? "email",
-    firstNameClaimType: env["Authentication__Oidc__FirstNameClaimType"] ?? "given_name",
-    lastNameClaimType: env["Authentication__Oidc__LastNameClaimType"] ?? "family_name",
-    fullNameClaimType: env["Authentication__Oidc__FullNameClaimType"] ?? "name",
+    authority: readText(env, "", "Authentication__Oidc__Authority", "AUTH_OIDC_AUTHORITY"),
+    audience: readText(env, "", "Authentication__Oidc__Audience", "AUTH_OIDC_AUDIENCE"),
+    metadataAddress: readText(env, "", "Authentication__Oidc__MetadataAddress", "AUTH_OIDC_METADATA_ADDRESS"),
+    requireHttpsMetadata: readBool(env, true, "Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS"),
+    autoProvisionUsers: readBool(env, true, "Authentication__Oidc__AutoProvisionUsers", "AUTH_OIDC_AUTO_PROVISION_USERS"),
+    identityClaimType: readText(env, "sub", "Authentication__Oidc__IdentityClaimType"),
+    emailClaimType: readText(env, "email", "Authentication__Oidc__EmailClaimType"),
+    firstNameClaimType: readText(env, "given_name", "Authentication__Oidc__FirstNameClaimType"),
+    lastNameClaimType: readText(env, "family_name", "Authentication__Oidc__LastNameClaimType"),
+    fullNameClaimType: readText(env, "name", "Authentication__Oidc__FullNameClaimType"),
   };
 
   if (isOidcMode && !oidc.audience && oidc.authority) {
     throw new Error("Authentication:Oidc:Audience is required in Oidc mode.");
   }
-  const configuredSecret = (env["Jwt__SecretKey"] ?? env["JWT_SECRET_KEY"] ?? "").trim();
+  const configuredSecret = readText(env, "", "Jwt__SecretKey", "JWT_SECRET_KEY");
   const resolvedSecret =
     configuredSecret.length > 0
       ? configuredSecret
@@ -249,13 +262,10 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         : "";
 
   const jwt: JwtConfig = {
-    issuer: (env["Jwt__Issuer"] ?? env["JWT_ISSUER"] ?? "modular-monolith-api").trim(),
-    audience: (env["Jwt__Audience"] ?? env["JWT_AUDIENCE"] ?? "modular-monolith-web").trim(),
+    issuer: readText(env, "modular-monolith-api", "Jwt__Issuer", "JWT_ISSUER"),
+    audience: readText(env, "modular-monolith-web", "Jwt__Audience", "JWT_AUDIENCE"),
     secretKey: resolvedSecret,
-    expirationInMinutes: parseIntOrDefault(
-      env["Jwt__ExpirationInMinutes"] ?? env["JWT_EXPIRATION_MINUTES"],
-      60,
-    ),
+    expirationInMinutes: readInt(env, 60, "Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"),
   };
 
   if (!isOidcMode) {
@@ -276,9 +286,9 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
 
   const firstAdmin = {
-    email: firstNonEmpty(env["FirstAdmin__Email"], env["FIRST_ADMIN_EMAIL"]),
+    email: readText(env, "", "FirstAdmin__Email", "FIRST_ADMIN_EMAIL"),
     password: env["FirstAdmin__Password"] || env["FIRST_ADMIN_PASSWORD"] || "", // not trimmed: login compares it as typed
-    oidcSubject: firstNonEmpty(env["FirstAdmin__OidcSubject"], env["FIRST_ADMIN_OIDC_SUBJECT"]),
+    oidcSubject: readText(env, "", "FirstAdmin__OidcSubject", "FIRST_ADMIN_OIDC_SUBJECT"),
   };
   if (!isOidcMode && (firstAdmin.email === "") !== (firstAdmin.password === "")) {
     throw new Error("FirstAdmin:Email and FirstAdmin:Password must be configured together.");
@@ -308,12 +318,9 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
           "http://127.0.0.1:5173",
         ];
 
-  const rawOtlp =
-    (env["OTEL_EXPORTER_OTLP_HTTP_ENDPOINT"] ?? env["OTEL_EXPORTER_OTLP_ENDPOINT"] ?? "").trim();
-
   return {
     port,
-    workers: Math.max(1, parseIntOrDefault(env["Server__Workers"], 1)),
+    workers: Math.max(1, readInt(env, 1, "Server__Workers")),
     database,
     applyMigrationsOnStartup,
     seedDemoData,
@@ -323,32 +330,32 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     oidc,
     jwt,
     eventBus: {
-      channelCapacity: Math.max(16, parseIntOrDefault(env["EventBus__ChannelCapacity"], 1024)),
-      maxDeliveryAttempts: Math.max(1, parseIntOrDefault(env["EventBus__MaxDeliveryAttempts"], 3)),
-      initialRetryDelayMs: Math.max(0, parseIntOrDefault(env["EventBus__InitialRetryDelayMs"], 75)),
-      consumerConcurrency: Math.max(1, parseIntOrDefault(env["EventBus__ConsumerConcurrency"], 4)),
-      transport: parseTransport(env["EventBus__Transport"]),
+      channelCapacity: Math.max(16, readInt(env, 1024, "EventBus__ChannelCapacity")),
+      maxDeliveryAttempts: Math.max(1, readInt(env, 3, "EventBus__MaxDeliveryAttempts")),
+      initialRetryDelayMs: Math.max(0, readInt(env, 75, "EventBus__InitialRetryDelayMs")),
+      consumerConcurrency: Math.max(1, readInt(env, 4, "EventBus__ConsumerConcurrency")),
+      transport: parseTransport(readText(env, "InMemory", "EventBus__Transport")),
       rabbitMq: {
-        connectionString: env["EventBus__RabbitMq__ConnectionString"] ?? "amqp://guest:guest@localhost:5672/",
-        exchange: env["EventBus__RabbitMq__Exchange"] ?? "integration-events",
+        connectionString: readText(env, "amqp://guest:guest@localhost:5672/", "EventBus__RabbitMq__ConnectionString"),
+        exchange: readText(env, "integration-events", "EventBus__RabbitMq__Exchange"),
       },
     },
     outbox: {
-      maxAttempts: Math.max(1, parseIntOrDefault(env["Outbox__MaxAttempts"], 10)),
-      retryDelaySeconds: Math.max(0, parseIntOrDefault(env["Outbox__RetryDelaySeconds"], 30)),
-      retentionDays: parseIntOrDefault(env["Outbox__RetentionDays"], 7),
-      workers: Math.max(1, parseIntOrDefault(env["Outbox__Workers"], 4)),
+      maxAttempts: Math.max(1, readInt(env, 10, "Outbox__MaxAttempts")),
+      retryDelaySeconds: Math.max(0, readInt(env, 30, "Outbox__RetryDelaySeconds")),
+      retentionDays: readInt(env, 7, "Outbox__RetentionDays"),
+      workers: Math.max(1, readInt(env, 4, "Outbox__Workers")),
     },
     rateLimiting: {
-      authPermitLimit: Math.max(1, parseIntOrDefault(env["RateLimiting__AuthPermitLimit"], 20)),
-      authWindowSeconds: Math.max(1, parseIntOrDefault(env["RateLimiting__AuthWindowSeconds"], 60)),
+      authPermitLimit: Math.max(1, readInt(env, 20, "RateLimiting__AuthPermitLimit")),
+      authWindowSeconds: Math.max(1, readInt(env, 60, "RateLimiting__AuthWindowSeconds")),
     },
     trustedProxies: TrustedProxies.parse(env["ForwardedHeaders__TrustedProxies"]),
     corsAllowedOrigins,
     otel: {
-      serviceName: (env["OTEL_SERVICE_NAME"] ?? "ModularMonolith.Api").trim(),
-      otlpEndpoint: rawOtlp.length > 0 ? rawOtlp : null,
-      metricExportIntervalMs: Math.max(100, parseIntOrDefault(env["OTEL_METRIC_EXPORT_INTERVAL"], 60_000)),
+      serviceName: readText(env, "ModularMonolith.Api", "OTEL_SERVICE_NAME"),
+      otlpEndpoint: readSetting(env, "OTEL_EXPORTER_OTLP_HTTP_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT")?.value ?? null,
+      metricExportIntervalMs: Math.max(100, readInt(env, 60_000, "OTEL_METRIC_EXPORT_INTERVAL")),
     },
   };
 }

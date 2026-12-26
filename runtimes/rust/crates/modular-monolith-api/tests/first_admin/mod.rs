@@ -108,10 +108,9 @@ async fn remove_admins(pool: &sqlx::PgPool) {
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn local_jwt_first_administrator_comes_from_the_configuration() {
-    let Some(db) = TestDatabase::create("first_admin_local").await else {
-        return;
-    };
+    let db = TestDatabase::create("first_admin_local").await;
     let db_url = db.url.clone();
     let pool = modular_monolith_common::database::create_pg_pool(&db_url)
         .await
@@ -198,10 +197,9 @@ async fn local_jwt_first_administrator_comes_from_the_configuration() {
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn oidc_first_administrator_is_the_configured_subject() {
-    let Some(db) = TestDatabase::create("first_admin_oidc").await else {
-        return;
-    };
+    let db = TestDatabase::create("first_admin_oidc").await;
     let db_url = db.url.clone();
     let (issuer, key, kid, idp) = spawn_mock_oidc_idp().await;
     let client = Client::new();

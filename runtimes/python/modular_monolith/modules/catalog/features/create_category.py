@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
-from pydantic import ConfigDict, StrictStr
+from pydantic import StrictStr
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.database import is_unique_violation
@@ -69,7 +69,6 @@ class CreateCategoryCommandHandler:
 
 
 class CreateCategoryRequest(RequestModel):
-    model_config = ConfigDict(populate_by_name=True)
     slug: str = ""
     name: str = ""
     description: StrictStr | None = ""

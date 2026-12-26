@@ -1,10 +1,10 @@
 import { UsersDb } from "../database/users-db.js";
-import { type InMemoryCacheService } from "../../../common/auth/cache.js";
-import { isValidUuid, Validator } from "../../../common/kernel.js";
+import { type InMemoryCacheService, permissionCacheKey } from "../../../common/auth/cache.js";
+import { Validator } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { UserErrors } from "../domain/index.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, noContent, parseJsonBody, requirePermission, resultProblemResponse, uuidParam } from "../../../common/web/api-results.js";
 import { USERS_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface ChangeUserStatusCommand {
@@ -55,7 +55,7 @@ export class ChangeUserStatusCommandHandler {
     });
 
     if (txResult.isSuccess && targetIdentityId) {
-      this.deps.cacheService.remove(`auth:permissions:${targetIdentityId}`);
+      this.deps.cacheService.remove(permissionCacheKey(targetIdentityId));
     }
 
     return txResult;
@@ -68,12 +68,8 @@ export function registerChangeUserStatusEndpoint(
     readonly changeStatusHandler: ChangeUserStatusCommandHandler;
   },
 ): void {
-  router.put("/api/users/:id/status", requirePermission(USERS_MODIFY_PERMISSION), async (c) => {
+  router.put("/api/users/:id/status", requirePermission(USERS_MODIFY_PERMISSION), uuidParam("id"), async (c) => {
     const id = c.req.param("id");
-    if (!isValidUuid(id)) {
-      return c.body(null, 404);
-    }
-
     const bodyResult = await parseJsonBody<{ isActive?: boolean }>(c, { isActive: "boolean" });
     if (bodyResult.isFailure) {
       return resultProblemResponse(c, bodyResult);
@@ -84,9 +80,6 @@ export function registerChangeUserStatusEndpoint(
       isActive: bodyResult.value.isActive,
     });
 
-    if (result.isFailure) {
-      return resultProblemResponse(c, result);
-    }
-    return c.body(null, 204);
+    return noContent(c, result);
   });
 }

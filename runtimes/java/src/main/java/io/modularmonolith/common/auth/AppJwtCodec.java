@@ -1,12 +1,16 @@
 package io.modularmonolith.common.auth;
 
+import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.JWSVerifier;
+import com.nimbusds.jose.KeySourceException;
 import com.nimbusds.jose.crypto.MACSigner;
 import com.nimbusds.jose.crypto.MACVerifier;
 import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.jwk.source.JWKSourceBuilder;
+import com.nimbusds.jose.jwk.source.RateLimitReachedException;
+import com.nimbusds.jose.proc.DefaultJOSEObjectTypeVerifier;
 import com.nimbusds.jose.proc.JWSVerificationKeySelector;
 import com.nimbusds.jose.proc.SecurityContext;
 import com.nimbusds.jose.util.JSONObjectUtils;
@@ -32,6 +36,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public final class AppJwtCodec {
     public record VerifiedClaims(
@@ -44,6 +50,14 @@ public final class AppJwtCodec {
             Set<String> roles) {
     }
 
+    /** Discovery or the signing keys could not be read, as opposed to a token that is not valid. */
+    private static final class IdentityProviderException extends Exception {
+        private IdentityProviderException(Exception cause) {
+            super(cause.toString(), cause);
+        }
+    }
+
+    private static final Logger LOG = LoggerFactory.getLogger(AppJwtCodec.class);
     private static final long CLOCK_SKEW_SECONDS = 30L;
     private static final Set<JWSAlgorithm> ALLOWED_OIDC_ALGS = Set.of(
             JWSAlgorithm.RS256,
@@ -101,6 +115,9 @@ public final class AppJwtCodec {
                 return Optional.empty();
             }
             return mapClaims(claims, config.isOidcMode());
+        } catch (IdentityProviderException ex) {
+            LOG.warn("The identity provider could not be used, so a token was refused: {}", ex.getMessage());
+            return Optional.empty();
         } catch (Exception ex) {
             return Optional.empty();
         }
@@ -142,8 +159,19 @@ public final class AppJwtCodec {
         if (!ALLOWED_OIDC_ALGS.contains(jwt.getHeader().getAlgorithm())) {
             return null;
         }
-        ConfigurableJWTProcessor<SecurityContext> processor = getOrInitOidcProcessor();
-        return processor.process(jwt, null);
+        ConfigurableJWTProcessor<SecurityContext> processor;
+        try {
+            processor = getOrInitOidcProcessor();
+        } catch (Exception ex) {
+            throw new IdentityProviderException(ex);
+        }
+        try {
+            return processor.process(jwt, null);
+        } catch (RateLimitReachedException ex) {
+            return null; // The signing keys were just read and do not hold this token's key.
+        } catch (KeySourceException ex) {
+            throw new IdentityProviderException(ex);
+        }
     }
 
     private ConfigurableJWTProcessor<SecurityContext> getOrInitOidcProcessor() throws Exception {
@@ -157,13 +185,11 @@ public final class AppJwtCodec {
             }
             String authority = config.oidcAuthority().replaceAll("/+$", "");
             String metadataAddress = config.oidcMetadataAddress();
-            String discoveryUrl = (metadataAddress != null && !metadataAddress.isBlank())
-                    ? metadataAddress.trim()
-                    : authority + "/.well-known/openid-configuration";
-            if (config.oidcRequireHttpsMetadata()
-                    && (!authority.toLowerCase(Locale.ROOT).startsWith("https://")
-                            || !discoveryUrl.toLowerCase(Locale.ROOT).startsWith("https://"))) {
-                throw new IllegalStateException("OIDC authority and metadata URL must use https://.");
+            String discoveryUrl = metadataAddress.isEmpty()
+                    ? authority + "/.well-known/openid-configuration"
+                    : metadataAddress;
+            if (config.oidcRequireHttpsMetadata() && !discoveryUrl.toLowerCase(Locale.ROOT).startsWith("https://")) {
+                throw new IllegalStateException("The OIDC metadata URL must use https://.");
             }
             Map<String, Object> discovery;
             try (HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
@@ -197,6 +223,9 @@ public final class AppJwtCodec {
                     .build();
 
             ConfigurableJWTProcessor<SecurityContext> processor = new DefaultJWTProcessor<>();
+            // RFC 9068 access tokens carry typ at+jwt.
+            processor.setJWSTypeVerifier(new DefaultJOSEObjectTypeVerifier<>(
+                    JOSEObjectType.JWT, new JOSEObjectType("at+jwt"), null));
             processor.setJWSKeySelector(new JWSVerificationKeySelector<>(ALLOWED_OIDC_ALGS, jwkSource));
 
             Set<String> acceptedAudiences = Set.of(config.oidcAudience());
@@ -225,13 +254,15 @@ public final class AppJwtCodec {
 
     private static Optional<VerifiedClaims> mapClaims(JWTClaimsSet claims, boolean external) {
         String sub = claims.getSubject();
+        if (sub == null || sub.isBlank()) {
+            sub = stringClaim(claims, "oid");
+        }
         if (external && (sub == null || sub.isBlank())) {
             return Optional.empty();
         }
         String identityId = external ? externalIdentityKey(claims.getIssuer(), sub) : firstNonBlank(
                 stringClaim(claims, "nameid"),
-                sub,
-                stringClaim(claims, "oid"));
+                sub);
         if (identityId == null || identityId.isBlank()) {
             return Optional.empty();
         }

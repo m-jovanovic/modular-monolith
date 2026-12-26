@@ -24,7 +24,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
 
-/** The ReserveOrderStock use case: its request types, handler, endpoint and event handlers. */
 public final class ReserveOrderStock {
     private ReserveOrderStock() {
     }
@@ -112,7 +111,7 @@ public final class ReserveOrderStock {
     }
 
     public static final class ReserveOrderStockCommandHandler {
-                private final Clock clock;
+        private final Clock clock;
         private final InventoryDb uow;
 
         public ReserveOrderStockCommandHandler(Clock clock, InventoryDb uow) {

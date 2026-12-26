@@ -4,8 +4,6 @@ import { Result } from "../../../common/domain/index.js";
 import type { Hono } from "hono";
 import { type AppHttpEnv, resultProblemResponse } from "../../../common/web/api-results.js";
 
-export type GetCategoriesQuery = Record<string, never>;
-
 export interface CategoryResponse {
   readonly id: string;
   readonly slug: string;
@@ -29,7 +27,7 @@ export class GetCategoriesQueryHandler {
     private readonly db: DbQueryExecutor,
   ) {}
 
-  public async handle(_query: GetCategoriesQuery): Promise<Result<readonly CategoryResponse[]>> {
+  public async handle(): Promise<Result<readonly CategoryResponse[]>> {
     const sql = `
       SELECT
         c.id,
@@ -67,7 +65,7 @@ export function registerGetCategoriesEndpoint(
   },
 ): void {
   router.get("/api/catalog/categories", async (c) => {
-    const result = await deps.getCategoriesHandler.handle({});
+    const result = await deps.getCategoriesHandler.handle();
     if (result.isFailure) {
       return resultProblemResponse(c, result);
     }

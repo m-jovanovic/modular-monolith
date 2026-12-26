@@ -1,11 +1,9 @@
 package database
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -28,41 +26,11 @@ func NewDB(pool *pgxpool.Pool, signal *outbox.Signal) *DB {
 }
 
 func (s *DB) ExecuteInTx(ctx context.Context, fn func(txCtx context.Context) error) error {
-	if _, _, ok := common.AmbientTx(ctx); ok {
-		return fn(ctx)
-	}
-	return common.ExecuteWithNewTx(ctx, s.pool, func(txCtx context.Context, _ pgx.Tx) error { return fn(txCtx) })
-}
-
-func (s *DB) GetStockItem(ctx context.Context, productID uuid.UUID) (*invdomain.StockItem, error) {
-	const sql = `
-		SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued, updated_at_utc, xmin::text
-		FROM inventory.stock_items
-		WHERE product_id = $1`
-
-	var row pgx.Row
-	if tx, _, ok := common.AmbientTx(ctx); ok {
-		row = tx.QueryRow(ctx, sql, productID)
-	} else {
-		row = s.pool.QueryRow(ctx, sql, productID)
-	}
-	var item invdomain.StockItem
-	err := row.Scan(
-		&item.ID, &item.ProductID, &item.SKU, &item.ProductName,
-		&item.QuantityOnHand, &item.QuantityReserved, &item.ReorderThreshold,
-		&item.IsDiscontinued, &item.UpdatedAtUTC, &item.Xmin,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &item, nil
+	return common.RunInTx(ctx, s.pool, func(txCtx context.Context, _ pgx.Tx, _ func(func())) error { return fn(txCtx) })
 }
 
 func (s *DB) InsertProvisionedStock(ctx context.Context, item *invdomain.StockItem, mv *invdomain.StockMovement) error {
-	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
+	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, _ func(func())) error {
 		const insertItemSQL = `
 			INSERT INTO inventory.stock_items (
 				id, product_id, sku, product_name, quantity_on_hand, quantity_reserved,
@@ -76,26 +44,42 @@ func (s *DB) InsertProvisionedStock(ctx context.Context, item *invdomain.StockIt
 			item.QuantityOnHand, item.QuantityReserved, item.ReorderThreshold,
 			item.IsDiscontinued, item.UpdatedAtUTC,
 		)
-		if err != nil {
+		if err != nil || tag.RowsAffected() == 0 || mv == nil {
 			return err
 		}
 		batch := &pgx.Batch{}
-		if tag.RowsAffected() > 0 && mv != nil {
-			queueMovement(batch, *mv)
-		}
-		events := item.DomainEvents()
-		if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {
-			return err
-		}
-		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-			return err
-		}
-		item.ClearDomainEvents()
-		if len(events) > 0 {
-			afterCommit(func() { s.signal.Notify() })
-		}
-		return nil
+		queueMovement(batch, *mv)
+		return tx.SendBatch(ctx, batch).Close()
 	})
+}
+
+// ChangeStockItem loads the product's stock item with a row lock, applies change and writes the item back with the
+// movement it returned and its outbox events, all in one transaction.
+func (s *DB) ChangeStockItem(
+	ctx context.Context,
+	productID uuid.UUID,
+	change func(*invdomain.StockItem) domain.Result[invdomain.StockMovement],
+) (domain.Result[struct{}], error) {
+	result := domain.SuccessUnit()
+	err := s.ExecuteInTx(ctx, func(ctx context.Context) error {
+		locked, err := s.GetStockItemsForUpdate(ctx, []uuid.UUID{productID})
+		if err != nil {
+			return err
+		}
+		item := locked[productID]
+		if item == nil {
+			result = domain.FailureUnit(invdomain.ErrStockItemNotFound(productID))
+			return nil
+		}
+		changed := change(item)
+		if changed.IsFailure() {
+			result = domain.FailureUnit(changed.Error())
+			return nil
+		}
+		movement := changed.Value()
+		return s.SaveStockMutation(ctx, item, &movement)
+	})
+	return result, err
 }
 
 // SaveStockMutation writes the stock item, its movement and its outbox events as one batch (one round trip).
@@ -106,25 +90,14 @@ func (s *DB) SaveStockMutation(ctx context.Context, item *invdomain.StockItem, m
 		if mv != nil {
 			queueMovement(batch, *mv)
 		}
-		events := item.DomainEvents()
-		if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {
-			return err
-		}
-		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-			return err
-		}
-		item.ClearDomainEvents()
-		if len(events) > 0 {
-			afterCommit(func() { s.signal.Notify() })
-		}
-		return nil
+		return outbox.SendWithEvents(ctx, tx, batch, SchemaName, &item.Aggregate, afterCommit, s.signal)
 	})
 }
 
 func (s *DB) GetReservation(ctx context.Context, orderID uuid.UUID) (*invdomain.StockReservation, error) {
 	tx, _, ok := common.AmbientTx(ctx)
 	if !ok {
-		return nil, fmt.Errorf("GetReservationByOrderID requires active transaction")
+		return nil, fmt.Errorf("GetReservation requires active transaction")
 	}
 
 	const sql = `
@@ -170,7 +143,6 @@ func (s *DB) GetReservation(ctx context.Context, orderID uuid.UUID) (*invdomain.
 // GetStockItemsForUpdate locks the stock rows of the given products in ascending product_id order,
 // so concurrent reservations always acquire row locks in the same order and never deadlock.
 func (s *DB) GetStockItemsForUpdate(ctx context.Context, productIDs []uuid.UUID) (map[uuid.UUID]*invdomain.StockItem, error) {
-	productIDs = distinctSortedUUIDs(productIDs)
 	result := make(map[uuid.UUID]*invdomain.StockItem, len(productIDs))
 	if len(productIDs) == 0 {
 		return result, nil
@@ -315,21 +287,6 @@ func queueMovement(batch *pgx.Batch, mv invdomain.StockMovement) {
 		mv.ID, mv.StockItemID, mv.ProductID, mv.SKU,
 		string(mv.MovementType), mv.QuantityDelta, mv.Reference, mv.OccurredAtUTC,
 	)
-}
-
-func distinctSortedUUIDs(ids []uuid.UUID) []uuid.UUID {
-	seen := make(map[uuid.UUID]struct{}, len(ids))
-	out := make([]uuid.UUID, 0, len(ids))
-	for _, id := range ids {
-		if _, ok := seen[id]; !ok {
-			seen[id] = struct{}{}
-			out = append(out, id)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool {
-		return bytes.Compare(out[i][:], out[j][:]) < 0
-	})
-	return out
 }
 
 const lockOrderSQL = "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))"

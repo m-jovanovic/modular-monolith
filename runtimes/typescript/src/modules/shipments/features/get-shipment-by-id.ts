@@ -1,11 +1,10 @@
 import { type DbQueryExecutor } from "../../../common/database.js";
-import { isValidUuid } from "../../../common/kernel.js";
 import { Result } from "../../../common/domain/index.js";
 import { ShipmentErrors } from "../domain/index.js";
 import { mapShipmentHead, type ShipmentHeadSqlRow, type ShipmentItemSqlRow } from "./shipment-row.js";
 import type { ShipmentItemResponse, ShipmentResponse } from "./get-shipments.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, requirePermission, resultProblemResponse, uuidParam } from "../../../common/web/api-results.js";
 import { SHIPMENTS_MANAGE_PERMISSION, SHIPMENTS_READ_PERMISSION } from "./permissions.js";
 
 export interface GetShipmentByIdQuery {
@@ -76,11 +75,8 @@ export function registerGetShipmentByIdEndpoint(
     readonly getShipmentByIdHandler: GetShipmentByIdQueryHandler;
   },
 ): void {
-  router.get("/api/shipments/:id", requirePermission(SHIPMENTS_READ_PERMISSION), async (c) => {
+  router.get("/api/shipments/:id", requirePermission(SHIPMENTS_READ_PERMISSION), uuidParam("id"), async (c) => {
     const id = c.req.param("id");
-    if (!isValidUuid(id)) {
-      return c.body(null, 404);
-    }
     const principal = c.get("principal");
     if (!principal) return c.body(null, 401);
     const customerId = principal.permissions.has(SHIPMENTS_MANAGE_PERMISSION) ? null : principal.userId;

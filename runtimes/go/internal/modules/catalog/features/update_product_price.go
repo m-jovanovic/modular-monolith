@@ -78,14 +78,6 @@ func UpdateProductPriceEndpoint(h *UpdateProductPriceHandler) http.HandlerFunc {
 			return
 		}
 		res, err := h.Handle(r.Context(), UpdateProductPriceCommand{ProductID: id, UnitPrice: req.UnitPrice})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+		web.WriteNoContent(w, res, err)
 	}
 }

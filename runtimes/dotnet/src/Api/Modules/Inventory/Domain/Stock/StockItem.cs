@@ -38,27 +38,26 @@ public sealed class StockItem : Entity
         int reorderThreshold,
         DateTime utcNow)
     {
-        int safeInitial = Math.Max(0, initialQuantity);
         StockItem item = new()
         {
             Id = Guid.CreateVersion7(),
             ProductId = productId,
             Sku = sku.Trim().ToUpperInvariant(),
             ProductName = productName.Trim(),
-            QuantityOnHand = safeInitial,
+            QuantityOnHand = initialQuantity,
             QuantityReserved = 0,
-            ReorderThreshold = Math.Max(0, reorderThreshold),
+            ReorderThreshold = reorderThreshold,
             IsDiscontinued = false,
             UpdatedAtUtc = utcNow
         };
 
-        StockMovement? movement = safeInitial > 0
+        StockMovement? movement = initialQuantity > 0
             ? StockMovement.Create(
                 item.Id,
                 item.ProductId,
                 item.Sku,
                 StockMovementType.InitialStock,
-                safeInitial,
+                initialQuantity,
                 "Opening stock",
                 utcNow)
             : null;

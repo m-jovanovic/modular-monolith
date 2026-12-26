@@ -3,7 +3,6 @@ package features
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -182,13 +181,19 @@ func GetOrdersEndpoint(h *GetOrdersHandler) http.HandlerFunc {
 		}
 
 		q := r.URL.Query()
-		mineOnly, _ := strconv.ParseBool(q.Get("mineOnly"))
+		mineOnly, ok := web.FlagFromQuery(w, q, "mineOnly")
+		if !ok {
+			return
+		}
 		var customerID *uuid.UUID
 		if mineOnly || !principal.HasPermission(PermOrdersManage) {
 			cid := principal.UserID
 			customerID = &cid
 		}
-		page, pageSize := web.PagingFromQuery(q)
+		page, pageSize, ok := web.PagingFromQuery(w, q)
+		if !ok {
+			return
+		}
 
 		res, err := h.Handle(r.Context(), GetOrdersQuery{CustomerID: customerID, Status: q.Get("status"), Search: q.Get("search"), Page: page, PageSize: pageSize})
 		if err != nil {

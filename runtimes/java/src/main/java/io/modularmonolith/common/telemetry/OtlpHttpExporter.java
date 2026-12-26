@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -23,7 +24,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Ships traces, logs and metrics to an OTLP/HTTP collector (/v1/traces, /v1/logs, /v1/metrics) as OTLP JSON.
- * Spans and logs are flushed every second (or per 64); metrics every OTEL_METRIC_EXPORT_INTERVAL.
+ * Spans and logs are flushed every second; metrics every OTEL_METRIC_EXPORT_INTERVAL.
  */
 public final class OtlpHttpExporter implements TraceContext.Exporter, AutoCloseable {
     private static final String SCOPE = "ModularMonolith.Java.Telemetry";
@@ -39,6 +40,7 @@ public final class OtlpHttpExporter implements TraceContext.Exporter, AutoClosea
     private final LinkedBlockingQueue<Map<String, Object>> logs = new LinkedBlockingQueue<>(4096);
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final OtlpLogAppender appender = new OtlpLogAppender();
+    private volatile CountDownLatch stopping;
     private Thread exporterThread;
 
     public OtlpHttpExporter(String serviceName, String endpoint, ObjectMapper objectMapper) {
@@ -71,6 +73,7 @@ public final class OtlpHttpExporter implements TraceContext.Exporter, AutoClosea
             appender.start();
             context.getLogger(Logger.ROOT_LOGGER_NAME).addAppender(appender);
         }
+        stopping = new CountDownLatch(1);
         exporterThread = Thread.ofVirtual().name("modular-monolith-otlp-exporter").start(this::exportLoop);
     }
 
@@ -88,18 +91,16 @@ public final class OtlpHttpExporter implements TraceContext.Exporter, AutoClosea
 
     private void exportLoop() {
         long nextMetrics = System.currentTimeMillis() + metricIntervalMillis;
-        while (running.get()) {
-            try {
-                TimeUnit.MILLISECONDS.sleep(Math.min(1000, metricIntervalMillis));
+        try {
+            while (!stopping.await(Math.min(1000, metricIntervalMillis), TimeUnit.MILLISECONDS)) {
                 flush();
                 if (System.currentTimeMillis() >= nextMetrics) {
                     nextMetrics = System.currentTimeMillis() + metricIntervalMillis;
                     exportMetrics();
                 }
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                return;
             }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -223,10 +224,14 @@ public final class OtlpHttpExporter implements TraceContext.Exporter, AutoClosea
             context.getLogger(Logger.ROOT_LOGGER_NAME).detachAppender(appender);
         }
         appender.stop();
-        if (exporterThread != null) {
-            exporterThread.interrupt();
-            exporterThread = null;
+        // Let a batch that is being sent finish: interrupting it would lose what it has taken off the queue.
+        stopping.countDown();
+        try {
+            exporterThread.join(Duration.ofSeconds(5));
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
         }
+        exporterThread.interrupt();
         flush();
         exportMetrics();
     }

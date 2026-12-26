@@ -15,12 +15,12 @@ license = "MIT"
 [workspace.dependencies]
 argon2 = "0.6"
 async-trait = "0.1"
-axum = { version = "0.8", features = ["json", "macros"] }
+axum = { version = "0.8", features = ["json"] }
 chrono = { version = "0.4", features = ["serde"] }
 hex = "0.4"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # aws_lc_rs verifies RS*/ES*/PS* OIDC tokens without the `rsa` crate (RUSTSEC-2023-0071).
-jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 lapin = { version = "4", default-features = false, features = ["tokio"] }
 rand = "0.10"
 regex = "1"
@@ -29,10 +29,10 @@ rust_decimal = { version = "1", features = ["serde", "serde-with-arbitrary-preci
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "rust_decimal", "json", "derive"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "rust_decimal", "json"] }
 tokio = { version = "1", features = ["full"] }
 toml = "1.2"
-tower-http = { version = "0.7", features = ["cors", "trace"] }
+tower-http = { version = "0.7", features = ["cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
@@ -64,9 +64,3 @@ opt-level = 3
 inherits = "dev"
 debug = 0
 incremental = false
-
-[profile.ci.package.argon2]
-opt-level = 3
-
-[profile.ci.package.blake2]
-opt-level = 3

@@ -1,12 +1,11 @@
 import { ShipmentsDb } from "../database/shipments-db.js";
-import { type Clock, isValidUuid, Validator } from "../../../common/kernel.js";
+import { type Clock, type DomainEventHandler, Validator } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { type ShipmentFulfilmentStartedDomainEvent } from "../domain/index.js";
 import { createShipmentFulfilmentStartedIntegrationEvent } from "../contracts/shipment-fulfilment-started-integration-event.js";
-import type { DomainEventHandler } from "../../../common/kernel.js";
-import type { IEventBus } from "../../../common/event-bus/events.js";
+import { type IEventBus, publishAs } from "../../../common/event-bus/events.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, noContent, requirePermission, uuidParam } from "../../../common/web/api-results.js";
 import { SHIPMENTS_MANAGE_PERMISSION } from "./permissions.js";
 
 export interface StartShipmentPickingCommand {
@@ -46,36 +45,23 @@ export function registerStartShipmentPickingEndpoint(
   router.post(
     "/api/shipments/:id/start-picking",
     requirePermission(SHIPMENTS_MANAGE_PERMISSION),
+    uuidParam("id"),
     async (c) => {
       const id = c.req.param("id");
-      if (!isValidUuid(id)) {
-        return c.body(null, 404);
-      }
       const result = await deps.startPickingHandler.handle({ shipmentId: id });
-      if (result.isFailure) {
-        return resultProblemResponse(c, result);
-      }
-      return c.body(null, 204);
+      return noContent(c, result);
     },
   );
 }
 
-export function createShipmentFulfilmentStartedDomainEventHandler(deps: {
-  eventBus: IEventBus;
-}): DomainEventHandler<ShipmentFulfilmentStartedDomainEvent> {
-  return {
-    handlerName: "Shipments.ShipmentFulfilmentStartedDomainEventHandler",
-    eventType: "Shipments.ShipmentFulfilmentStartedDomainEvent",
-    async handle(domainEvent: ShipmentFulfilmentStartedDomainEvent): Promise<void> {
-      await deps.eventBus.publish(
-        createShipmentFulfilmentStartedIntegrationEvent({
-          id: domainEvent.id,
-          occurredOnUtc: domainEvent.occurredOnUtc,
-          shipmentId: domainEvent.shipmentId,
-          shipmentNumber: domainEvent.shipmentNumber,
-          orderId: domainEvent.orderId,
-        }),
-      );
-    },
-  };
+export function createShipmentFulfilmentStartedDomainEventHandler(deps: { eventBus: IEventBus }): DomainEventHandler<ShipmentFulfilmentStartedDomainEvent> {
+  return publishAs(deps.eventBus, "Shipments.ShipmentFulfilmentStartedDomainEvent", (domainEvent) =>
+    createShipmentFulfilmentStartedIntegrationEvent({
+      id: domainEvent.id,
+      occurredOnUtc: domainEvent.occurredOnUtc,
+      shipmentId: domainEvent.shipmentId,
+      shipmentNumber: domainEvent.shipmentNumber,
+      orderId: domainEvent.orderId,
+    }),
+  );
 }

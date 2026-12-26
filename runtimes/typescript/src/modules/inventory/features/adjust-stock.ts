@@ -1,11 +1,11 @@
 import { InventoryDb } from "../database/inventory-db.js";
-import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
-import { type IEventBus } from "../../../common/event-bus/events.js";
+import { type Clock, type DomainEventHandler, Validator } from "../../../common/kernel.js";
+import { type IEventBus, publishAs } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { InventoryErrors, type LowStockDetectedDomainEvent } from "../domain/index.js";
 import { createLowStockDetectedIntegrationEvent } from "../contracts/low-stock-detected-integration-event.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, noContent, parseJsonBody, requirePermission, resultProblemResponse, uuidParam } from "../../../common/web/api-results.js";
 import { INVENTORY_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface AdjustStockCommand {
@@ -60,26 +60,18 @@ export class AdjustStockCommandHandler {
   }
 }
 
-export function createLowStockDetectedDomainEventHandler(deps: {
-  eventBus: IEventBus;
-}): DomainEventHandler<LowStockDetectedDomainEvent> {
-  return {
-    handlerName: "Inventory.LowStockDetectedDomainEventHandler",
-    eventType: "Inventory.LowStockDetectedDomainEvent",
-    async handle(domainEvent: LowStockDetectedDomainEvent): Promise<void> {
-      await deps.eventBus.publish(
-        createLowStockDetectedIntegrationEvent({
-          id: domainEvent.id,
-          occurredOnUtc: domainEvent.occurredOnUtc,
-          productId: domainEvent.productId,
-          sku: domainEvent.sku,
-          productName: domainEvent.productName,
-          availableQuantity: domainEvent.availableQuantity,
-          reorderThreshold: domainEvent.reorderThreshold,
-        }),
-      );
-    },
-  };
+export function createLowStockDetectedDomainEventHandler(deps: { eventBus: IEventBus }): DomainEventHandler<LowStockDetectedDomainEvent> {
+  return publishAs(deps.eventBus, "Inventory.LowStockDetectedDomainEvent", (domainEvent) =>
+    createLowStockDetectedIntegrationEvent({
+      id: domainEvent.id,
+      occurredOnUtc: domainEvent.occurredOnUtc,
+      productId: domainEvent.productId,
+      sku: domainEvent.sku,
+      productName: domainEvent.productName,
+      availableQuantity: domainEvent.availableQuantity,
+      reorderThreshold: domainEvent.reorderThreshold,
+    }),
+  );
 }
 
 export function registerAdjustStockEndpoint(
@@ -91,12 +83,9 @@ export function registerAdjustStockEndpoint(
   router.put(
     "/api/inventory/stock/:productId/adjust",
     requirePermission(INVENTORY_MODIFY_PERMISSION),
+    uuidParam("productId"),
     async (c) => {
       const productId = c.req.param("productId");
-      if (!isValidUuid(productId)) {
-        return c.body(null, 404);
-      }
-
       const bodyResult = await parseJsonBody<{
         quantityDelta?: number;
         reorderThreshold?: number | null;
@@ -109,19 +98,12 @@ export function registerAdjustStockEndpoint(
       const b = bodyResult.value;
       const result = await deps.adjustStockHandler.handle({
         productId,
-        quantityDelta:
-          b.quantityDelta ?? 0,
-        reorderThreshold:
-          b.reorderThreshold === undefined || b.reorderThreshold === null
-            ? null
-            : Number(b.reorderThreshold),
+        quantityDelta: b.quantityDelta ?? 0,
+        reorderThreshold: b.reorderThreshold,
         reason: b.reason ?? "",
       });
 
-      if (result.isFailure) {
-        return resultProblemResponse(c, result);
-      }
-      return c.body(null, 204);
+      return noContent(c, result);
     },
   );
 }

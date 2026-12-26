@@ -2,7 +2,9 @@ package features
 
 import (
 	"context"
+	"fmt"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/database"
@@ -11,21 +13,30 @@ import (
 // PermissionService resolves RBAC permissions for the HTTP guard, provisioning
 // external OIDC users on first sight when that is enabled.
 type PermissionService struct {
-	getUserPermissions    *GetUserPermissionsHandler
+	pool                  *pgxpool.Pool
 	provisionExternalUser *ProvisionExternalUserHandler
 	db                    *database.DB
 }
 
 func NewPermissionService(
-	getUserPermissions *GetUserPermissionsHandler,
+	pool *pgxpool.Pool,
 	provisionExternalUser *ProvisionExternalUserHandler,
 	db *database.DB,
 ) *PermissionService {
-	return &PermissionService{getUserPermissions: getUserPermissions, provisionExternalUser: provisionExternalUser, db: db}
+	return &PermissionService{pool: pool, provisionExternalUser: provisionExternalUser, db: db}
 }
 
 func (s *PermissionService) GetUserPermissions(ctx context.Context, identityID string) (domain.Result[auth.UserPermissions], error) {
-	return s.getUserPermissions.Handle(ctx, GetUserPermissionsQuery{IdentityID: identityID})
+	perms, found, err := queryUserPermissions(ctx, s.pool, identityID)
+	if err != nil {
+		return domain.Result[auth.UserPermissions]{}, err
+	}
+	if !found {
+		return domain.Failure[auth.UserPermissions](
+			domain.NewNotFound("Users.PermissionsNotFound", fmt.Sprintf("No active permissions found for identity '%s'.", identityID)),
+		), nil
+	}
+	return domain.Success(perms), nil
 }
 
 // AdminExists tells whether any active user has the Admin role.

@@ -13,7 +13,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The SearchProducts use case: its request types, handler, endpoint and event handlers. */
 public final class SearchProducts {
     private SearchProducts() {
     }
@@ -33,13 +32,13 @@ public final class SearchProducts {
             this.readQueries = readQueries;
         }
         public Result<PagedList<ProductResponse>> handle(SearchProductsQuery q) {
-            int page = Math.max(1, q.page());
-            int pageSize = Math.clamp(q.pageSize(), 1, 100);
+            PagedList.Paging paging = PagedList.normalize(q.page(), q.pageSize());
             String pattern = (q.searchTerm() == null || q.searchTerm().isBlank())
                     ? null
                     : "%" + q.searchTerm().trim() + "%";
             String status = (q.status() == null || q.status().isBlank()) ? null : q.status().trim();
-            PagedList<ProductRow> rows = readQueries.searchProducts(pattern, q.categoryId(), status, page, pageSize);
+            PagedList<ProductRow> rows = readQueries.searchProducts(
+                    pattern, q.categoryId(), status, paging.page(), paging.pageSize());
             List<ProductResponse> items = rows.items().stream().map(ProductResponse::fromRow).toList();
             return Result.success(PagedList.of(items, rows.page(), rows.pageSize(), rows.totalCount()));
         }

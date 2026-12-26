@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import type { PgPool, PgPoolClient } from "./database.js";
+import { type PgPool, type PgPoolClient, runInSchemaTransaction } from "./database.js";
 
 export interface ModuleSchemaRegistration {
   readonly moduleName: string;
@@ -86,18 +86,10 @@ async function applyMigration(
   migration: SchemaMigration,
   nextNumber: number,
 ): Promise<void> {
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
+  await runInSchemaTransaction(pool, schema, async ({ client }) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [MIGRATION_LOCK_KEY]);
     await applyUnderLock(client, `"${schema}"."__EFMigrationsHistory"`, migration, nextNumber);
-    await client.query("COMMIT");
-  } catch (err) {
-    await client.query("ROLLBACK");
-    throw err;
-  } finally {
-    client.release();
-  }
+  });
 }
 
 async function applyUnderLock(

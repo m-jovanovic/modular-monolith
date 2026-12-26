@@ -10,7 +10,7 @@ import (
 )
 
 func TestRateLimiterAnswers429WithRetryAfterPerClient(t *testing.T) {
-	limiter := NewRateLimiter(2, time.Minute)
+	limiter := NewRateLimiter(2, time.Minute, nil)
 	handler := limiter.Limit(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
 	call := func(remoteAddr string) *httptest.ResponseRecorder {
@@ -45,7 +45,7 @@ func TestRateLimiterAnswers429WithRetryAfterPerClient(t *testing.T) {
 }
 
 func TestRateLimiterResetsWindowAndEvictsExpiredClients(t *testing.T) {
-	limiter := NewRateLimiter(0, 0) // clamped to 1 permit per second
+	limiter := NewRateLimiter(0, 0, nil) // clamped to 1 permit per second
 	start := time.Unix(1_000, 0)
 	if _, ok := limiter.allow("a", start); !ok {
 		t.Fatal("first request must pass")
@@ -67,18 +67,5 @@ func TestRateLimiterResetsWindowAndEvictsExpiredClients(t *testing.T) {
 	limiter.allow("late", start.Add(3*time.Second))
 	if len(limiter.windows) != 1 {
 		t.Fatalf("expired windows were not evicted: %d left", len(limiter.windows))
-	}
-}
-
-func TestRouterRoutesListsMappedEndpoints(t *testing.T) {
-	router := NewRouter()
-	router.Handle("GET /api/things/{id}", func(http.ResponseWriter, *http.Request) {})
-	routes := router.Routes()
-	if len(routes) != 1 || routes[0].Method != http.MethodGet || routes[0].Path != "/api/things/{id}" {
-		t.Fatalf("routes = %+v", routes)
-	}
-	routes[0].Path = "changed"
-	if router.Routes()[0].Path != "/api/things/{id}" {
-		t.Fatal("Routes must return a copy")
 	}
 }

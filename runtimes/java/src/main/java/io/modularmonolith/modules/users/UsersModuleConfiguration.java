@@ -16,8 +16,6 @@ import io.modularmonolith.common.outbox.OutboxSerializer;
 import io.modularmonolith.common.outbox.OutboxWakeupSignal;
 import io.modularmonolith.modules.users.database.UsersDb;
 import io.modularmonolith.modules.users.database.UsersSchemaMigration;
-import io.modularmonolith.modules.users.domain.users.UserProfileUpdatedDomainEvent;
-import io.modularmonolith.modules.users.domain.users.UserRegisteredDomainEvent;
 import io.modularmonolith.modules.users.features.ChangeUserRole.ChangeUserRoleCommandHandler;
 import io.modularmonolith.modules.users.features.ChangeUserStatus.ChangeUserStatusCommandHandler;
 import io.modularmonolith.modules.users.features.GetUser.GetUserQueryHandler;
@@ -60,9 +58,6 @@ public class UsersModuleConfiguration {
             InMemoryCache cacheService,
             Clock dateTimeProvider,
             IEventBus eventBus) {
-        outboxSerializer.registerDomainEvent(UserRegisteredDomainEvent.class);
-        outboxSerializer.registerDomainEvent(UserProfileUpdatedDomainEvent.class);
-
         ModuleOutboxSupport outboxSupport = new ModuleOutboxSupport(
                 jdbcTemplate, outboxSerializer, usersOutboxSignal, UsersSchemaMigration.SCHEMA);
 
