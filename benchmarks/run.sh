@@ -743,6 +743,7 @@ fi
 
 if [ "$PUBLISH" -eq 1 ]; then
   [ "$FAILED" -eq 0 ] || { log "incomplete run, leaving latest.json unchanged"; exit 1; }
-  cp "$RUN_DIR/results.json" "$BENCH_DIR/results/latest.json"
+  cp "$RUN_DIR/results.json" "$SCRATCH/latest.json.tmp"
+  mv "$SCRATCH/latest.json.tmp" "$BENCH_DIR/results/latest.json"
   log "published to benchmarks/results/latest.json"
 fi

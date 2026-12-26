@@ -28,7 +28,7 @@ docker() {
       for sample in "${BENCH_OUT_DIR%/*}"/runs/*/"$BENCH_RUNTIME"/round-*/samples-"$phase".ndjson; do
         printf '{"t":%s,"api":{"cpu":1,"mem":1048576}}\n' 1 2 >> "$sample"
       done
-      printf '{"phase":"%s","durationSeconds":1,"requests":2,"rps":2,"latencyMs":{"p99":1}}\n' "$phase" > "$file"
+      printf '{"phase":"%s","durationSeconds":1,"requests":2,"iterations":2,"droppedIterations":0,"rps":2,"latencyMs":{"p99":1}}\n' "$phase" > "$file"
       if [ "$phase" = capacity ]; then
         case "$SCENARIO" in
           failed) return 1 ;;
@@ -41,19 +41,21 @@ docker() {
 export -f docker curl sleep
 
 run() {
-  SCENARIO="$1" bash "$fixture/run.sh" --runtimes "$2" --label "$1" --repeats 1 --no-compile --publish --cooldown 0
+  SCENARIO="$1" bash "$fixture/run.sh" --runtimes "$2" --label "$1-$2" --repeats 1 --no-compile --publish --cooldown 0 "${@:3}"
 }
 
 for fault in missing-steady missing-capacity missing-signin failed malformed incomplete; do
   if run "$fault" go; then echo "Accepted $fault" >&2; exit 1; fi
-  test ! -e "$fixture"/results/runs/*-"$fault"/go/round-1/result.json
+  test ! -e "$fixture"/results/runs/*-"$fault"-go/go/round-1/result.json
   test ! -e "$fixture/results/.scratch/go.json"
   grep -qx original "$fixture/results/latest.json"
 done
 
+if run missing-sustained go --sustained; then echo "Accepted a missing probe" >&2; exit 1; fi
+test ! -e "$fixture"/results/runs/*-missing-sustained-go/go/round-1/result.json
 if run missing-capacity go,rust; then echo "Published a partial run" >&2; exit 1; fi
 grep -qx original "$fixture/results/latest.json"
-jq -e '.runtimes | length == 1 and .[0].id == "rust"' "$fixture"/results/runs/*-missing-capacity/results.json
+jq -e '.runtimes | length == 1 and .[0].id == "rust"' "$fixture"/results/runs/*-missing-capacity-go,rust/results.json
 
 run success go
 jq -e '.runtimes | length == 1 and .[0].repeats.count == 1 and .[0].capacity.rps == 2' "$fixture/results/latest.json"
