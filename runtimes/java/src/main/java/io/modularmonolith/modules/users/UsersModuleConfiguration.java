@@ -1,6 +1,5 @@
 package io.modularmonolith.modules.users;
 
-import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.ModuleSchemaMigration;
 import io.modularmonolith.common.RegisteredModuleSchema;
@@ -52,7 +51,6 @@ public class UsersModuleConfiguration {
             TransactionTemplate transactionTemplate,
             OutboxSerializer outboxSerializer,
             OutboxWakeupSignal usersOutboxSignal,
-            AppEnvironmentConfig config,
             Argon2idPasswordHasher argon2Hasher,
             AppJwtCodec jwtCodec,
             InMemoryCache cacheService,
@@ -66,7 +64,7 @@ public class UsersModuleConfiguration {
                 jwtCodec,
                 cacheService,
                 dateTimeProvider,
-                new UsersDb(jdbcTemplate, transactionTemplate, outboxSupport, config),
+                new UsersDb(jdbcTemplate, transactionTemplate, outboxSupport),
                 eventBus);
     }
 
@@ -114,11 +112,6 @@ public class UsersModuleConfiguration {
     @Bean
     public LoginUserCommandHandler usersLoginHandler(UsersModule module) {
         return module.loginHandler();
-    }
-
-    @Bean
-    public UsersDb usersReadQueries(UsersModule module) {
-        return module.readQueries();
     }
 
     @Bean

@@ -4,8 +4,7 @@ import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.inventory.database.InventoryReadQueries;
-import io.modularmonolith.modules.inventory.database.StockMovementRow;
-import java.time.Instant;
+import io.modularmonolith.modules.inventory.database.StockMovementResponse;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
@@ -27,30 +26,7 @@ public final class GetStockMovements {
             this.readQueries = readQueries;
         }
         public Result<List<StockMovementResponse>> handle(GetStockMovementsQuery query) {
-            return Result.success(readQueries.findMovements(query.productId(), Math.clamp(query.limit(), 1, 200)).stream()
-                    .map(StockMovementResponse::fromRow)
-                    .toList());
-        }
-    }
-
-    public static record StockMovementResponse(
-            UUID id,
-            UUID productId,
-            String sku,
-            String movementType,
-            int quantityDelta,
-            String reference,
-            Instant occurredAtUtc) {
-
-        public static StockMovementResponse fromRow(StockMovementRow row) {
-            return new StockMovementResponse(
-                    row.id(),
-                    row.productId(),
-                    row.sku(),
-                    row.movementType(),
-                    row.quantityDelta(),
-                    row.reference(),
-                    row.occurredAtUtc());
+            return Result.success(readQueries.findMovements(query.productId(), Math.clamp(query.limit(), 1, 200)));
         }
     }
 

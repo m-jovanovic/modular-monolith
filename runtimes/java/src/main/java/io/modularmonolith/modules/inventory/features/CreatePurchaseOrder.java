@@ -9,7 +9,6 @@ import io.modularmonolith.modules.inventory.database.InventoryDb;
 import io.modularmonolith.modules.inventory.domain.purchaseorders.PurchaseOrder;
 import io.modularmonolith.modules.inventory.domain.stock.InventoryErrors;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.MediaType;
@@ -35,7 +34,7 @@ public final class CreatePurchaseOrder {
                 return Result.failure(err.get());
             }
             return uow.inTransaction(() -> {
-                StockItem item = uow.getByProductIdsForUpdate(List.of(cmd.productId())).get(cmd.productId());
+                StockItem item = uow.getByProductId(cmd.productId()).orElse(null);
                 if (item == null) {
                     return Result.failure(InventoryErrors.stockItemNotFound(cmd.productId()));
                 }

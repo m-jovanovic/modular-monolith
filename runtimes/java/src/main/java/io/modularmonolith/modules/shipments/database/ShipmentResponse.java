@@ -4,7 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
-public record ShipmentRow(
+public record ShipmentResponse(
         UUID id,
         String shipmentNumber,
         UUID orderId,
@@ -20,5 +20,5 @@ public record ShipmentRow(
         Instant createdAtUtc,
         Instant dispatchedAtUtc,
         Instant deliveredAtUtc,
-        List<ShipmentItemRow> items) {
+        List<ShipmentItemResponse> items) {
 }

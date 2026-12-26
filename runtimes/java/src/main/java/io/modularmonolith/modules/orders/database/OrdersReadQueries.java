@@ -7,7 +7,6 @@ import java.math.BigDecimal;
 import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -15,27 +14,6 @@ import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 public final class OrdersReadQueries {
-    private record HeadRow(
-            UUID id,
-            String orderNumber,
-            UUID customerId,
-            String customerName,
-            String customerEmail,
-            String street,
-            String city,
-            String country,
-            String postal,
-            String currency,
-            BigDecimal totalAmount,
-            String status,
-            String carrier,
-            String trackingCode,
-            String rejectionReason,
-            String cancellationReason,
-            Instant createdAtUtc,
-            Instant updatedAtUtc) {
-    }
-
     private final JdbcTemplate jdbc;
 
     public OrdersReadQueries(JdbcTemplate jdbc) {
@@ -60,18 +38,18 @@ public final class OrdersReadQueries {
 
     private static final String HEAD_COLUMNS = "o.id, o.order_number, o.customer_id, o.customer_name, o.customer_email, o.shipping_street, o.shipping_city, o.shipping_country, o.shipping_postal_code, o.currency, o.total_amount, o.status, o.carrier, o.tracking_code, o.rejection_reason, o.cancellation_reason, o.created_at_utc, o.updated_at_utc";
 
-    public Optional<OrderRow> findOrderById(UUID orderId, UUID customerId) {
+    public Optional<OrderResponse> findOrderById(UUID orderId, UUID customerId) {
         SqlFilters filters = new SqlFilters().and("o.id = ?", orderId);
         if (customerId != null) {
             filters.and("o.customer_id = ?", customerId);
         }
-        List<OrderRow> rows = jdbc.query(
+        List<OrderResponse> rows = jdbc.query(
                 "SELECT " + HEAD_COLUMNS + ", i.* FROM orders.orders o" + ITEMS_LATERAL + filters.where(),
-                (rs, n) -> toOrderRow(mapHead(rs), mapItems(rs)),
+                (rs, n) -> mapOrder(rs),
                 filters.args());
         return rows.stream().findFirst();
     }
-    public PagedList<OrderRow> findOrders(UUID customerId, String status, String search, int page, int pageSize) {
+    public PagedList<OrderResponse> findOrders(UUID customerId, String status, String search, int page, int pageSize) {
         SqlFilters filters = new SqlFilters();
         if (customerId != null) {
             filters.and("customer_id = ?", customerId);
@@ -87,13 +65,7 @@ public final class OrdersReadQueries {
         // The count, the page and its lines in one statement: one pooled connection, one round trip and one
         // snapshot. A page past the end still returns the count row, with NULL order columns.
         int[] totalCount = {0};
-        List<OrderRow> orders = new ArrayList<>();
-        Object[] whereArgs = filters.args();
-        Object[] args = new Object[whereArgs.length * 2 + 2];
-        System.arraycopy(whereArgs, 0, args, 0, whereArgs.length);
-        System.arraycopy(whereArgs, 0, args, whereArgs.length, whereArgs.length);
-        args[args.length - 2] = pageSize;
-        args[args.length - 1] = (long) (page - 1) * pageSize;
+        List<OrderResponse> orders = new ArrayList<>();
         String sql = "SELECT t.total_count, " + HEAD_COLUMNS + ", i.* "
                 + "FROM (SELECT COUNT(*)::int AS total_count FROM orders.orders" + where + ") t "
                 + "LEFT JOIN (SELECT * FROM orders.orders" + where
@@ -111,17 +83,18 @@ public final class OrdersReadQueries {
                     LEFT JOIN LATERAL (
                         SELECT * FROM orders.orders WHERE id = ANY(ARRAY(SELECT unnest(t.ids) LIMIT ? OFFSET ?))
                     ) o ON true""".formatted(HEAD_COLUMNS, where);
-            args = filters.args(pageSize, (long) (page - 1) * pageSize);
         }
         String statement = sql + ITEMS_LATERAL
                 + " ORDER BY o.created_at_utc DESC, o.id DESC";
-        Object[] values = args;
+        Object[] values = search == null
+                ? filters.countAndPageArgs(page, pageSize)
+                : filters.args(pageSize, (long) (page - 1) * pageSize);
         Runnable read = () -> jdbc.query(
                 statement,
                 (ResultSet rs) -> {
                     totalCount[0] = rs.getInt("total_count");
                     if (rs.getObject("id") != null) {
-                        orders.add(toOrderRow(mapHead(rs), mapItems(rs)));
+                        orders.add(mapOrder(rs));
                     }
                 },
                 values);
@@ -132,13 +105,13 @@ public final class OrdersReadQueries {
         }
         return PagedList.of(orders, page, pageSize, totalCount[0]);
     }
-    public OrdersOverviewRow computeOverview(UUID customerId) {
+    public OrdersOverviewResponse computeOverview(UUID customerId) {
         SqlFilters filters = new SqlFilters();
         if (customerId != null) {
             filters.and("customer_id = ?", customerId);
         }
         int[] counts = new int[6];
-        List<CurrencyAmountRow> revenue = new ArrayList<>();
+        List<CurrencyAmountResponse> revenue = new ArrayList<>();
         // One row per currency, so the counts and the revenue come out of one pass over the orders.
         jdbc.query(
                 "SELECT currency, "
@@ -156,15 +129,15 @@ public final class OrdersReadQueries {
                     }
                     BigDecimal amount = rs.getBigDecimal(8);
                     if (amount != null) {
-                        revenue.add(new CurrencyAmountRow(rs.getString(1), amount));
+                        revenue.add(new CurrencyAmountResponse(rs.getString(1), amount));
                     }
                 },
                 filters.args());
-        return new OrdersOverviewRow(counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], revenue);
+        return new OrdersOverviewResponse(counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], List.copyOf(revenue));
     }
 
     /** The lines {@link #ITEMS_LATERAL} aggregated onto the current row. */
-    private static List<OrderItemRow> mapItems(ResultSet rs) throws SQLException {
+    private static List<OrderItemResponse> mapItems(ResultSet rs) throws SQLException {
         Array ids = rs.getArray("item_ids");
         if (ids == null) {
             return List.of();
@@ -176,16 +149,16 @@ public final class OrdersReadQueries {
         Integer[] quantities = (Integer[]) rs.getArray("item_quantities").getArray();
         BigDecimal[] unitPrices = (BigDecimal[]) rs.getArray("item_unit_prices").getArray();
         BigDecimal[] lineTotals = (BigDecimal[]) rs.getArray("item_line_totals").getArray();
-        List<OrderItemRow> items = new ArrayList<>(itemIds.length);
+        List<OrderItemResponse> items = new ArrayList<>(itemIds.length);
         for (int k = 0; k < itemIds.length; k++) {
-            items.add(new OrderItemRow(
+            items.add(new OrderItemResponse(
                     itemIds[k], productIds[k], skus[k], productNames[k], quantities[k], unitPrices[k], lineTotals[k]));
         }
-        return items;
+        return List.copyOf(items);
     }
 
-    private static HeadRow mapHead(ResultSet rs) throws SQLException {
-        return new HeadRow(
+    private static OrderResponse mapOrder(ResultSet rs) throws SQLException {
+        return new OrderResponse(
                 rs.getObject("id", UUID.class),
                 rs.getString("order_number"),
                 rs.getObject("customer_id", UUID.class),
@@ -203,14 +176,7 @@ public final class OrdersReadQueries {
                 rs.getString("rejection_reason"),
                 rs.getString("cancellation_reason"),
                 rs.getTimestamp("created_at_utc").toInstant(),
-                rs.getTimestamp("updated_at_utc").toInstant());
-    }
-
-    private static OrderRow toOrderRow(HeadRow h, List<OrderItemRow> items) {
-        return new OrderRow(
-                h.id(), h.orderNumber(), h.customerId(), h.customerName(), h.customerEmail(),
-                h.street(), h.city(), h.country(), h.postal(), h.currency(), h.totalAmount(),
-                h.status(), h.carrier(), h.trackingCode(), h.rejectionReason(), h.cancellationReason(),
-                h.createdAtUtc(), h.updatedAtUtc(), items);
+                rs.getTimestamp("updated_at_utc").toInstant(),
+                mapItems(rs));
     }
 }

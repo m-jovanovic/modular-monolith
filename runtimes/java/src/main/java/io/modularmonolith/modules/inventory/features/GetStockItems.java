@@ -4,24 +4,18 @@ import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.inventory.database.InventoryReadQueries;
-import io.modularmonolith.modules.inventory.database.StockItemRow;
-import java.time.Instant;
-import java.util.UUID;
+import io.modularmonolith.modules.inventory.database.StockItemResponse;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The GetStockItems use case: its request types, handler, endpoint and event handlers. */
 public final class GetStockItems {
     private GetStockItems() {
     }
 
     public static record GetStockItemsQuery(
             boolean lowStockOnly, String status, String search, boolean lowStockFirst, Integer page, Integer pageSize) {
-        public GetStockItemsQuery(boolean lowStockOnly) {
-            this(lowStockOnly, null, null, false, null, null);
-        }
     }
 
     public static final class GetStockItemsQueryHandler {
@@ -34,39 +28,7 @@ public final class GetStockItems {
             PagedList.Paging paging = PagedList.normalize(query.page(), query.pageSize());
             String search = (query.search() == null || query.search().isBlank()) ? null : query.search().trim();
             String status = (query.status() == null || query.status().isBlank()) ? null : query.status().trim();
-            PagedList<StockItemRow> stock =
-                    readQueries.findStockItems(query.lowStockOnly(), status, search, query.lowStockFirst(), paging);
-            return Result.success(PagedList.of(
-                    stock.items().stream().map(StockItemResponse::fromRow).toList(), paging, stock.totalCount()));
-        }
-    }
-
-    public static record StockItemResponse(
-            UUID id,
-            UUID productId,
-            String sku,
-            String productName,
-            int quantityOnHand,
-            int quantityReserved,
-            int availableQuantity,
-            int reorderThreshold,
-            boolean isLowStock,
-            boolean isDiscontinued,
-            Instant updatedAtUtc) {
-
-        public static StockItemResponse fromRow(StockItemRow row) {
-            return new StockItemResponse(
-                    row.id(),
-                    row.productId(),
-                    row.sku(),
-                    row.productName(),
-                    row.quantityOnHand(),
-                    row.quantityReserved(),
-                    row.availableQuantity(),
-                    row.reorderThreshold(),
-                    row.isLowStock(),
-                    row.isDiscontinued(),
-                    row.updatedAtUtc());
+            return Result.success(readQueries.findStockItems(query.lowStockOnly(), status, search, query.lowStockFirst(), paging));
         }
     }
 

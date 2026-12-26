@@ -28,7 +28,7 @@ import io.modularmonolith.modules.inventory.contracts.OrderStockReservedIntegrat
 import io.modularmonolith.modules.inventory.domain.stock.LowStockDetectedDomainEvent;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
 import io.modularmonolith.modules.inventory.domain.stock.StockMovement;
-import io.modularmonolith.modules.inventory.features.GetStockItems.StockItemResponse;
+import io.modularmonolith.modules.inventory.database.StockItemResponse;
 import io.modularmonolith.modules.orders.domain.orders.Order;
 import io.modularmonolith.modules.orders.domain.orders.OrderLineSnapshot;
 import io.modularmonolith.modules.orders.domain.orders.OrderStatus;

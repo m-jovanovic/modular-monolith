@@ -75,18 +75,6 @@ public final class PlaceOrder {
             String shippingPostalCode,
             List<PlaceOrderLineRequest> items,
             String idempotencyKey) {
-        public PlaceOrderCommand(
-                UUID customerId,
-                String fallbackEmail,
-                String recipientName,
-                String shippingStreet,
-                String shippingCity,
-                String shippingCountry,
-                String shippingPostalCode,
-                List<PlaceOrderLineRequest> items) {
-            this(customerId, fallbackEmail, recipientName, shippingStreet, shippingCity, shippingCountry,
-                    shippingPostalCode, items, null);
-        }
     }
 
     public static final class PlaceOrderCommandHandler {
@@ -229,16 +217,13 @@ public final class PlaceOrder {
 
     @RestController
     public static final class PlaceOrderEndpoint {
-        public record OrderLinePayload(UUID productId, int quantity) {
-        }
-
         public record PlaceOrderPayload(
                 String recipientName,
                 String shippingStreet,
                 String shippingCity,
                 String shippingCountry,
                 String shippingPostalCode,
-                List<OrderLinePayload> items) {
+                List<PlaceOrderLineRequest> items) {
         }
 
         private final PlaceOrderCommandHandler placeOrderHandler;
@@ -254,11 +239,6 @@ public final class PlaceOrder {
                 @RequestBody PlaceOrderPayload p,
                 @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey) {
             IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
-            List<PlaceOrderLineRequest> lines = p.items() == null
-                    ? List.of()
-                    : p.items().stream()
-                            .map(i -> i == null ? null : new PlaceOrderLineRequest(i.productId(), i.quantity()))
-                            .toList();
             return placeOrderHandler.handle(new PlaceOrderCommand(
                             caller.userId(),
                             caller.email(),
@@ -267,7 +247,7 @@ public final class PlaceOrder {
                             p.shippingCity(),
                             p.shippingCountry(),
                             p.shippingPostalCode(),
-                            lines,
+                            p.items(),
                             idempotencyKey))
                     .match(
                             id -> ApiResults.created("/api/orders/" + id, Map.of("orderId", id)),

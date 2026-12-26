@@ -481,20 +481,14 @@ class CommonAndSecurityUnitTests {
         HttpServer oidcServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         String authority = "http://127.0.0.1:" + oidcServer.getAddress().getPort();
         String discoveryJson = "{\"issuer\":\"" + authority + "\",\"jwks_uri\":\"" + authority + "/.well-known/jwks.json\"}";
-        oidcServer.createContext("/.well-known/openid-configuration", exchange -> {
-            byte[] body = discoveryJson.getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().add("Content-Type", "application/json");
-            exchange.sendResponseHeaders(200, body.length);
-            exchange.getResponseBody().write(body);
-            exchange.close();
-        });
-        oidcServer.createContext("/.well-known/jwks.json", exchange -> {
-            byte[] body = jwksJson.getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().add("Content-Type", "application/json");
-            exchange.sendResponseHeaders(200, body.length);
-            exchange.getResponseBody().write(body);
-            exchange.close();
-        });
+        Map.of("/.well-known/openid-configuration", discoveryJson, "/.well-known/jwks.json", jwksJson)
+                .forEach((path, json) -> oidcServer.createContext(path, exchange -> {
+                    byte[] body = json.getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().add("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                    exchange.close();
+                }));
         oidcServer.start();
         try {
             AppEnvironmentConfig oidcCfg = new AppEnvironmentConfig(Map.of(
@@ -728,7 +722,6 @@ class CommonAndSecurityUnitTests {
         assertFalse(tracker.isBusy());
         assertNotNull(Clock.system().utcNow());
 
-        // TraceContext parsing edge cases
         assertNull(TraceContext.tryParse(null));
         assertNull(TraceContext.tryParse("  "));
         assertNull(TraceContext.tryParse("00-short"));
@@ -949,41 +942,6 @@ class CommonAndSecurityUnitTests {
         assertEquals(1, clamped.initialRetryDelayMs());
         assertEquals(1024, EventBusOptions.defaults().channelCapacity());
 
-        EventBusSubscriptions emptyRegistry = new EventBusSubscriptions();
-        assertEquals("integration-event", EventBusSubscriptions.buildTopicName("IntegrationEvent"));
-        assertThrows(IllegalArgumentException.class, () -> emptyRegistry.subscribe(
-                SampleIntegrationEvent.class, "  ", "H", new IIntegrationEventHandler<>() {
-                    @Override
-                    public Class<SampleIntegrationEvent> eventType() {
-                        return SampleIntegrationEvent.class;
-                    }
-
-                    @Override
-                    public void handle(SampleIntegrationEvent event) {
-                    }
-                }));
-
-        SubscriptionDispatcher emptyDispatcher = new SubscriptionDispatcher(new EventBusOptions(32, 2, 10));
-        try (InMemoryEventBus emptyBus = new InMemoryEventBus(emptyRegistry, emptyDispatcher, 32)) {
-            emptyBus.start();
-            emptyBus.start(); // idempotent
-            assertTrue(new EventBusDiagnostics(emptyBus, emptyRegistry, emptyDispatcher)
-                    .replayDeadLetter(UUID.randomUUID()).isEmpty());
-            assertThrows(IllegalStateException.class, () -> emptyRegistry.subscribe(
-                    SampleIntegrationEvent.class, "late.sub", "H", new IIntegrationEventHandler<>() {
-                        @Override
-                        public Class<SampleIntegrationEvent> eventType() {
-                            return SampleIntegrationEvent.class;
-                        }
-
-                        @Override
-                        public void handle(SampleIntegrationEvent event) {
-                        }
-                    }));
-        }
-
-        // Duplicate subscription names are rejected
-        EventBusSubscriptions dupRegistry = new EventBusSubscriptions();
         IIntegrationEventHandler<SampleIntegrationEvent> noopHandler = new IIntegrationEventHandler<>() {
             @Override
             public Class<SampleIntegrationEvent> eventType() {
@@ -994,12 +952,27 @@ class CommonAndSecurityUnitTests {
             public void handle(SampleIntegrationEvent event) {
             }
         };
+        EventBusSubscriptions emptyRegistry = new EventBusSubscriptions();
+        assertEquals("integration-event", EventBusSubscriptions.buildTopicName("IntegrationEvent"));
+        assertThrows(IllegalArgumentException.class, () -> emptyRegistry.subscribe(
+                SampleIntegrationEvent.class, "  ", "H", noopHandler));
+
+        SubscriptionDispatcher emptyDispatcher = new SubscriptionDispatcher(new EventBusOptions(32, 2, 10));
+        try (InMemoryEventBus emptyBus = new InMemoryEventBus(emptyRegistry, emptyDispatcher, 32)) {
+            emptyBus.start();
+            emptyBus.start(); // idempotent
+            assertTrue(new EventBusDiagnostics(emptyBus, emptyRegistry, emptyDispatcher)
+                    .replayDeadLetter(UUID.randomUUID()).isEmpty());
+            assertThrows(IllegalStateException.class, () -> emptyRegistry.subscribe(
+                    SampleIntegrationEvent.class, "late.sub", "H", noopHandler));
+        }
+
+        EventBusSubscriptions dupRegistry = new EventBusSubscriptions();
         dupRegistry.subscribe(SampleIntegrationEvent.class, "same.sub", null, noopHandler);
         assertThrows(IllegalStateException.class,
                 () -> dupRegistry.subscribe(SampleIntegrationEvent.class, "SAME.SUB", null, noopHandler));
         assertEquals(1, dupRegistry.freeze().size());
 
-        // GlobalRestExceptionHandler
         GlobalRestExceptionHandler handler = new GlobalRestExceptionHandler();
         assertEquals(HttpStatus.BAD_REQUEST, handler.handleBadRequest(
                 new MissingServletRequestParameterException("page", "Integer")).getStatusCode());
@@ -1016,7 +989,6 @@ class CommonAndSecurityUnitTests {
             exceptionLogger.setLevel(prevExceptionLogLevel);
         }
 
-        // AuthAndTraceInterceptor
         RequestAuthenticator mockAuth = mock(RequestAuthenticator.class);
         AuthenticatedUser buyer = new AuthenticatedUser(
                 UUID.randomUUID(), "id-1", "buyer@example.com", Set.of("Customer"), Set.of("orders:read"));

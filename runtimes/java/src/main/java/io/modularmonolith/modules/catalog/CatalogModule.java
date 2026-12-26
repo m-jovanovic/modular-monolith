@@ -9,7 +9,6 @@ import io.modularmonolith.modules.catalog.features.CreateCategory.CreateCategory
 import io.modularmonolith.modules.catalog.features.CreateProduct.CreateProductCommand;
 import io.modularmonolith.modules.catalog.features.CreateProduct.CreateProductCommandHandler;
 import io.modularmonolith.modules.catalog.features.DiscontinueProduct.ProductDiscontinuedDomainEventHandler;
-import io.modularmonolith.modules.catalog.features.GetCategories.GetCategoriesQuery;
 import io.modularmonolith.modules.catalog.features.GetCategories.GetCategoriesQueryHandler;
 import io.modularmonolith.modules.catalog.features.PublishProduct.ProductPublishedDomainEventHandler;
 import io.modularmonolith.modules.catalog.features.UpdateProductPrice.ProductPriceUpdatedDomainEventHandler;
@@ -46,7 +45,7 @@ public final class CatalogModule {
     }
 
     public Result<List<CategoryResponse>> getCategories() {
-        return getCategoriesHandler.handle(new GetCategoriesQuery());
+        return getCategoriesHandler.handle();
     }
 
     public Result<UUID> createProduct(CreateProductCommand cmd) {

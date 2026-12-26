@@ -11,7 +11,6 @@ import io.modularmonolith.modules.inventory.domain.stock.InventoryErrors;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
 import io.modularmonolith.modules.inventory.domain.stock.StockMovement;
 import java.time.Instant;
-import java.util.List;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -44,7 +43,7 @@ public final class ReceivePurchaseOrder {
                 if (prior.isPresent()) {
                     return prior.get() == cmd.quantity() ? Result.success() : Result.failure(PurchaseOrder.REFERENCE_CONFLICT);
                 }
-                StockItem item = uow.getByProductIdsForUpdate(List.of(order.productId())).get(order.productId());
+                StockItem item = uow.getByProductId(order.productId()).orElse(null);
                 if (item == null) {
                     return Result.failure(InventoryErrors.stockItemNotFound(order.productId()));
                 }

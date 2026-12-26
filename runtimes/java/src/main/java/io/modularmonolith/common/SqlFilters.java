@@ -26,6 +26,11 @@ public final class SqlFilters {
         return filters.isEmpty() ? "" : " WHERE " + String.join(" AND ", filters);
     }
 
+    /** A count and a page with the same filters, followed by LIMIT and OFFSET. */
+    public Object[] countAndPageArgs(int page, int pageSize) {
+        return args(args(pageSize, (long) (page - 1) * pageSize));
+    }
+
     /** The filter values, then the values of the placeholders that follow the WHERE clause. */
     public Object[] args(Object... following) {
         List<Object> all = new ArrayList<>(args);

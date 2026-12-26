@@ -1,6 +1,5 @@
 package io.modularmonolith.modules.users.database;
 
-import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.SqlFilters;
 import io.modularmonolith.common.auth.IPermissionService;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
@@ -26,13 +25,11 @@ public final class UsersDb {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactionTemplate;
     private final ModuleOutboxSupport outbox;
-    private final AppEnvironmentConfig config;
 
-    public UsersDb(JdbcTemplate jdbc, TransactionTemplate transactionTemplate, ModuleOutboxSupport outbox, AppEnvironmentConfig config) {
+    public UsersDb(JdbcTemplate jdbc, TransactionTemplate transactionTemplate, ModuleOutboxSupport outbox) {
         this.jdbc = jdbc;
         this.transactionTemplate = transactionTemplate;
         this.outbox = outbox;
-        this.config = config;
     }
 
     /** The unique index on email. */
@@ -56,6 +53,11 @@ public final class UsersDb {
     }
 
     // ---- User ----
+    private static final String USER_COLUMNS =
+            "SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name ";
+    private static final String USER_WITH_ROLES = USER_COLUMNS
+            + "FROM users.users u LEFT JOIN users.user_roles ur ON ur.user_id = u.id ";
+
     private record FlatUserRow(
             UUID id,
             String email,
@@ -69,9 +71,6 @@ public final class UsersDb {
     }
 
 
-    public boolean isOidcAuthMode() {
-        return config.isOidcMode();
-    }
     /**
      * Loads the user for a change and locks its row until the transaction ends. The lock is taken first and the
      * roles read by a second statement: a joined read that waited for the lock would return the roles of its own
@@ -81,24 +80,15 @@ public final class UsersDb {
         if (jdbc.queryForList("SELECT id FROM users.users WHERE id = ? FOR UPDATE", UUID.class, id).isEmpty()) {
             return Optional.empty();
         }
-        List<FlatUserRow> rows = queryFlat(
-                "SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name "
-                        + "FROM users.users u LEFT JOIN users.user_roles ur ON ur.user_id = u.id WHERE u.id = ?",
-                id);
+        List<FlatUserRow> rows = queryFlat(USER_WITH_ROLES + "WHERE u.id = ?", id);
         return toDomainUser(rows);
     }
     public Optional<User> getByIdentityId(String identityId) {
-        List<FlatUserRow> rows = queryFlat(
-                "SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name "
-                        + "FROM users.users u LEFT JOIN users.user_roles ur ON ur.user_id = u.id WHERE u.identity_id = ?",
-                identityId);
+        List<FlatUserRow> rows = queryFlat(USER_WITH_ROLES + "WHERE u.identity_id = ?", identityId);
         return toDomainUser(rows);
     }
     public Optional<User> getByEmail(String email) {
-        List<FlatUserRow> rows = queryFlat(
-                "SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name "
-                        + "FROM users.users u LEFT JOIN users.user_roles ur ON ur.user_id = u.id WHERE u.email = ?",
-                email);
+        List<FlatUserRow> rows = queryFlat(USER_WITH_ROLES + "WHERE u.email = ?", email);
         return toDomainUser(rows);
     }
     public boolean existsByEmail(String email) {
@@ -183,23 +173,21 @@ public final class UsersDb {
     public void updateStatus(User user) {
         jdbc.update("UPDATE users.users SET is_active = ? WHERE id = ?", user.isActive(), user.id());
     }
-    public Optional<UserRow> findUserById(UUID userId) {
-        List<FlatUserRow> rows = queryFlat(
-                "SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name "
-                        + "FROM users.users u LEFT JOIN users.user_roles ur ON ur.user_id = u.id WHERE u.id = ?",
-                userId);
-        if (rows.isEmpty()) {
-            return Optional.empty();
-        }
-        FlatUserRow first = rows.get(0);
+    public Optional<UserResponse> findUserById(UUID userId) {
+        List<FlatUserRow> rows = queryFlat(USER_WITH_ROLES + "WHERE u.id = ?", userId);
+        return rows.isEmpty() ? Optional.empty() : Optional.of(toResponse(rows));
+    }
+
+    private static UserResponse toResponse(List<FlatUserRow> rows) {
+        FlatUserRow first = rows.getFirst();
         List<String> roles = rows.stream()
                 .map(FlatUserRow::roleName)
                 .filter(r -> r != null && !r.isBlank())
                 .distinct()
                 .sorted()
                 .toList();
-        return Optional.of(new UserRow(
-                first.id(), first.email(), first.firstName(), first.lastName(), first.active(), first.createdAtUtc(), roles));
+        return new UserResponse(
+                first.id(), first.email(), first.firstName(), first.lastName(), first.active(), first.createdAtUtc(), roles);
     }
     private static SqlFilters userFilters(String search, String role, String status) {
         SqlFilters filters = new SqlFilters();
@@ -222,30 +210,17 @@ public final class UsersDb {
         return total == null ? 0 : total;
     }
 
-    public List<UserRow> findUsersPage(String search, String role, String status, int limit, long offset) {
+    public List<UserResponse> findUsersPage(String search, String role, String status, int limit, long offset) {
         SqlFilters filters = userFilters(search, role, status);
         List<FlatUserRow> rows = queryFlat(
-                "SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc, ur.role_name "
-                        + "FROM (SELECT * FROM users.users" + filters.where() + " ORDER BY created_at_utc DESC, id DESC LIMIT ? OFFSET ?) u "
+                USER_COLUMNS + "FROM (SELECT * FROM users.users" + filters.where() + " ORDER BY created_at_utc DESC, id DESC LIMIT ? OFFSET ?) u "
                         + "LEFT JOIN users.user_roles ur ON ur.user_id = u.id ORDER BY u.created_at_utc DESC, u.id DESC",
                 filters.args(limit, offset));
         Map<UUID, List<FlatUserRow>> grouped = new LinkedHashMap<>();
         for (FlatUserRow r : rows) {
             grouped.computeIfAbsent(r.id(), k -> new ArrayList<>()).add(r);
         }
-        List<UserRow> result = new ArrayList<>(grouped.size());
-        for (List<FlatUserRow> group : grouped.values()) {
-            FlatUserRow head = group.get(0);
-            List<String> roles = group.stream()
-                    .map(FlatUserRow::roleName)
-                    .filter(rn -> rn != null && !rn.isBlank())
-                    .distinct()
-                    .sorted()
-                    .toList();
-            result.add(new UserRow(
-                    head.id(), head.email(), head.firstName(), head.lastName(), head.active(), head.createdAtUtc(), roles));
-        }
-        return result;
+        return grouped.values().stream().map(UsersDb::toResponse).toList();
     }
     public Optional<IPermissionService.PermissionsResponse> findActivePermissions(String identityId) {
         record PermRow(UUID userId, String code) {

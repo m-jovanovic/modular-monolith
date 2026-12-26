@@ -5,14 +5,10 @@ import io.modularmonolith.common.auth.IPermissionService;
 import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.web.ApiResults;
-import io.modularmonolith.modules.orders.database.OrderItemRow;
-import io.modularmonolith.modules.orders.database.OrderRow;
+import io.modularmonolith.modules.orders.database.OrderResponse;
 import io.modularmonolith.modules.orders.database.OrdersReadQueries;
 import io.modularmonolith.modules.orders.domain.orders.OrderErrors;
 import jakarta.servlet.http.HttpServletRequest;
-import java.math.BigDecimal;
-import java.time.Instant;
-import java.util.List;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -34,69 +30,8 @@ public final class GetOrderById {
         }
         public Result<OrderResponse> handle(GetOrderByIdQuery query) {
             return readQueries.findOrderById(query.orderId(), query.customerId())
-                    .map(row -> Result.success(OrderResponse.fromRow(row)))
+                    .map(Result::success)
                     .orElseGet(() -> Result.failure(OrderErrors.notFound(query.orderId())));
-        }
-    }
-
-    public static record OrderItemResponse(
-            UUID id,
-            UUID productId,
-            String sku,
-            String productName,
-            int quantity,
-            BigDecimal unitPrice,
-            BigDecimal lineTotal) {
-
-        public static OrderItemResponse fromRow(OrderItemRow row) {
-            return new OrderItemResponse(
-                    row.id(), row.productId(), row.sku(), row.productName(),
-                    row.quantity(), row.unitPrice(), row.lineTotal());
-        }
-    }
-
-    public static record OrderResponse(
-            UUID id,
-            String orderNumber,
-            UUID customerId,
-            String customerName,
-            String customerEmail,
-            String shippingStreet,
-            String shippingCity,
-            String shippingCountry,
-            String shippingPostalCode,
-            String currency,
-            BigDecimal totalAmount,
-            String status,
-            String carrier,
-            String trackingCode,
-            String rejectionReason,
-            String cancellationReason,
-            Instant createdAtUtc,
-            Instant updatedAtUtc,
-            List<OrderItemResponse> items) {
-
-        public static OrderResponse fromRow(OrderRow row) {
-            return new OrderResponse(
-                    row.id(),
-                    row.orderNumber(),
-                    row.customerId(),
-                    row.customerName(),
-                    row.customerEmail(),
-                    row.shippingStreet(),
-                    row.shippingCity(),
-                    row.shippingCountry(),
-                    row.shippingPostalCode(),
-                    row.currency(),
-                    row.totalAmount(),
-                    row.status(),
-                    row.carrier(),
-                    row.trackingCode(),
-                    row.rejectionReason(),
-                    row.cancellationReason(),
-                    row.createdAtUtc(),
-                    row.updatedAtUtc(),
-                    row.items().stream().map(OrderItemResponse::fromRow).toList());
         }
     }
 

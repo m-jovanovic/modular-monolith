@@ -461,8 +461,8 @@ public final class OutboxProcessor implements AutoCloseable {
     }
 
     /**
-     * Makes a failed message due now and wakes a worker; {@code false} when there is no such message. The attempt
-     * count stays above zero, so the handlers that already ran are still skipped.
+     * Makes a failed message due now and wakes a worker; {@code false} when there is no such message. A limit of one
+     * attempt requires resetting the counter to zero.
      */
     boolean retry(UUID messageId) {
         int updated = jdbcTemplate.update(

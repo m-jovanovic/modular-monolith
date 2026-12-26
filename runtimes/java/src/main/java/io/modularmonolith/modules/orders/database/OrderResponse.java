@@ -5,7 +5,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
-public record OrderRow(
+public record OrderResponse(
         UUID id,
         String orderNumber,
         UUID customerId,
@@ -24,5 +24,5 @@ public record OrderRow(
         String cancellationReason,
         Instant createdAtUtc,
         Instant updatedAtUtc,
-        List<OrderItemRow> items) {
+        List<OrderItemResponse> items) {
 }

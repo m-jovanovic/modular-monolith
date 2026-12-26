@@ -1,5 +1,6 @@
 package io.modularmonolith.modules.users.features;
 
+import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.AppException;
 import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.ValidationSupport;
@@ -17,7 +18,7 @@ import io.modularmonolith.modules.users.domain.users.UserErrors;
 import io.modularmonolith.modules.users.domain.users.UserRegisteredDomainEvent;
 import io.modularmonolith.modules.users.features.GetUser.GetUserQuery;
 import io.modularmonolith.modules.users.features.GetUser.GetUserQueryHandler;
-import io.modularmonolith.modules.users.features.GetUser.UserResponse;
+import io.modularmonolith.modules.users.database.UserResponse;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -127,17 +128,17 @@ public final class RegisterUser {
         public record RegisterPayload(String email, String password, String firstName, String lastName) {
         }
 
-        private final UsersDb readQueries;
+        private final AppEnvironmentConfig config;
         private final RegisterUserCommandHandler registerHandler;
 
-        public RegisterUserEndpoint(UsersDb readQueries, RegisterUserCommandHandler registerHandler) {
-            this.readQueries = readQueries;
+        public RegisterUserEndpoint(AppEnvironmentConfig config, RegisterUserCommandHandler registerHandler) {
+            this.config = config;
             this.registerHandler = registerHandler;
         }
 
         @PostMapping("/api/users/register")
         public ResponseEntity<Object> register(@RequestBody RegisterPayload body) {
-            if (readQueries.isOidcAuthMode()) {
+            if (config.isOidcMode()) {
                 return ApiResults.problem(UserErrors.LOCAL_AUTH_DISABLED_REGISTER);
             }
             Result<UUID> res = registerHandler.handle(new RegisterUserCommand(

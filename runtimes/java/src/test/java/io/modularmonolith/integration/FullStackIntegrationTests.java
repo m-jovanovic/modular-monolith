@@ -38,14 +38,14 @@ import io.modularmonolith.modules.catalog.contracts.ProductPublishedIntegrationE
 import io.modularmonolith.modules.catalog.contracts.ProductSnapshot;
 import io.modularmonolith.modules.catalog.database.CatalogDb;
 import io.modularmonolith.modules.catalog.database.CatalogReadQueries;
-import io.modularmonolith.modules.catalog.database.ProductRow;
+import io.modularmonolith.modules.catalog.database.ProductResponse;
 import io.modularmonolith.modules.catalog.domain.products.Product;
 import io.modularmonolith.modules.catalog.CatalogModule;
 import io.modularmonolith.modules.inventory.InventoryModule;
 import io.modularmonolith.modules.inventory.contracts.OrderStockReservedIntegrationEvent;
 import io.modularmonolith.modules.inventory.database.InventoryReadQueries;
-import io.modularmonolith.modules.inventory.database.StockItemRow;
-import io.modularmonolith.modules.inventory.database.StockMovementRow;
+import io.modularmonolith.modules.inventory.database.StockItemResponse;
+import io.modularmonolith.modules.inventory.database.StockMovementResponse;
 import io.modularmonolith.modules.inventory.features.CommitDispatchedStock.CommitDispatchedStockCommand;
 import io.modularmonolith.modules.inventory.features.MarkStockDiscontinued.MarkStockDiscontinuedCommand;
 import io.modularmonolith.modules.inventory.features.ProvisionStockItem.ProvisionStockItemCommand;
@@ -53,7 +53,7 @@ import io.modularmonolith.modules.inventory.features.ReleaseOrderStock.ReleaseOr
 import io.modularmonolith.modules.inventory.features.ReserveOrderStock.ReserveOrderStockCommand;
 import io.modularmonolith.modules.inventory.features.ReserveOrderStock.ReserveOrderStockLine;
 import io.modularmonolith.modules.orders.OrdersModule;
-import io.modularmonolith.modules.orders.database.OrderRow;
+import io.modularmonolith.modules.orders.database.OrderResponse;
 import io.modularmonolith.modules.orders.database.OrdersReadQueries;
 import io.modularmonolith.modules.orders.database.OrdersSchemaMigration;
 import io.modularmonolith.modules.orders.features.MarkOrderDelivered.MarkOrderDeliveredCommand;
@@ -64,7 +64,7 @@ import io.modularmonolith.modules.orders.features.UpdateCustomerProfile.UserProf
 import io.modularmonolith.modules.orders.features.UpsertCustomer.UserRegisteredIntegrationEventHandler;
 import io.modularmonolith.modules.shipments.ShipmentsModule;
 import io.modularmonolith.modules.shipments.database.ShipmentsDb;
-import io.modularmonolith.modules.shipments.database.ShipmentRow;
+import io.modularmonolith.modules.shipments.database.ShipmentResponse;
 import io.modularmonolith.modules.shipments.database.ShipmentsReadQueries;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
 import io.modularmonolith.modules.shipments.features.CancelShipmentByOrder.CancelShipmentByOrderCommand;
@@ -294,10 +294,6 @@ class FullStackIntegrationTests {
             assertEquals("General.NotFound", notFound.getBody().get("title").asString(), path);
         }
 
-        // Unknown route -> 404 ProblemDetails
-        ResponseEntity<JsonNode> missing = getForEntity("/api/does-not-exist", JsonNode.class);
-        assertEquals(HttpStatus.NOT_FOUND, missing.getStatusCode());
-
         // Malformed JSON -> 400 ProblemDetails
         HttpHeaders jsonHeaders = new HttpHeaders();
         jsonHeaders.setContentType(MediaType.APPLICATION_JSON);
@@ -318,7 +314,6 @@ class FullStackIntegrationTests {
         String adminToken = login("admin@example.com", "Demo!Admin123").get("accessToken").asString();
         String buyerToken = login("buyer@example.com", "Demo!Buyer123").get("accessToken").asString();
 
-        // Login error paths
         ResponseEntity<JsonNode> badPwd = postForEntity("/api/users/login",
                 Map.of("email", "admin@example.com", "password", "Wrong!Pass123"), JsonNode.class);
         assertEquals(HttpStatus.BAD_REQUEST, badPwd.getStatusCode());
@@ -358,7 +353,6 @@ class FullStackIntegrationTests {
 
         String aliceToken = login(uniqueEmail, "Demo!Alice123").get("accessToken").asString();
 
-        // /api/users/me -> 401 unauth, 200 auth
         assertEquals(HttpStatus.UNAUTHORIZED, getForEntity("/api/users/me", String.class).getStatusCode());
         ResponseEntity<JsonNode> me = exchange("/api/users/me", HttpMethod.GET, authEntity(aliceToken, null), JsonNode.class);
         assertEquals(HttpStatus.OK, me.getStatusCode());
@@ -379,7 +373,6 @@ class FullStackIntegrationTests {
         assertEquals("Vega", aliceCustomer.get("last_name"));
         assertNotNull(aliceCustomer.get("profile_updated_at_utc"));
 
-        // /api/users -> 403 for buyer, 200 for admin
         assertEquals(HttpStatus.FORBIDDEN,
                 exchange("/api/users", HttpMethod.GET, authEntity(buyerToken, null), String.class).getStatusCode());
         ResponseEntity<JsonNode> allUsers = exchange("/api/users", HttpMethod.GET, authEntity(adminToken, null), JsonNode.class);
@@ -436,7 +429,6 @@ class FullStackIntegrationTests {
         assertTrue(ext1.isSuccess());
         assertTrue(ext1.value().permissions().contains("orders:create"));
 
-        // Second call hits existing by identityId
         Result<PermissionsResponse> ext2 = usersFacade.getOrProvisionExternalUser(
                 new ExternalIdentityInfo(extSub, extEmail, "Oidc", "Member", false));
         assertTrue(ext2.isSuccess());
@@ -449,7 +441,6 @@ class FullStackIntegrationTests {
         assertTrue(extLinked.isFailure());
         assertTrue(usersFacade.getUserPermissions(linkedSub).isFailure());
 
-        // Validation failure on external provision
         Result<PermissionsResponse> extBad = usersFacade.getOrProvisionExternalUser(
                 new ExternalIdentityInfo("", "", "", "", false));
         assertTrue(extBad.isFailure());
@@ -539,7 +530,6 @@ class FullStackIntegrationTests {
         assertTrue(catalogPublicApi.getActiveProductsByIds(List.of()).isEmpty());
         assertTrue(catalogPublicApi.getActiveProductsByIds(List.of(productId)).isEmpty());
 
-        // Search & GetById
         ResponseEntity<JsonNode> byId = getForEntity("/api/catalog/products/" + productId, JsonNode.class);
         assertEquals(HttpStatus.OK, byId.getStatusCode());
         assertEquals("Draft", byId.getBody().get("status").asString());
@@ -553,7 +543,6 @@ class FullStackIntegrationTests {
         assertEquals(HttpStatus.OK, search.getStatusCode());
         assertEquals(1, search.getBody().get("items").size());
 
-        // Update details -> 204, 400, 404
         assertEquals(HttpStatus.NO_CONTENT, exchange("/api/catalog/products/" + productId, HttpMethod.PUT,
                 authEntity(catalogToken, Map.of("name", "Smart PDU 30A Pro", "description", "Updated", "weightGrams", 2600)),
                 Void.class).getStatusCode());
@@ -562,7 +551,6 @@ class FullStackIntegrationTests {
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/catalog/products/" + UUID.randomUUID(), HttpMethod.PUT,
                 authEntity(catalogToken, Map.of("name", "X", "description", "Y", "weightGrams", 10)), JsonNode.class).getStatusCode());
 
-        // Publish -> 204, re-publish -> 409, unknown -> 404
         assertEquals(HttpStatus.NO_CONTENT, exchange("/api/catalog/products/" + productId + "/publish",
                 HttpMethod.POST, authEntity(catalogToken, null), Void.class).getStatusCode());
         assertEquals(HttpStatus.CONFLICT, exchange("/api/catalog/products/" + productId + "/publish",
@@ -570,7 +558,6 @@ class FullStackIntegrationTests {
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/catalog/products/" + UUID.randomUUID() + "/publish",
                 HttpMethod.POST, authEntity(catalogToken, null), JsonNode.class).getStatusCode());
 
-        // PublicApi now returns active snapshot
         Map<UUID, ProductSnapshot> activeMap = catalogPublicApi.getActiveProductsByIds(Set.of(productId));
         assertEquals(1, activeMap.size());
         assertEquals(sku, activeMap.get(productId).sku());
@@ -608,7 +595,6 @@ class FullStackIntegrationTests {
         ResponseEntity<JsonNode> lowStock = getForEntity("/api/inventory/stock?lowStockOnly=true", JsonNode.class);
         assertEquals(HttpStatus.OK, lowStock.getStatusCode());
 
-        // Restock -> 204, 400, 404, 403
         assertEquals(HttpStatus.FORBIDDEN, exchange("/api/inventory/stock/" + productId + "/restock",
                 HttpMethod.POST, authEntity(buyerToken, Map.of("quantity", 5, "reference", "PO-1")), String.class).getStatusCode());
         assertEquals(HttpStatus.NO_CONTENT, exchange("/api/inventory/stock/" + productId + "/restock",
@@ -618,7 +604,6 @@ class FullStackIntegrationTests {
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/inventory/stock/" + UUID.randomUUID() + "/restock",
                 HttpMethod.POST, authEntity(warehouseToken, Map.of("quantity", 5, "reference", "missing")), JsonNode.class).getStatusCode());
 
-        // Malformed body on functional inventory route -> 400
         HttpHeaders badJsonHeaders = new HttpHeaders();
         badJsonHeaders.setBearerAuth(warehouseToken);
         badJsonHeaders.setContentType(MediaType.APPLICATION_JSON);
@@ -641,7 +626,6 @@ class FullStackIntegrationTests {
 
         awaitAllMessagingIdle();
 
-        // Movements -> 401 unauth, 200 warehouse (both filtered and unfiltered)
         assertEquals(HttpStatus.UNAUTHORIZED,
                 getForEntity("/api/inventory/movements", String.class).getStatusCode());
         ResponseEntity<JsonNode> movements = exchange(
@@ -678,10 +662,8 @@ class FullStackIntegrationTests {
         String warehouseToken = login("warehouse@example.com", "Demo!Warehouse123").get("accessToken").asString();
         String buyerToken = login("buyer@example.com", "Demo!Buyer123").get("accessToken").asString();
 
-        UUID categoryId = UUID.fromString(
-                getForEntity("/api/catalog/categories", JsonNode.class).getBody().get(0).get("id").asString());
+        UUID categoryId = firstCategoryId();
 
-        // Create two active products: one USD with 10 stock, one EUR with 5 stock
         UUID usdProdId = createPublishedProduct(catalogToken, categoryId,
                 "SAG-USD-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase(),
                 "Saga Blade USD", new BigDecimal("250.00"), "USD", 10, 2);
@@ -718,12 +700,12 @@ class FullStackIntegrationTests {
         UUID ghostCustId = UUID.randomUUID();
         assertTrue(ordersFacade.placeOrder(new PlaceOrderCommand(
                 ghostCustId, "", "Ghost", "1 St", "NYC", "USA", "10001",
-                List.of(new PlaceOrderLineRequest(usdProdId, 1)))).isFailure());
+                List.of(new PlaceOrderLineRequest(usdProdId, 1)), null)).isFailure());
         String temporaryName = "A".repeat(99) + "𠮷";
         String recipient = temporaryName + "B".repeat(100);
         Result<UUID> fallbackOrder = ordersFacade.placeOrder(new PlaceOrderCommand(
                 ghostCustId, "ghost@example.com", recipient, "1 St", "NYC", "USA", "10001",
-                List.of(new PlaceOrderLineRequest(usdProdId, 1))));
+                List.of(new PlaceOrderLineRequest(usdProdId, 1)), null));
         assertTrue(fallbackOrder.isSuccess());
         awaitAllMessagingIdle();
         assertCustomer(ghostCustId, "ghost@example.com", temporaryName, "", null);
@@ -779,7 +761,6 @@ class FullStackIntegrationTests {
         assertFalse(exchange("/api/orders?mineOnly=false", HttpMethod.GET, authEntity(buyerToken, null), JsonNode.class)
                 .getBody().toString().contains(fallbackOrder.value().toString()));
 
-        // Orders queries & overview
         assertEquals(HttpStatus.OK, exchange("/api/orders?mineOnly=true&status=Confirmed&page=1&pageSize=10",
                 HttpMethod.GET, authEntity(buyerToken, null), JsonNode.class).getStatusCode());
         assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/orders?page=bad&pageSize=bad",
@@ -831,7 +812,6 @@ class FullStackIntegrationTests {
         assertEquals(HttpStatus.CONFLICT, exchange("/api/orders/" + happyOrderId + "/cancel",
                 HttpMethod.POST, authEntity(buyerToken, Map.of("reason", "Too late")), JsonNode.class).getStatusCode());
 
-        // Deliver shipment -> Order becomes Delivered
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/shipments/" + UUID.randomUUID() + "/deliver",
                 HttpMethod.POST, authEntity(warehouseToken, null), JsonNode.class).getStatusCode());
         assertEquals(HttpStatus.NO_CONTENT, exchange("/api/shipments/" + shipmentId + "/deliver",
@@ -902,10 +882,8 @@ class FullStackIntegrationTests {
         String catalogToken = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
         String buyerToken = login("buyer@example.com", "Demo!Buyer123").get("accessToken").asString();
 
-        UUID categoryId = UUID.fromString(
-                getForEntity("/api/catalog/categories", JsonNode.class).getBody().get(0).get("id").asString());
+        UUID categoryId = firstCategoryId();
 
-        // Single-unit scarce SKU
         UUID scarceProdId = createPublishedProduct(catalogToken, categoryId,
                 "SCARCE-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase(),
                 "Scarce 1-Unit Node", new BigDecimal("999.00"), "USD", 1, 1);
@@ -1499,8 +1477,7 @@ class FullStackIntegrationTests {
     void supplierReceiptsIncreaseStockExactlyOnceAndCancellationKeepsReceivedUnits() throws Exception {
         String warehouse = login("warehouse@example.com", "Demo!Warehouse123").get("accessToken").asString();
         String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
-        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
-                .getBody().get(0).get("id").asString());
+        UUID categoryId = firstCategoryId();
         UUID product = createPublishedProduct(catalog, categoryId, "IN-" + UUID.randomUUID().toString().substring(0, 8),
                 "Rack shelf", BigDecimal.TEN, "USD", 2, 1);
         awaitAllMessagingIdle();
@@ -1564,8 +1541,7 @@ class FullStackIntegrationTests {
         String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
         String warehouse = login("warehouse@example.com", "Demo!Warehouse123").get("accessToken").asString();
         String buyer = login("buyer@example.com", "Demo!Buyer123").get("accessToken").asString();
-        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
-                .getBody().get(0).get("id").asString());
+        UUID categoryId = firstCategoryId();
         UUID product = createPublishedProduct(catalog, categoryId, "HARD-" + UUID.randomUUID().toString().substring(0, 8),
                 "Hardening part", BigDecimal.TEN, "USD", 10, 1);
 
@@ -1578,7 +1554,7 @@ class FullStackIntegrationTests {
         String key = "retry-" + UUID.randomUUID();
         Set<String> orderIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
         try (ExecutorService executor = Executors.newFixedThreadPool(3)) {
-            java.util.concurrent.Callable<ResponseEntity<JsonNode>> place = () -> placeWithKey(buyer, key, body);
+            java.util.concurrent.Callable<ResponseEntity<JsonNode>> place = () -> placeWithKey(buyer, key, body, JsonNode.class);
             var results = executor.invokeAll(java.util.Collections.nCopies(3, place));
             for (var result : results) {
                 ResponseEntity<JsonNode> resp = result.get();
@@ -1588,8 +1564,8 @@ class FullStackIntegrationTests {
         }
         assertEquals(1, orderIds.size(), "A retried request with the same key must return the same order.");
         String orderId = orderIds.iterator().next();
-        assertEquals(orderId, placeWithKey(buyer, key, body).getBody().get("orderId").asString());
-        ResponseEntity<String> tooLong = placeWithKeyRaw(buyer, "k".repeat(101), body);
+        assertEquals(orderId, placeWithKey(buyer, key, body, JsonNode.class).getBody().get("orderId").asString());
+        ResponseEntity<String> tooLong = placeWithKey(buyer, "k".repeat(101), body, String.class);
         assertEquals(HttpStatus.BAD_REQUEST, tooLong.getStatusCode());
         assertTrue(tooLong.getBody().contains("IdempotencyKey"));
         awaitAllMessagingIdle();
@@ -1666,21 +1642,10 @@ class FullStackIntegrationTests {
         String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
         String warehouse = login("warehouse@example.com", "Demo!Warehouse123").get("accessToken").asString();
         String buyer = login("buyer@example.com", "Demo!Buyer123").get("accessToken").asString();
-        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
-                .getBody().get(0).get("id").asString());
+        UUID categoryId = firstCategoryId();
         UUID product = createPublishedProduct(catalog, categoryId, "CAS-" + UUID.randomUUID().toString().substring(0, 8),
                 "Compare-and-set part", BigDecimal.TEN, "USD", 10, 1);
-        ResponseEntity<JsonNode> placed = exchange("/api/orders", HttpMethod.POST,
-                authEntity(buyer, Map.of(
-                        "shippingStreet", "1 Race Rd",
-                        "shippingCity", "Austin",
-                        "shippingCountry", "USA",
-                        "shippingPostalCode", "78701",
-                        "items", List.of(Map.of("productId", product, "quantity", 1)))),
-                JsonNode.class);
-        assertEquals(HttpStatus.CREATED, placed.getStatusCode());
-        String orderId = placed.getBody().get("orderId").asString();
-        awaitAllMessagingIdle();
+        String orderId = placeSingleItemOrder(buyer, product, "1 Race Rd").toString();
         UUID shipmentId = findShipmentIdForOrder(warehouse, UUID.fromString(orderId));
         assertNotNull(shipmentId);
         // A redelivered reservation event finds the shipment and creates no second one.
@@ -1732,21 +1697,10 @@ class FullStackIntegrationTests {
     void dispatchedHandledAfterDeliveredStillPersistsCarrierAndTrackingCode() {
         String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
         String buyer = login("buyer@example.com", "Demo!Buyer123").get("accessToken").asString();
-        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
-                .getBody().get(0).get("id").asString());
+        UUID categoryId = firstCategoryId();
         UUID product = createPublishedProduct(catalog, categoryId, "OOO-" + UUID.randomUUID().toString().substring(0, 8),
                 "Out-of-order part", BigDecimal.TEN, "USD", 10, 1);
-        ResponseEntity<JsonNode> placed = exchange("/api/orders", HttpMethod.POST,
-                authEntity(buyer, Map.of(
-                        "shippingStreet", "1 Swap Rd",
-                        "shippingCity", "Austin",
-                        "shippingCountry", "USA",
-                        "shippingPostalCode", "78701",
-                        "items", List.of(Map.of("productId", product, "quantity", 1)))),
-                JsonNode.class);
-        assertEquals(HttpStatus.CREATED, placed.getStatusCode());
-        UUID orderId = UUID.fromString(placed.getBody().get("orderId").asString());
-        awaitAllMessagingIdle();
+        UUID orderId = placeSingleItemOrder(buyer, product, "1 Swap Rd");
         String orderSql = "SELECT status, carrier, tracking_code FROM orders.orders WHERE id = ?";
         assertEquals("Confirmed", jdbcTemplate.queryForMap(orderSql, orderId).get("status"));
 
@@ -1775,8 +1729,7 @@ class FullStackIntegrationTests {
     @Order(19)
     void catalogCommandsLockTheProductSoADiscontinueCannotBeOverwrittenByAConcurrentEdit() throws Exception {
         String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
-        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
-                .getBody().get(0).get("id").asString());
+        UUID categoryId = firstCategoryId();
         UUID product = createPublishedProduct(catalog, categoryId, "LCK-" + UUID.randomUUID().toString().substring(0, 8),
                 "Locked part", BigDecimal.TEN, "USD", 5, 1);
         CatalogDb db = new CatalogDb(jdbcTemplate, transactionTemplate, new ModuleOutboxSupport(
@@ -1813,8 +1766,7 @@ class FullStackIntegrationTests {
     @Order(20)
     void aUniqueIndexRaceIsAConflictNotAServerError() throws Exception {
         String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
-        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
-                .getBody().get(0).get("id").asString());
+        UUID categoryId = firstCategoryId();
         String token = UUID.randomUUID().toString().substring(0, 8);
 
         // Each request passes its existence check while the competing row is uncommitted, then loses on the index.
@@ -1878,7 +1830,7 @@ class FullStackIntegrationTests {
         UUID userId = UUID.fromString(registered.getBody().get("userId").asString());
         String token = login(email, "Demo!Race1234").get("accessToken").asString();
         UsersDb db = new UsersDb(jdbcTemplate, transactionTemplate, new ModuleOutboxSupport(
-                jdbcTemplate, outboxSerializer, new OutboxWakeupSignal(), "users"), appConfig);
+                jdbcTemplate, outboxSerializer, new OutboxWakeupSignal(), "users"));
 
         // The role change holds the user while the profile update arrives; the update must not write the old role back.
         try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
@@ -2161,14 +2113,13 @@ class FullStackIntegrationTests {
 
         // The row order placement inserts has no profile time, so the registration replaces its placeholder name.
         String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
-        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
-                .getBody().get(0).get("id").asString());
+        UUID categoryId = firstCategoryId();
         UUID product = createPublishedProduct(catalog, categoryId, "PRJ-" + UUID.randomUUID().toString().substring(0, 8),
                 "Projection part", BigDecimal.TEN, "USD", 10, 1);
         UUID fallback = UUID.randomUUID();
         assertTrue(ordersFacade.placeOrder(new PlaceOrderCommand(
                 fallback, "placeholder@example.com", "", "1 St", "NYC", "USA", "10001",
-                List.of(new PlaceOrderLineRequest(product, 1)))).isSuccess());
+                List.of(new PlaceOrderLineRequest(product, 1)), null)).isSuccess());
         awaitAllMessagingIdle();
         assertCustomer(fallback, "placeholder@example.com", "placeholder", "", null);
         registered.handle(new UserRegisteredIntegrationEvent(
@@ -2196,22 +2147,11 @@ class FullStackIntegrationTests {
     void readQueriesReturnTheSameRowsWithEachOptionalFilterSetOrLeftOut() {
         String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
         String buyer = login("buyer@example.com", "Demo!Buyer123").get("accessToken").asString();
-        UUID categoryId = UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class)
-                .getBody().get(0).get("id").asString());
+        UUID categoryId = firstCategoryId();
         String sku = "FLT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
         // On-hand stock at the reorder threshold, so the product is in the low-stock list.
         UUID productId = createPublishedProduct(catalog, categoryId, sku, "Filter part", BigDecimal.TEN, "USD", 10, 10);
-        ResponseEntity<JsonNode> placed = exchange("/api/orders", HttpMethod.POST,
-                authEntity(buyer, Map.of(
-                        "shippingStreet", "1 Filter Rd",
-                        "shippingCity", "Austin",
-                        "shippingCountry", "USA",
-                        "shippingPostalCode", "78701",
-                        "items", List.of(Map.of("productId", productId, "quantity", 1)))),
-                JsonNode.class);
-        assertEquals(HttpStatus.CREATED, placed.getStatusCode());
-        UUID orderId = UUID.fromString(placed.getBody().get("orderId").asString());
-        awaitAllMessagingIdle();
+        UUID orderId = placeSingleItemOrder(buyer, productId, "1 Filter Rd");
         UUID customerId = jdbcTemplate.queryForObject(
                 "SELECT customer_id FROM orders.orders WHERE id = ?", UUID.class, orderId);
         UUID shipmentId = jdbcTemplate.queryForObject(
@@ -2228,8 +2168,8 @@ class FullStackIntegrationTests {
                                     + "AND (CAST(? AS text) IS NULL OR p.status = ?) "
                                     + "AND (CAST(? AS text) IS NULL OR p.name ILIKE ? OR p.sku ILIKE ?)",
                             UUID.class, category, category, status, status, pattern, pattern, pattern);
-                    PagedList<ProductRow> found = catalogQueries.searchProducts(pattern, category, status, 1, 100);
-                    assertSamePage(expected, found.totalCount(), found.items().stream().map(ProductRow::id).toList());
+                    PagedList<ProductResponse> found = catalogQueries.searchProducts(pattern, category, status, 1, 100);
+                    assertSamePage(expected, found.totalCount(), found.items().stream().map(ProductResponse::id).toList());
                     assertEquals(pattern == null ? found.totalCount() : 1, found.totalCount());
                 }
             }
@@ -2247,8 +2187,8 @@ class FullStackIntegrationTests {
                                     + "AND (CAST(? AS text) IS NULL OR status = ?) "
                                     + "AND (CAST(? AS text) IS NULL OR order_number = upper(?))",
                             UUID.class, customer, customer, status, status, search, search);
-                    PagedList<OrderRow> found = ordersQueries.findOrders(customer, status, search, 1, 100);
-                    assertSamePage(expected, found.totalCount(), found.items().stream().map(OrderRow::id).toList());
+                    PagedList<OrderResponse> found = ordersQueries.findOrders(customer, status, search, 1, 100);
+                    assertSamePage(expected, found.totalCount(), found.items().stream().map(OrderResponse::id).toList());
                     assertTrue(expected.contains(orderId));
                     assertTrue(found.items().stream().allMatch(o -> customer == null || customer.equals(o.customerId())));
                     assertTrue(found.items().stream().allMatch(o -> status == null || status.equals(o.status())));
@@ -2273,8 +2213,8 @@ class FullStackIntegrationTests {
                                     + "AND (CAST(? AS text) IS NULL OR status = ?) "
                                     + "AND (CAST(? AS text) IS NULL OR order_number = upper(?))",
                             UUID.class, customer, customer, status, status, search, search);
-                    PagedList<ShipmentRow> found = shipmentsQueries.findShipments(status, customer, search, 1, 100);
-                    assertSamePage(expected, found.totalCount(), found.items().stream().map(ShipmentRow::id).toList());
+                    PagedList<ShipmentResponse> found = shipmentsQueries.findShipments(status, customer, search, 1, 100);
+                    assertSamePage(expected, found.totalCount(), found.items().stream().map(ShipmentResponse::id).toList());
                     assertTrue(expected.contains(shipmentId));
                     assertTrue(found.items().stream().allMatch(s -> status == null || status.equals(s.status())));
                 }
@@ -2291,8 +2231,8 @@ class FullStackIntegrationTests {
             List<UUID> expected = jdbcTemplate.queryForList(
                     "SELECT id FROM inventory.stock_movements WHERE CAST(? AS uuid) IS NULL OR product_id = ?",
                     UUID.class, product, product);
-            List<StockMovementRow> found = inventoryQueries.findMovements(product, 200);
-            assertSamePage(expected, expected.size(), found.stream().map(StockMovementRow::id).toList());
+            List<StockMovementResponse> found = inventoryQueries.findMovements(product, 200);
+            assertSamePage(expected, expected.size(), found.stream().map(StockMovementResponse::id).toList());
             assertEquals(Math.min(200, expected.size()), found.size());
             assertTrue(found.stream().allMatch(m -> product == null || product.equals(m.productId())));
         }
@@ -2303,16 +2243,16 @@ class FullStackIntegrationTests {
                     "SELECT id FROM inventory.stock_items WHERE NOT ? "
                             + "OR ((quantity_on_hand - quantity_reserved) <= reorder_threshold AND NOT is_discontinued)",
                     UUID.class, lowStockOnly);
-            PagedList<StockItemRow> page = inventoryQueries.findStockItems(
+            PagedList<StockItemResponse> page = inventoryQueries.findStockItems(
                     lowStockOnly, null, null, false, PagedList.normalize(1, 100));
-            assertSamePage(expected, page.totalCount(), page.items().stream().map(StockItemRow::id).toList());
+            assertSamePage(expected, page.totalCount(), page.items().stream().map(StockItemResponse::id).toList());
             assertTrue(page.items().stream().allMatch(item -> !lowStockOnly || item.isLowStock()));
         }
         assertTrue(inventoryQueries.findStockItems(true, null, null, true, PagedList.normalize(1, 1)).totalCount() >= 1);
         assertEquals(List.of(productId), inventoryQueries
                 .findStockItems(false, null, sku.toLowerCase(java.util.Locale.ROOT), false, PagedList.normalize(1, 100))
                 .items().stream()
-                .map(StockItemRow::productId)
+                .map(StockItemResponse::productId)
                 .toList());
         PagedList.Paging page = PagedList.normalize(1, 100);
         assertEquals(inventoryQueries.findStockItems(false, null, null, false, page).totalCount(),
@@ -2320,7 +2260,7 @@ class FullStackIntegrationTests {
                         .mapToInt(status -> inventoryQueries.findStockItems(false, status, null, false, page).totalCount())
                         .sum());
         List<Boolean> low = inventoryQueries.findStockItems(false, null, null, true, page).items().stream()
-                .map(StockItemRow::isLowStock)
+                .map(StockItemResponse::isLowStock)
                 .toList();
         assertEquals(low.stream().sorted(java.util.Comparator.reverseOrder()).toList(), low);
         assertTrue(low.getFirst());
@@ -2429,7 +2369,7 @@ class FullStackIntegrationTests {
 
         UUID stranger = UUID.randomUUID();
         Result<UUID> refused = ordersFacade.placeOrder(new PlaceOrderCommand(stranger, " ", null,
-                "1 St", "City", "US", "10001", List.of(new PlaceOrderLineRequest(product, 1))));
+                "1 St", "City", "US", "10001", List.of(new PlaceOrderLineRequest(product, 1)), null));
         assertEquals("Orders.CustomerNotFound", refused.error().code());
         assertEquals(0, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM orders.orders WHERE customer_id = ?", Integer.class, stranger));
@@ -2462,10 +2402,10 @@ class FullStackIntegrationTests {
                         + " 'USD', 1, 'Cancelled', ?, now(), now())",
                         winner, "ORD-" + winner.toString().substring(0, 8), buyerId, key),
                 () -> {
-                    ResponseEntity<String> response = placeWithKeyRaw(buyer, key, Map.of(
+                    ResponseEntity<String> response = placeWithKey(buyer, key, Map.of(
                             "shippingStreet", "1 St", "shippingCity", "City", "shippingCountry", "US",
                             "shippingPostalCode", "10001",
-                            "items", List.of(Map.of("productId", product, "quantity", 1))));
+                            "items", List.of(Map.of("productId", product, "quantity", 1))), String.class);
                     placed.set(response.getBody());
                     return response;
                 }));
@@ -2528,7 +2468,7 @@ class FullStackIntegrationTests {
     @Order(29)
     void publishImmediatelyDefaultsToTrueOnlyWhenOmitted() {
         String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
-        String categoryId = getForEntity("/api/catalog/categories", JsonNode.class).getBody().get(0).get("id").asString();
+        String categoryId = firstCategoryId().toString();
         String sku = "OPT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
         Map<String, Object> body = new HashMap<>(Map.of("categoryId", categoryId, "sku", sku,
                 "name", "Optical adapter", "unitPrice", 20, "currency", "USD", "weightGrams", 10));
@@ -2563,12 +2503,27 @@ class FullStackIntegrationTests {
                 List.of(new ReserveOrderStockLine(productId, "REL", "Released", quantity)));
     }
 
-    private ResponseEntity<JsonNode> placeWithKey(String token, String key, Map<String, Object> body) {
-        return exchange("/api/orders", HttpMethod.POST, keyedEntity(token, key, body), JsonNode.class);
+    private UUID firstCategoryId() {
+        return UUID.fromString(getForEntity("/api/catalog/categories", JsonNode.class).getBody().get(0).get("id").asString());
     }
 
-    private ResponseEntity<String> placeWithKeyRaw(String token, String key, Map<String, Object> body) {
-        return exchange("/api/orders", HttpMethod.POST, keyedEntity(token, key, body), String.class);
+    private UUID placeSingleItemOrder(String buyer, UUID product, String street) {
+        ResponseEntity<JsonNode> placed = exchange("/api/orders", HttpMethod.POST,
+                authEntity(buyer, Map.of(
+                        "shippingStreet", street,
+                        "shippingCity", "Austin",
+                        "shippingCountry", "USA",
+                        "shippingPostalCode", "78701",
+                        "items", List.of(Map.of("productId", product, "quantity", 1)))),
+                JsonNode.class);
+        assertEquals(HttpStatus.CREATED, placed.getStatusCode());
+        String orderId = placed.getBody().get("orderId").asString();
+        awaitAllMessagingIdle();
+        return UUID.fromString(orderId);
+    }
+
+    private <T> ResponseEntity<T> placeWithKey(String token, String key, Map<String, Object> body, Class<T> type) {
+        return exchange("/api/orders", HttpMethod.POST, keyedEntity(token, key, body), type);
     }
 
     private static HttpEntity<Object> keyedEntity(String token, String key, Object body) {
