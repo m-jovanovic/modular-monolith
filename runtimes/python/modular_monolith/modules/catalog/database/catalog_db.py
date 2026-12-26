@@ -17,8 +17,7 @@ class CatalogDb(ModuleDatabase):
     def __init__(self, pool: Any) -> None:
         super().__init__(pool, "Catalog", CATALOG_SCHEMA, "CatalogDbContext")
 
-    _CATEGORY_SELECT_BY_ID = "SELECT id, slug, name, description, created_at_utc FROM catalog.categories WHERE id = %s"
-
+    _CATEGORY_EXISTS_BY_ID = "SELECT 1 FROM catalog.categories WHERE id = %s"
     _CATEGORY_EXISTS_BY_SLUG = "SELECT 1 FROM catalog.categories WHERE slug = %s LIMIT 1"
 
     _CATEGORY_INSERT = """
@@ -26,22 +25,11 @@ class CatalogDb(ModuleDatabase):
         VALUES (%s, %s, %s, %s, %s)
     """
 
-    async def get_category(self, category_id: UUID) -> Category | None:
+    async def category_exists(self, category_id: UUID) -> bool:
         scope = self.require_scope()
         async with scope.conn.cursor() as cur:
-            await cur.execute(self._CATEGORY_SELECT_BY_ID, (category_id,))
-            row = await cur.fetchone()
-        if row is None:
-            return None
-        cat = Category(
-            category_id=row["id"],
-            slug=row["slug"],
-            name=row["name"],
-            description=row["description"],
-            created_at_utc=row["created_at_utc"],
-        )
-        scope.track(cat)
-        return cat
+            await cur.execute(self._CATEGORY_EXISTS_BY_ID, (category_id,))
+            return await cur.fetchone() is not None
 
     async def category_exists_by_slug(self, slug: str) -> bool:
         scope = self.require_scope()

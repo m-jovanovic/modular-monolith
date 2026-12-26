@@ -98,13 +98,14 @@ class RabbitMqConsumerConcurrencyTests(unittest.IsolatedAsyncioTestCase):
             await runtime.bus.stop()
 
 
+async def _until_dead_letters(bus: Any, subscription: str, count: int) -> None:
+    async with asyncio.timeout(15):
+        while await bus.dead_letter_count(subscription) != count:
+            await asyncio.sleep(0.02)
+
+
 @unittest.skipUnless(TEST_RABBITMQ_URL, SKIP_REASON)
 class RabbitMqRedriveTests(unittest.IsolatedAsyncioTestCase):
-    async def _until_dead_letters(self, bus: Any, subscription: str, count: int) -> None:
-        async with asyncio.timeout(15):
-            while await bus.dead_letter_count(subscription) != count:
-                await asyncio.sleep(0.02)
-
     async def test_redriving_moves_a_message_once_and_only_to_the_subscription_that_failed(self) -> None:
         run = uuid4().hex[:8]
         healthy, failing = f"redrive-test.{run}.ok", f"redrive-test.{run}.fails"
@@ -131,7 +132,7 @@ class RabbitMqRedriveTests(unittest.IsolatedAsyncioTestCase):
             event = _StepIntegrationEvent(uuid4(), utc_now(), 1)
             with self.assertLogs("modular_monolith.event_bus", level="ERROR"):
                 await bus.publish(event)
-                await self._until_dead_letters(bus, failing, 1)
+                await _until_dead_letters(bus, failing, 1)
                 self.assertTrue(await diagnostics.wait_for_idle(10))
                 rows = {s.subscription_name: s for s in (await diagnostics.snapshot()).subscriptions}
                 self.assertEqual(1, rows[failing].dead_letter_queue_messages)
@@ -142,7 +143,7 @@ class RabbitMqRedriveTests(unittest.IsolatedAsyncioTestCase):
                 async with asyncio.timeout(15):
                     while len(attempted) < 2:
                         await asyncio.sleep(0.02)
-                await self._until_dead_letters(bus, failing, 1)
+                await _until_dead_letters(bus, failing, 1)
             broken = False
             self.assertEqual(1, await diagnostics.redrive(failing))
             self.assertEqual(event.id, await asyncio.wait_for(recovered.get(), 15))
@@ -248,9 +249,7 @@ class RabbitMqDeliveryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs("modular_monolith.event_bus.rabbitmq", level="ERROR") as logs:
             for body in unreadable:
                 await exchange.publish(aio_pika.Message(body=body), routing_key=self.topic)
-            async with asyncio.timeout(15):
-                while await self.runtime.bus.dead_letter_count(self.subscription) != len(unreadable):
-                    await asyncio.sleep(0.02)
+            await _until_dead_letters(self.runtime.bus, self.subscription, len(unreadable))
         self.assertEqual(len(unreadable), sum("received an unreadable message" in line for line in logs.output))
 
         event = self._event(1)
@@ -313,8 +312,8 @@ class RabbitMqDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event, await asyncio.wait_for(handled.get(), 15))
 
 
-@unittest.skipUnless(TEST_RABBITMQ_URL, SKIP_REASON)
 class RabbitMqUnavailableTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(TEST_RABBITMQ_URL, SKIP_REASON)
     async def test_startup_waits_for_a_broker_that_is_not_up_yet(self) -> None:
         runtime = _runtime(f"unavailable-test-{uuid4().hex[:8]}")
         connect = aio_pika.connect_robust
@@ -341,7 +340,7 @@ class RabbitMqUnavailableTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(connection, runtime.bus._connection)
 
     async def test_a_bus_that_is_not_connected_refuses_to_publish_and_reports_empty_queues(self) -> None:
-        bus = _runtime(f"unavailable-test-{uuid4().hex[:8]}").bus
+        bus = _runtime(f"unavailable-test-{uuid4().hex[:8]}", url="amqp://localhost").bus
         # The outbox keeps the message and retries it: publish must raise, never drop it.
         with self.assertRaisesRegex(RuntimeError, "not connected"):
             await bus.publish(_StepIntegrationEvent(uuid4(), utc_now(), 1))

@@ -47,50 +47,26 @@ export function registerShipmentsModule(deps: {
 
   const wakeupSignal = new OutboxWakeupSignal();
   const db = new ShipmentsDb(deps.pool, wakeupSignal);
+  const commandDeps = { db, clock: deps.clock };
 
-  const createShipmentForOrderHandler = new CreateShipmentForOrderCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const startPickingHandler = new StartShipmentPickingCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const markPackedHandler = new MarkShipmentPackedCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const dispatchHandler = new DispatchShipmentCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const confirmDeliveryHandler = new ConfirmShipmentDeliveryCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const cancelShipmentByOrderHandler = new CancelShipmentByOrderCommandHandler({
-    db,
-    clock: deps.clock,
-  });
+  const createShipmentForOrderHandler = new CreateShipmentForOrderCommandHandler(commandDeps);
+  const startPickingHandler = new StartShipmentPickingCommandHandler(commandDeps);
+  const markPackedHandler = new MarkShipmentPackedCommandHandler(commandDeps);
+  const dispatchHandler = new DispatchShipmentCommandHandler(commandDeps);
+  const confirmDeliveryHandler = new ConfirmShipmentDeliveryCommandHandler(commandDeps);
+  const cancelShipmentByOrderHandler = new CancelShipmentByOrderCommandHandler(commandDeps);
 
   const getShipmentsHandler = new GetShipmentsQueryHandler(deps.dbQuery);
   const getShipmentByIdHandler = new GetShipmentByIdQueryHandler(deps.dbQuery);
 
   const serializer = createShipmentsOutboxSerializer();
 
+  const eventDeps = { eventBus: deps.eventBus };
   const domainHandlers: readonly DomainEventHandler[] = [
-    createShipmentDispatchedDomainEventHandler({
-      eventBus: deps.eventBus,
-    }),
-    createShipmentDeliveredDomainEventHandler({
-      eventBus: deps.eventBus,
-    }),
-    createShipmentFulfilmentStartedDomainEventHandler({
-      eventBus: deps.eventBus,
-    }),
-    createOrderCancellationAcceptedDomainEventHandler({
-      eventBus: deps.eventBus,
-    }),
+    createShipmentDispatchedDomainEventHandler(eventDeps),
+    createShipmentDeliveredDomainEventHandler(eventDeps),
+    createShipmentFulfilmentStartedDomainEventHandler(eventDeps),
+    createOrderCancellationAcceptedDomainEventHandler(eventDeps),
   ];
 
   const outboxProcessor = new ModuleOutboxProcessor({

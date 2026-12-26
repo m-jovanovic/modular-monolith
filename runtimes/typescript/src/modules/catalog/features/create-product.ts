@@ -61,8 +61,7 @@ export class CreateProductCommandHandler {
 
   private create(command: CreateProductCommand, normalizedSku: string): Promise<Result<string>> {
     return this.deps.db.runInTransaction(async (tx) => {
-      const category = await tx.getCategory(command.categoryId);
-      if (!category) {
+      if (!(await tx.categoryExists(command.categoryId))) {
         return Result.fail<string>(CatalogErrors.categoryNotFound(command.categoryId));
       }
 

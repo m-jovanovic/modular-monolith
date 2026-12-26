@@ -50,26 +50,27 @@ def map_shipment_head(h: dict[str, Any], items: list[ShipmentItemResponse]) -> S
     return ShipmentResponse(**h, items=items)
 
 
+SHIPMENT_SELECT = """
+    SELECT
+        s.id,
+        s.shipment_number,
+        s.order_id,
+        s.order_number,
+        s.recipient_name,
+        s.shipping_street,
+        s.shipping_city,
+        s.shipping_country,
+        s.shipping_postal_code,
+        s.status,
+        s.carrier,
+        s.tracking_code,
+        s.created_at_utc,
+        s.dispatched_at_utc,
+        s.delivered_at_utc
+    FROM shipments.shipments s
+"""
+
 class GetShipmentByIdQueryHandler:
-    _HEAD_SQL = """
-        SELECT
-            s.id,
-            s.shipment_number,
-            s.order_id,
-            s.order_number,
-            s.recipient_name,
-            s.shipping_street,
-            s.shipping_city,
-            s.shipping_country,
-            s.shipping_postal_code,
-            s.status,
-            s.carrier,
-            s.tracking_code,
-            s.created_at_utc,
-            s.dispatched_at_utc,
-            s.delivered_at_utc
-        FROM shipments.shipments s
-    """
     _ITEMS_SQL = """
         SELECT
             si.id,
@@ -91,7 +92,7 @@ class GetShipmentByIdQueryHandler:
             filters.append(("s.customer_id = %s", (customer_id,)))
         where, head_params = where_clause(filters)
         head_rows, item_rows = await self._db.fetch_batch(
-            (self._HEAD_SQL + where, head_params), (self._ITEMS_SQL, (shipment_id,))
+            (SHIPMENT_SELECT + where, head_params), (self._ITEMS_SQL, (shipment_id,))
         )
         if not head_rows:
             return Result.failure(ShipmentErrors.not_found(shipment_id))

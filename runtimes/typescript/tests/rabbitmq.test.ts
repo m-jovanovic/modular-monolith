@@ -1,5 +1,6 @@
 // The RabbitMQ transport against a real broker. verify.sh and CI start one; without APP_TEST_RABBITMQ_URL
 // (or APP_TEST_EVENT_BUS=RabbitMq and a local broker) these tests are skipped.
+import { gate, within } from "./async.js";
 import assert from "node:assert/strict";
 import net from "node:net";
 import { describe, it, type TestContext } from "node:test";
@@ -23,27 +24,6 @@ const probe = (seq: number): ProbeIntegrationEvent => ({
   occurredOnUtc: new Date(),
   seq,
 });
-
-interface Gate {
-  readonly promise: Promise<void>;
-  readonly open: () => void;
-}
-function gate(): Gate {
-  let open!: () => void;
-  const promise = new Promise<void>((resolve) => {
-    open = resolve;
-  });
-  return { promise, open };
-}
-
-/** Fails the test instead of hanging when a latch is never released. */
-function within<T>(promise: Promise<T>, what: string, ms = 20_000): Promise<T> {
-  let timer!: NodeJS.Timeout;
-  const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`Timed out waiting for ${what}`)), ms);
-  });
-  return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
-}
 
 async function until(condition: () => boolean | Promise<boolean>, what: string): Promise<void> {
   for (const deadline = Date.now() + 10_000; !(await condition()); ) {

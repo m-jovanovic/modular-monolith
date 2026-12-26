@@ -92,63 +92,43 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
     },
   });
 
-  const usersModule = registerUsersModule({
+  const moduleDependencies = {
     pool,
     dbQuery,
     eventBus,
-    cacheService,
     clock,
-    passwordHasher,
-    jwtProvider,
-    isOidcMode: config.isOidcMode,
     schemaRegistry,
     outboxActivityTracker,
     outboxOptions,
+  };
+
+  const usersModule = registerUsersModule({
+    ...moduleDependencies,
+    cacheService,
+    passwordHasher,
+    jwtProvider,
+    isOidcMode: config.isOidcMode,
     authRateLimit,
   });
 
   const catalogModule = registerCatalogModule({
-    pool,
-    dbQuery,
-    eventBus,
-    clock,
-    schemaRegistry,
-    outboxActivityTracker,
-    outboxOptions,
+    ...moduleDependencies,
   });
 
   const inventoryModule = registerInventoryModule({
-    pool,
-    dbQuery,
-    eventBus,
+    ...moduleDependencies,
     subscriptions,
-    clock,
-    schemaRegistry,
-    outboxActivityTracker,
-    outboxOptions,
   });
 
   const ordersModule = registerOrdersModule({
-    pool,
-    dbQuery,
-    eventBus,
+    ...moduleDependencies,
     subscriptions,
     catalogPublicApi: catalogModule.catalogPublicApi,
-    clock,
-    schemaRegistry,
-    outboxActivityTracker,
-    outboxOptions,
   });
 
   const shipmentsModule = registerShipmentsModule({
-    pool,
-    dbQuery,
-    eventBus,
+    ...moduleDependencies,
     subscriptions,
-    clock,
-    schemaRegistry,
-    outboxActivityTracker,
-    outboxOptions,
   });
 
   const outboxProcessors: readonly ModuleOutboxProcessor[] = [
@@ -291,7 +271,7 @@ export async function bootstrapModularMonolithApp(config: AppConfig): Promise<Ap
 
   // Bearer JWT / OIDC Authentication + 60-second RBAC permission cache
   app.use("*", async (c, next) => {
-    const authHeader = c.req.header("authorization") ?? c.req.header("Authorization");
+    const authHeader = c.req.header("authorization");
     if (!authHeader) {
       await next();
       return;

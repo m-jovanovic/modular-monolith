@@ -13,6 +13,7 @@ from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import PagedList, normalize_paging
 from modular_monolith.common.web import QueryText, problem_response, require_permission
 from modular_monolith.modules.shipments.features.get_shipment_by_id import (
+    SHIPMENT_SELECT,
     ShipmentItemResponse,
     ShipmentResponse,
     map_shipment_head,
@@ -31,25 +32,6 @@ class GetShipmentsQuery:
 
 
 class GetShipmentsQueryHandler:
-    _HEADS_SQL = """
-        SELECT
-            s.id,
-            s.shipment_number,
-            s.order_id,
-            s.order_number,
-            s.recipient_name,
-            s.shipping_street,
-            s.shipping_city,
-            s.shipping_country,
-            s.shipping_postal_code,
-            s.status,
-            s.carrier,
-            s.tracking_code,
-            s.created_at_utc,
-            s.dispatched_at_utc,
-            s.delivered_at_utc
-        FROM shipments.shipments s
-    """
     _PAGE_SQL = """
         ORDER BY s.created_at_utc DESC, s.id DESC
         LIMIT %s OFFSET %s
@@ -105,7 +87,7 @@ class GetShipmentsQueryHandler:
             if search is None:
                 total, heads = await self._db.fetch_page(
                     (self._COUNT_SQL + where, filter_params),
-                    (self._HEADS_SQL + where + self._PAGE_SQL, (*filter_params, page_size, offset)),
+                    (SHIPMENT_SELECT + where + self._PAGE_SQL, (*filter_params, page_size, offset)),
                 )
             else:
                 [found] = await self._db.fetch_all(
@@ -113,7 +95,7 @@ class GetShipmentsQueryHandler:
                 )
                 total = found["total"]
                 heads = await self._db.fetch_all(
-                    self._HEADS_SQL + "WHERE s.id = ANY(%s)" + self._PAGE_SQL, (found["ids"], page_size, 0)
+                    SHIPMENT_SELECT + "WHERE s.id = ANY(%s)" + self._PAGE_SQL, (found["ids"], page_size, 0)
                 )
             if not heads:
                 return Result.success(PagedList(items=[], page=page, page_size=page_size, total_count=total))

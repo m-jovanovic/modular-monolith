@@ -29,6 +29,13 @@ def run() -> None:
     # Forwarded headers are resolved by TrustedProxies (ForwardedHeaders__TrustedProxies), not by uvicorn.
     # uvicorn picks its event loop and HTTP parser by what is installed: uvloop and httptools (both in the
     # dependencies) replace the pure-Python asyncio selector loop and h11.
+    options = {
+        "host": "0.0.0.0",
+        "port": cfg.port,
+        "log_level": "info",
+        "access_log": cfg.access_log,
+        "proxy_headers": False,
+    }
     if cfg.workers > 1:
         # One process per core, as Python services run in production: each worker builds its own app (pool,
         # event bus, outbox processors) from the environment. Outbox claims use FOR UPDATE SKIP LOCKED and
@@ -37,24 +44,13 @@ def run() -> None:
             "modular_monolith.api.main:create_app",
             factory=True,
             workers=cfg.workers,
-            host="0.0.0.0",
-            port=cfg.port,
-            log_level="info",
-            access_log=cfg.access_log,
-            proxy_headers=False,
+            **options,
         )
         return
 
     from modular_monolith.api.main import create_app
 
-    uvicorn.run(
-        create_app(cfg),
-        host="0.0.0.0",
-        port=cfg.port,
-        log_level="info",
-        access_log=cfg.access_log,
-        proxy_headers=False,
-    )
+    uvicorn.run(create_app(cfg), **options)
 
 
 if __name__ == "__main__":

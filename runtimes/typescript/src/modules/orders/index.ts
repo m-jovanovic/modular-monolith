@@ -58,44 +58,20 @@ export function registerOrdersModule(deps: {
 
   const wakeupSignal = new OutboxWakeupSignal();
   const db = new OrdersDb(deps.pool, wakeupSignal);
+  const commandDeps = { db, clock: deps.clock };
 
-  const upsertCustomerHandler = new UpsertCustomerCommandHandler({
-    db,
-    clock: deps.clock,
-  });
+  const upsertCustomerHandler = new UpsertCustomerCommandHandler(commandDeps);
   const placeOrderHandler = new PlaceOrderCommandHandler({
-    db,
+    ...commandDeps,
     catalogPublicApi: deps.catalogPublicApi,
-    clock: deps.clock,
   });
-  const cancelOrderHandler = new CancelOrderCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const confirmOrderStockHandler = new ConfirmOrderStockCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const rejectOrderStockHandler = new RejectOrderStockCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const markOrderShippedHandler = new MarkOrderShippedCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const markOrderDeliveredHandler = new MarkOrderDeliveredCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const confirmOrderCancellationHandler = new ConfirmOrderCancellationCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const markOrderFulfilmentStartedHandler = new MarkOrderFulfilmentStartedCommandHandler({
-    db,
-    clock: deps.clock,
-  });
+  const cancelOrderHandler = new CancelOrderCommandHandler(commandDeps);
+  const confirmOrderStockHandler = new ConfirmOrderStockCommandHandler(commandDeps);
+  const rejectOrderStockHandler = new RejectOrderStockCommandHandler(commandDeps);
+  const markOrderShippedHandler = new MarkOrderShippedCommandHandler(commandDeps);
+  const markOrderDeliveredHandler = new MarkOrderDeliveredCommandHandler(commandDeps);
+  const confirmOrderCancellationHandler = new ConfirmOrderCancellationCommandHandler(commandDeps);
+  const markOrderFulfilmentStartedHandler = new MarkOrderFulfilmentStartedCommandHandler(commandDeps);
 
   const getOrderByIdHandler = new GetOrderByIdQueryHandler(deps.dbQuery);
   const getOrdersHandler = new GetOrdersQueryHandler(deps.dbQuery);
@@ -103,13 +79,10 @@ export function registerOrdersModule(deps: {
 
   const serializer = createOrdersOutboxSerializer();
 
+  const eventDeps = { eventBus: deps.eventBus };
   const domainHandlers: readonly DomainEventHandler[] = [
-    createOrderPlacedDomainEventHandler({
-      eventBus: deps.eventBus,
-    }),
-    createOrderCancelledDomainEventHandler({
-      eventBus: deps.eventBus,
-    }),
+    createOrderPlacedDomainEventHandler(eventDeps),
+    createOrderCancelledDomainEventHandler(eventDeps),
   ];
 
   const outboxProcessor = new ModuleOutboxProcessor({

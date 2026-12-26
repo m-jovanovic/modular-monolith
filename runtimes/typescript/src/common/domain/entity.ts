@@ -51,8 +51,4 @@ export abstract class Entity {
     this._domainEvents.length = 0;
     return copy;
   }
-
-  public clearDomainEvents(): void {
-    this._domainEvents.length = 0;
-  }
 }

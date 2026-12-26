@@ -78,8 +78,7 @@ class CreateProductCommandHandler:
             return Result.failure(CatalogErrors.duplicate_sku(normalized_sku))
 
     async def _create(self, command: CreateProductCommand, normalized_sku: str) -> Result[UUID]:
-        category = await self._db.get_category(command.category_id)
-        if category is None:
+        if not await self._db.category_exists(command.category_id):
             return Result.failure(CatalogErrors.category_not_found(command.category_id))
 
         if await self._db.product_exists_by_sku(normalized_sku):
