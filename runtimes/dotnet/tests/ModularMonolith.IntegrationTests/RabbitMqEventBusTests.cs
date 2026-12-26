@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Exceptions;
 using Testcontainers.RabbitMq;
 using Xunit;
 
@@ -47,6 +48,9 @@ public sealed class RabbitMqEventBusTests(RabbitMqBroker broker) : IClassFixture
         : IntegrationEvent(Id, OccurredOnUtc);
 
     public sealed record PongIntegrationEvent(Guid Id, DateTime OccurredOnUtc)
+        : IntegrationEvent(Id, OccurredOnUtc);
+
+    public sealed record UnsubscribedIntegrationEvent(Guid Id, DateTime OccurredOnUtc)
         : IntegrationEvent(Id, OccurredOnUtc);
 
     public sealed record GatedIntegrationEvent(Guid Id, DateTime OccurredOnUtc, int Number)
@@ -192,6 +196,37 @@ public sealed class RabbitMqEventBusTests(RabbitMqBroker broker) : IClassFixture
     }
 
     [Fact]
+    public async Task Publish_RequiresARouteOnlyForEventsWithSubscribers()
+    {
+        Probe probe = new();
+        using IHost host = BuildHost(probe);
+        await host.StartAsync();
+
+        try
+        {
+            IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+            await bus.PublishAsync(new UnsubscribedIntegrationEvent(Guid.NewGuid(), DateTime.UtcNow));
+            PongIntegrationEvent message = new(Guid.NewGuid(), DateTime.UtcNow);
+
+            await WithChannelAsync(async channel =>
+            {
+                await channel.QueueUnbindAsync("tests.pong", "tests", "pong");
+                PublishException error = await Assert.ThrowsAnyAsync<PublishException>(() => bus.PublishAsync(message));
+                Assert.True(error.IsReturn);
+                await channel.QueueBindAsync("tests.pong", "tests", "pong");
+                return true;
+            });
+
+            await bus.PublishAsync(message);
+            Assert.True(await WaitUntilAsync(() => probe.Pongs.Contains(message.Id)));
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
     public async Task Redrive_MovesDeadLettersBackOnce_ToTheFailedSubscriptionOnly()
     {
         const string subscription = "tests.failing-ping";
@@ -261,6 +296,57 @@ public sealed class RabbitMqEventBusTests(RabbitMqBroker broker) : IClassFixture
             await WithChannelAsync(channel => channel.QueueDeleteAsync(subscription));
             Assert.Equal(ErrorType.Unavailable, (await bus.RedriveAsync(subscription)).Error.Type);
             Assert.Equal(1, await bus.GetDeadLetterCountAsync(subscription));
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Redrive_WhenTheQueueDisappearsAfterThePassiveCheck_KeepsTheDeadLetter()
+    {
+        const string subscription = "tests.failing-ping";
+        Probe probe = new() { FailuresRemaining = int.MaxValue };
+        using IHost host = BuildHost(probe);
+        await host.StartAsync();
+        try
+        {
+            IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+            using Activity request = new Activity("request").SetIdFormat(ActivityIdFormat.W3C).Start();
+            PingIntegrationEvent message = new(Guid.NewGuid(), DateTime.UtcNow, "keep me");
+            await bus.PublishAsync(message);
+            Assert.True(await WaitUntilAsync(async () => await bus.GetDeadLetterCountAsync(subscription) == 1));
+
+            // Pause the client just before it sends the copy, after it has read the original.
+            TaskCompletionSource publishing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            using ManualResetEventSlim resume = new();
+            using ActivityListener listener = new()
+            {
+                ShouldListenTo = source => source.Name == "RabbitMQ.Client.Publisher",
+                Sample = (ref ActivityCreationOptions<ActivityContext> options) =>
+                    options.Parent.TraceId == request.TraceId ? ActivitySamplingResult.AllData : ActivitySamplingResult.None,
+                ActivityStarted = _ =>
+                {
+                    publishing.TrySetResult();
+                    resume.Wait(TimeSpan.FromSeconds(15));
+                }
+            };
+            ActivitySource.AddActivityListener(listener);
+            Task<Result<int>> redrive = bus.RedriveAsync(subscription);
+            try
+            {
+                await publishing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await WithChannelAsync(channel => channel.QueueDeleteAsync(subscription));
+            }
+            finally
+            {
+                resume.Set();
+            }
+
+            Assert.Equal(ErrorType.Unavailable, (await redrive).Error.Type);
+            Assert.True(await WaitUntilAsync(async () => await bus.GetDeadLetterCountAsync(subscription) == 1));
+            Assert.Equal(message.Id.ToString(), (await PeekAsync($"{subscription}.dead-letter")).MessageId);
         }
         finally
         {

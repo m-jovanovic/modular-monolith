@@ -741,6 +741,39 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     }
   });
 
+  it("shares one flush under backpressure and drains logs before the trace backlog", async (t) => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const requests: string[] = [];
+    const names: string[] = [];
+    t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      requests.push(path);
+      if (path === "/v1/traces") {
+        const body = JSON.parse(String(init.body));
+        for (const span of body.resourceSpans[0].scopeSpans[0].spans) names.push(span.name);
+      }
+      await blocked;
+      return new Response();
+    });
+    const exporter = new OtlpHttpExporter("http://collector", "test", new Metrics());
+    const span: RecordedSpan = {
+      ...createTraceContext(null), name: "first", kind: "SERVER", attributes: {},
+      startTimeUnixNano: 1000n, endTimeUnixNano: 2000n, statusCode: "OK",
+    };
+    exporter.exportSpan(span);
+    const active = exporter.flush();
+    for (let i = 0; i < 2100; i++) exporter.exportSpan({ ...span, name: String(i) });
+    exporter.exportLog({ severity: "INFO", timeUnixNano: 3000n, message: "waiting", attributes: {}, traceId: null, spanId: null });
+    const pending = exporter.flush();
+    const shutdown = exporter.shutdown();
+    release();
+    await shutdown;
+    assert.equal(active, pending);
+    assert.deepEqual(requests.slice(0, 3), ["/v1/traces", "/v1/logs", "/v1/traces"]);
+    assert.deepEqual(names, ["first", ...Array.from({ length: 2048 }, (_, i) => String(i + 52))]);
+  });
+
   it("OtlpHttpExporter sends metrics and trace-correlated logs as OTLP JSON", async () => {
     const received: Array<{ path: string; body: Record<string, unknown> }> = [];
     const sink = http.createServer((req, res) => {

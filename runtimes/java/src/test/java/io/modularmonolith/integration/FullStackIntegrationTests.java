@@ -1,5 +1,6 @@
 package io.modularmonolith.integration;
 
+import io.modularmonolith.TestDatabase;
 import io.modularmonolith.api.ModularMonolithApplication;
 import io.modularmonolith.api.WorkspaceBootstrap;
 import io.modularmonolith.common.AppEnvironmentConfig;
@@ -103,6 +104,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
@@ -117,6 +119,7 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.springframework.test.web.servlet.client.ExchangeResult;
 import org.springframework.test.web.servlet.client.RestTestClient;
@@ -130,7 +133,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-@ExtendWith(DatabaseConfiguredCondition.class)
+@EnabledIfEnvironmentVariable(named = "APP_TEST_DATABASE_URL", matches = ".*\\S.*")
 @SpringBootTest(classes = ModularMonolithApplication.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -181,8 +184,12 @@ class FullStackIntegrationTests {
     @Autowired
     private ShipmentsModule shipmentsFacade;
 
-    @Autowired
+    @TestBean(enforceOverride = true)
     private AppEnvironmentConfig appConfig;
+
+    static AppEnvironmentConfig appConfig() {
+        return TestDatabase.config(System.getenv());
+    }
 
     @Test
     @Order(1)
@@ -2515,6 +2522,33 @@ class FullStackIntegrationTests {
         assertProblem(HttpStatus.NOT_FOUND, "General.NotFound", getForEntity("/api/nothing-here", JsonNode.class));
         assertProblem(HttpStatus.NOT_FOUND, "General.NotFound",
                 getForEntity("/api/catalog/products/not-a-uuid", JsonNode.class));
+    }
+
+    @Test
+    @Order(29)
+    void publishImmediatelyDefaultsToTrueOnlyWhenOmitted() {
+        String catalog = login("catalog@example.com", "Demo!Catalog123").get("accessToken").asString();
+        String categoryId = getForEntity("/api/catalog/categories", JsonNode.class).getBody().get(0).get("id").asString();
+        String sku = "OPT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
+        Map<String, Object> body = new HashMap<>(Map.of("categoryId", categoryId, "sku", sku,
+                "name", "Optical adapter", "unitPrice", 20, "currency", "USD", "weightGrams", 10));
+        body.put("publishImmediately", null);
+        ResponseEntity<JsonNode> invalid = postForEntity("/api/catalog/products", authEntity(catalog, body), JsonNode.class);
+        assertProblem(HttpStatus.BAD_REQUEST, "General.Validation", invalid);
+        JsonNode errors = invalid.getBody().get("errors");
+        assertEquals(1, errors.size());
+        assertEquals("Request.InvalidJson", errors.get(0).get("code").asString());
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM catalog.products WHERE sku = ?", Integer.class, sku));
+        String events = "SELECT COUNT(*) FROM catalog.outbox_messages WHERE content::jsonb ->> 'sku' = ?";
+        assertEquals(0, jdbcTemplate.queryForObject(events, Integer.class, sku));
+
+        body.remove("publishImmediately");
+        ResponseEntity<JsonNode> created = postForEntity("/api/catalog/products", authEntity(catalog, body), JsonNode.class);
+        assertEquals(HttpStatus.CREATED, created.getStatusCode());
+        String id = created.getBody().get("productId").asString();
+        assertEquals("Active", getForEntity("/api/catalog/products/" + id, JsonNode.class).getBody().get("status").asString());
+        assertEquals(1, jdbcTemplate.queryForObject(events, Integer.class, sku));
+        awaitAllMessagingIdle();
     }
 
     private static void assertProblem(HttpStatus status, String title, ResponseEntity<JsonNode> response) {

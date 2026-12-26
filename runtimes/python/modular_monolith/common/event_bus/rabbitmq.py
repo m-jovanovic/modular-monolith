@@ -66,7 +66,7 @@ class RabbitMqEventBus:
                     raise
                 logger.warning("RabbitMQ is unreachable; retrying in 2s: %s", exc)
                 await asyncio.sleep(2)
-        channel = await self._connection.channel(publisher_confirms=True)
+        channel = await self._connection.channel(publisher_confirms=True, on_return_raises=True)
         self._publish_channel = channel
         # Publish only after every subscription queue exists, so no event is routed to nowhere.
         self._exchange = await channel.declare_exchange(
@@ -132,8 +132,9 @@ class RabbitMqEventBus:
                 delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
                 headers={"traceparent": span.to_traceparent()},
             )
-            # Publisher confirms: this returns once the broker has persisted the message.
-            await self._exchange.publish(message, routing_key=topic_name)
+            await self._exchange.publish(
+                message, routing_key=topic_name, mandatory=bool(self._subscriptions.for_topic(topic_name))
+            )
 
     async def pending_count(self, subscription_name: str) -> int:
         """The subscription queue's ready messages plus the ones this process holds unacked."""

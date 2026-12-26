@@ -414,14 +414,26 @@ func TestRabbitMQBusDeliversAndDeadLetters(t *testing.T) {
 		t.Fatalf("declare %s: %v", orphans, err)
 	}
 	defer func() { _, _ = ch.QueueDelete(orphans, false, false, false) }()
-	if err := ch.PublishWithContext(ctx, "", orphans, false, false, amqp.Publishing{Body: []byte("{}")}); err != nil {
+	if _, err := bus.Redrive(ctx, prefix+".orphan"); err == nil {
+		t.Fatal("a missing destination must be reported even for an empty dead-letter queue")
+	}
+	if _, err := ch.QueueDeclare(prefix+".orphan", true, false, false, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := ch.PublishWithContext(ctx, "", orphans, false, false, amqp.Publishing{MessageId: "orphan", Body: []byte("{}")}); err != nil {
 		t.Fatalf("publish an orphan: %v", err)
+	}
+	if _, err := ch.QueueDelete(prefix+".orphan", false, false, false); err != nil {
+		t.Fatal(err)
 	}
 	if moved, err := bus.Redrive(ctx, prefix+".orphan"); moved != 0 || err == nil {
 		t.Fatalf("expected a missing queue to be reported, moved %d (%v)", moved, err)
 	}
 	if q, err := ch.QueueDeclarePassive(orphans, true, false, false, false, nil); err != nil || q.Messages != 1 {
 		t.Fatalf("the orphan must still be there: %+v (%v)", q, err)
+	}
+	if d, ok, err := ch.Get(orphans, true); err != nil || !ok || !d.Redelivered || d.MessageId != "orphan" {
+		t.Fatalf("expected the original to be requeued after the copy was returned: %+v (%v)", d, err)
 	}
 	if err := bus.Publish(ctx, nil); err == nil {
 		t.Fatal("expected a nil event to be rejected")
@@ -1162,6 +1174,62 @@ func TestRabbitMQBusRecoversFromAClosedChannel(t *testing.T) {
 	waitForQueueDepth(t, ch, queue+".dead-letter", 1)
 	if missing, dead := bus.DeadLetterCount(ctx, prefix+".missing"), bus.DeadLetterCount(ctx, queue); missing != 0 || dead != 1 {
 		t.Fatalf("expected 0 and 1 dead letters, got %d and %d", missing, dead)
+	}
+}
+
+func TestRabbitMQPublishChecksTheRouteForEachConcurrentEvent(t *testing.T) {
+	url := os.Getenv("APP_TEST_RABBITMQ_URL")
+	if url == "" {
+		t.Skip("APP_TEST_RABBITMQ_URL not set")
+	}
+	conn, err := amqp.Dial(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ch, err := conn.Channel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := "go-test-" + uuid.NewString()
+	orders, users := prefix+".orders", prefix+".users"
+	defer cleanupRabbitTopology(ch, prefix, []string{orders, users})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	subs := eventbus.NewSubscriptions()
+	eventbus.Subscribe(subs, orders, "Orders", func(context.Context, stockReserved) error { return nil })
+	eventbus.Subscribe(subs, users, "Users", func(context.Context, userRegistered) error { return nil })
+	bus := eventbus.NewRabbitMQBus(eventbus.RabbitMQOptions{URL: url, Exchange: prefix + "-events"}, subs, eventbus.NewDispatcher(fastOptions(), nil), nil)
+	bus.Start(ctx)
+
+	evt := newEvent()
+	user := userRegistered{ID: evt.ID, Occurred: evt.Occurred}
+	if err := bus.Publish(ctx, noSubscribers{user}); err != nil {
+		t.Fatalf("a topic with no subscriptions should succeed: %v", err)
+	}
+	if err := ch.QueueUnbind(orders, "order-stock-reserved", prefix+"-events", nil); err != nil {
+		t.Fatal(err)
+	}
+	// Reuse the same ID so a return cannot be attributed to a concurrent publish by message ID.
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			if err := bus.Publish(ctx, evt); err == nil || !strings.Contains(err.Error(), "could not route") {
+				t.Errorf("expected an unroutable order event, got %v", err)
+			}
+		})
+		wg.Go(func() {
+			if err := bus.Publish(ctx, user); err != nil {
+				t.Errorf("the user event still has a route: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if err := ch.QueueBind(orders, "order-stock-reserved", prefix+"-events", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := bus.Publish(ctx, evt); err != nil {
+		t.Fatalf("retry after restoring the route: %v", err)
 	}
 }
 

@@ -100,31 +100,36 @@ export class OtlpHttpExporter implements SpanExporter {
     }
   }
 
-  /** Sends queued spans and logs. A flush that starts while another runs waits for it, so shutdown loses nothing. */
-  public async flush(): Promise<void> {
-    while (this.inflight) {
-      await this.inflight;
+  /** The timer, threshold triggers and shutdown all share the same drain. */
+  public flush(): Promise<void> {
+    if (this.inflight) {
+      return this.inflight;
+    }
+    if (this.spans.length === 0 && this.logs.length === 0) {
+      return Promise.resolve();
     }
     this.inflight = this.drain();
-    try {
-      await this.inflight;
-    } finally {
-      this.inflight = null;
-    }
+    return this.inflight;
   }
 
   private async drain(): Promise<void> {
-    while (this.spans.length > 0) {
-      const spans = this.spans.splice(0, 256);
-      await this.post("/v1/traces", {
-        resourceSpans: [{ resource: this.resource, scopeSpans: [{ scope: SCOPE, spans: spans.map(toOtlpSpan) }] }],
-      });
-    }
-    while (this.logs.length > 0) {
-      const logs = this.logs.splice(0, 256);
-      await this.post("/v1/logs", {
-        resourceLogs: [{ resource: this.resource, scopeLogs: [{ scope: SCOPE, logRecords: logs.map(toOtlpLog) }] }],
-      });
+    try {
+      while (this.spans.length > 0 || this.logs.length > 0) {
+        if (this.spans.length > 0) {
+          const spans = this.spans.splice(0, 256);
+          await this.post("/v1/traces", {
+            resourceSpans: [{ resource: this.resource, scopeSpans: [{ scope: SCOPE, spans: spans.map(toOtlpSpan) }] }],
+          });
+        }
+        if (this.logs.length > 0) {
+          const logs = this.logs.splice(0, 256);
+          await this.post("/v1/logs", {
+            resourceLogs: [{ resource: this.resource, scopeLogs: [{ scope: SCOPE, logRecords: logs.map(toOtlpLog) }] }],
+          });
+        }
+      }
+    } finally {
+      this.inflight = null;
     }
   }
 

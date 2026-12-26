@@ -264,7 +264,11 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
         : null;
     string schemaName = string.IsNullOrWhiteSpace(positionalSchema) ? ToSnakeCase(moduleName) : positionalSchema.ToLowerInvariant();
     string runtime = (ParseOption(cmdArgs, "--runtime") ?? "typescript").ToLowerInvariant();
-    UTF8Encoding utf8 = new(false);
+    if (!Regex.IsMatch(schemaName, @"^[a-z][a-z0-9_]*\z", RegexOptions.None, TimeSpan.FromSeconds(1)) || schemaName == "public")
+    {
+        Console.Error.WriteLine("Use a module-specific schema name with letters, digits and underscores, starting with a letter.");
+        return 1;
+    }
 
     string? modulePath = runtime switch
     {
@@ -282,12 +286,51 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
     }
 
     string modDir = Path.Combine(root, modulePath);
-    if (Directory.Exists(modDir))
+    if (Path.Exists(modDir))
     {
         Console.Error.WriteLine($"Error: Module directory already exists at {modulePath}");
         return 1;
     }
 
+    // Two scaffolders may both pass the existence check. Only publish a complete directory into a free path.
+    string staging = Path.Combine(Path.GetDirectoryName(modDir)!, $".scaffold-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(staging);
+    string language;
+    try
+    {
+        language = WriteModuleFiles(staging, runtime, moduleName, schemaName);
+        Directory.Move(staging, modDir);
+    }
+    catch (IOException) when (Path.Exists(modDir))
+    {
+        Console.Error.WriteLine($"Error: Module directory already exists at {modulePath}");
+        return 1;
+    }
+    finally
+    {
+        if (Directory.Exists(staging))
+        {
+            Directory.Delete(staging, recursive: true);
+        }
+    }
+
+    if (runtime == "rust")
+    {
+        string libRs = Path.Combine(root, "runtimes", "rust", "crates", "modules", "src", "lib.rs");
+        if (File.Exists(libRs) && !File.ReadAllText(libRs).Contains($"pub mod {schemaName};", StringComparison.Ordinal))
+        {
+            File.AppendAllText(libRs, $"pub mod {schemaName};\n", new UTF8Encoding(false));
+        }
+    }
+
+    Console.WriteLine($"Scaffolded {language} module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
+    PrintSchemaNextSteps(moduleName);
+    return 0;
+}
+
+static string WriteModuleFiles(string modDir, string runtime, string moduleName, string schemaName)
+{
+    UTF8Encoding utf8 = new(false);
     switch (runtime)
     {
         case "rust":
@@ -302,14 +345,7 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                     Path.Combine(modDir, "mod.rs"),
                     $"//! {moduleName} module root. Other modules may only use `contracts`.\n\npub mod contracts;\npub mod database;\npub mod domain;\npub mod features;\n\npub const SCHEMA_NAME: &str = \"{schemaName}\";\n",
                     utf8);
-                string libRs = Path.Combine(root, "runtimes", "rust", "crates", "modules", "src", "lib.rs");
-                if (File.Exists(libRs) && !File.ReadAllText(libRs).Contains($"pub mod {schemaName};", StringComparison.Ordinal))
-                {
-                    File.AppendAllText(libRs, $"pub mod {schemaName};\n", utf8);
-                }
-                Console.WriteLine($"Scaffolded Rust module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
-                PrintSchemaNextSteps(moduleName);
-                return 0;
+                return "Rust";
             }
         case "go":
             {
@@ -325,9 +361,7 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                     Path.Combine(modDir, "module.go"),
                     $"// Package {pkg} is the {moduleName} module root. Other modules may only import its contracts package.\npackage {pkg}\n\n// SchemaName is the PostgreSQL schema owned by this module.\nconst SchemaName = \"{schemaName}\"\n",
                     utf8);
-                Console.WriteLine($"Scaffolded Go module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
-                PrintSchemaNextSteps(moduleName);
-                return 0;
+                return "Go";
             }
         case "typescript":
             {
@@ -342,9 +376,7 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                     Path.Combine(modDir, "index.ts"),
                     $"// {moduleName} module root: the only file (with contracts/) the host may import.\nexport {{ SCHEMA_NAME }} from \"./database/schema.js\";\n",
                     utf8);
-                Console.WriteLine($"Scaffolded TypeScript module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
-                PrintSchemaNextSteps(moduleName);
-                return 0;
+                return "TypeScript";
             }
         case "python":
             {
@@ -359,9 +391,7 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                     Path.Combine(modDir, "__init__.py"),
                     $"\"\"\"{moduleName} module root: the only package (with contracts) the host may import.\"\"\"\n\nfrom modular_monolith.modules.{schemaName}.database.schema import SCHEMA_NAME\n\n__all__ = [\"SCHEMA_NAME\"]\n",
                     utf8);
-                Console.WriteLine($"Scaffolded Python module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
-                PrintSchemaNextSteps(moduleName);
-                return 0;
+                return "Python";
             }
         default: // java
             {
@@ -386,9 +416,7 @@ static int ScaffoldPolyglotModule(string root, string[] cmdArgs)
                     Path.Combine(modDir, $"{moduleName}Module.java"),
                     $"package io.modularmonolith.modules.{pkgSlug};\n\n/** {moduleName} module root: the only class (with contracts) the host may use. */\npublic final class {moduleName}Module {{\n    public static final String SCHEMA = \"{schemaName}\";\n\n    private {moduleName}Module() {{\n    }}\n}}\n",
                     utf8);
-                Console.WriteLine($"Scaffolded Java module '{moduleName}' (schema '{schemaName}') at {Path.GetRelativePath(root, modDir)}");
-                PrintSchemaNextSteps(moduleName);
-                return 0;
+                return "Java";
             }
     }
 }

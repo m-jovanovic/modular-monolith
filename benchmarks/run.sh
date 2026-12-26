@@ -239,8 +239,10 @@ start_sampler() {
 }
 
 stop_sampler() {
+  [ -n "$SAMPLER_PID" ] || return 0
   kill "$SAMPLER_PID" 2>/dev/null || true
   wait "$SAMPLER_PID" 2>/dev/null || true
+  SAMPLER_PID=""
 }
 
 # CPU (average and peak cores) and memory (average and peak MiB) for one container over a sample file.
@@ -317,7 +319,7 @@ run_k6() {
   # shellcheck disable=SC2029  # expanded locally on purpose
   ssh "$K6_HOST" "cd $REMOTE_DIR && docker run --rm --user \$(id -u) -v \"\$PWD/k6:/bench/k6:ro\" -v \"\$PWD/$out:/bench/out\" -w /bench \
     -e BASE_URL=http://$API_ADDRESS:8080 -e K6_NO_USAGE_REPORT=true grafana/k6:$BENCH_K6_VERSION run --quiet$args k6/$script"
-  scp -q "$K6_HOST:$REMOTE_DIR/$out/*.json" "$SCRATCH/" 2>/dev/null || true
+  scp -q "$K6_HOST:$REMOTE_DIR/$out/*.json" "$SCRATCH/"
 }
 
 # Measures one phase into $out/$phase.json. The arrival rate and the duration default to the run's profile.
@@ -348,13 +350,16 @@ measure_phase() {
     rm -f "$out/api-$phase.log"
   fi
   log "  $phase: async backlog of $backlog_rows rows drained in ${drain}s"
-  jq -n \
+  jq -ne --arg phase "$phase" \
     --slurpfile k6 "$out/k6-$phase.json" \
     --argjson api "$(summarize_samples "$samples" api)" \
     --argjson db "$(summarize_samples "$samples" db)" \
     --argjson before "$before" --argjson after "$after" \
     --argjson drain "$drain" --argjson backlogRows "$backlog_rows" '
     ($k6[0]) as $k
+    | if ($k6 | length) != 1 or $k.phase != $phase or ($k.durationSeconds | type) != "number"
+         or $k.durationSeconds <= 0 or ([$k.requests, $k.rps, $k.latencyMs.p99] | any(type != "number"))
+      then error("Invalid " + $phase + " summary") else . end
     | ($after | with_entries(.value = (.value - ($before[.key] // 0)))) as $d
     | $k + {
         backlogDrainSeconds: $drain,
@@ -454,7 +459,8 @@ seed_and_warm_up() {
 # The search and every hold start from the seeded data set, so no rate is measured against the rows an
 # earlier phase or a failed hold left behind.
 fresh_data_set() {
-  start_stack "$1" && seed_and_warm_up "$1"
+  start_stack "$1"
+  seed_and_warm_up "$1"
 }
 
 # Finds the highest arrival rate the runtime keeps up with and measures it into $out/sustained.json.
@@ -471,7 +477,7 @@ measure_sustained() {
   # A short probe builds less backlog than the hold does, so it gets less time to clear it.
   probe_drain="$(jq -n --argjson d "$SUSTAINED_DRAIN" '[$d, 1] | min')"
   : > "$probes"; : > "$holds"
-  fresh_data_set "$runtime" || return 1
+  fresh_data_set "$runtime"
   for i in $(seq 1 "$SUSTAINED_PROBES"); do
     rate=$(( (lo + hi) / 2 ))
     [ "$rate" -gt "$lo" ] || break
@@ -488,9 +494,9 @@ measure_sustained() {
   rate="$lo"
   while [ "$rate" -gt 0 ] && [ "$attempt" -lt "$SUSTAINED_ATTEMPTS" ]; do
     attempt=$(( attempt + 1 ))
-    fresh_data_set "$runtime" || return 1
+    fresh_data_set "$runtime"
     log "$runtime: sustained phase ($rate/s for $SUSTAINED_DURATION, attempt $attempt)"
-    measure_phase "$runtime" sustained "$out" "$rate" "$SUSTAINED_DURATION" || return 1
+    measure_phase "$runtime" sustained "$out" "$rate" "$SUSTAINED_DURATION"
     drain="$(jq .backlogDrainSeconds "$out/sustained.json")"
     missed="$(sustained_missed "$out/sustained.json" "$drain" "$SUSTAINED_DRAIN")"
     sustained_record "$out/sustained.json" "$rate" "$drain" "$(jq .backlogRowsAtEnd "$out/sustained.json")" "$missed" >> "$holds"
@@ -550,8 +556,8 @@ bench_runtime() {
     rm -f "$out/compile-all.json"
   fi
 
-  start_database "$runtime" || return 1
-  start_stack "$runtime" || return 1
+  start_database "$runtime"
+  start_stack "$runtime"
   ready_ms="$READY_MS"
   arch="$(api_get /api/system/architecture)"
   log "$runtime: round $round of $REPEATS, ready in ${ready_ms}ms ($(echo "$arch" | jq -r .runtime))"
@@ -560,29 +566,31 @@ bench_runtime() {
   idle_samples="$out/samples-idle.ndjson"; : > "$idle_samples"
   start_sampler "$idle_samples"; sleep 5; stop_sampler
 
-  seed_and_warm_up "$runtime" || return 1
+  seed_and_warm_up "$runtime"
 
   log "$runtime: steady phase ($RATE user actions/s for $DURATION)"
-  measure_phase "$runtime" steady "$out" || return 1
+  measure_phase "$runtime" steady "$out"
   log "$runtime: capacity phase ($VUS VUs for $DURATION, without sign-ins)"
-  measure_phase "$runtime" capacity "$out" || return 1
+  measure_phase "$runtime" capacity "$out"
   log "$runtime: sign-in phase ($SIGNIN_VUS VUs for $SIGNIN_DURATION)"
-  measure_phase "$runtime" signin "$out" "$RATE" "$SIGNIN_DURATION" || return 1
+  measure_phase "$runtime" signin "$out" "$RATE" "$SIGNIN_DURATION"
   echo null > "$out/sustained.json"
   if [ "$SUSTAINED" -eq 1 ]; then
     log "$runtime: looking for the sustained rate ($SUSTAINED_PROBES probes of $SUSTAINED_PROBE)"
     rm -f "$out/sustained.json"
-    measure_sustained "$runtime" "$out" || return 1
+    measure_sustained "$runtime" "$out"
   fi
 
-  jq -n \
+  jq -ne \
     --arg id "$runtime" --argjson arch "$arch" --argjson readyMs "$ready_ms" --argjson imageBytes "$image_bytes" \
     --argjson idle "$(summarize_samples "$idle_samples" api)" \
     --slurpfile steady "$out/steady.json" --slurpfile capacity "$out/capacity.json" --slurpfile signin "$out/signin.json" \
     --slurpfile sustained "$out/sustained.json" --slurpfile compile "$out/compile.json" '
     { id: $id, runtime: $arch.runtime, startupMs: $readyMs, imageMiB: ($imageBytes / 1048576),
       idleMemoryMiB: ($idle.memoryMiBAvg // null), compile: $compile[0],
-      steady: $steady[0], capacity: $capacity[0], signin: $signin[0], sustained: $sustained[0] }' > "$out/result.json" || { rm -f "$out/result.json"; return 1; }
+      steady: $steady[0], capacity: $capacity[0], signin: $signin[0], sustained: $sustained[0] }
+    | select(.steady.phase == "steady" and .capacity.phase == "capacity" and .signin.phase == "signin")' > "$out/result.json.tmp"
+  mv "$out/result.json.tmp" "$out/result.json"
   rm -f "$out"/samples-*.ndjson "$out"/k6-*.json "$out/steady.json" "$out/capacity.json" "$out/signin.json" \
     "$out/sustained.json" "$out/probes.ndjson" "$out/holds.ndjson" "$out/compile.json"
   $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
@@ -595,17 +603,19 @@ combine_rounds() {
   local runtime="$1" files
   files=("$RUN_DIR/$runtime"/round-*/result.json)
   [ -e "${files[0]}" ] || return 1
-  jq -s '
+  jq -se --arg id "$runtime" --argjson rounds "${#files[@]}" '
     def spread(f): (map(f) | map(select(. != null))) as $v
       | {values: $v, min: ($v | min), max: ($v | max)};
-    (map(select(.compile != null)) | first | .compile // null) as $compile
+    select(length == $rounds and all(.id == $id and .steady.phase == "steady" and .capacity.phase == "capacity" and .signin.phase == "signin"))
+    | (map(select(.compile != null)) | first | .compile // null) as $compile
     | (sort_by(.capacity.rps // -1)) as $sorted
     | $sorted[(($sorted | length) - 1) / 2 | floor]
     + { compile: $compile,
         repeats: { count: length,
                    capacitySettledRps: spread(.capacity.settledRps), capacityRps: spread(.capacity.rps),
                    signinRps: spread(.signin.rps), steadyP99Ms: spread(.steady.latencyMs.p99) } }' "${files[@]}" \
-    > "$SCRATCH/$runtime.json"
+    > "$SCRATCH/$runtime.json.tmp" || return 1
+  mv "$SCRATCH/$runtime.json.tmp" "$SCRATCH/$runtime.json"
 }
 
 host_json() {
@@ -655,6 +665,7 @@ fi
 # runtime is always measured first or last.
 LIST="$(echo "$RUNTIMES" | tr ',' ' ')"
 COUNT="$(echo "$LIST" | wc -w | tr -d ' ')"
+FAILED=0
 for round in $(seq 1 "$REPEATS"); do
   order=()
   i=0
@@ -663,7 +674,14 @@ for round in $(seq 1 "$REPEATS"); do
   done
   log "round $round of $REPEATS: ${order[*]}"
   for runtime in "${order[@]}"; do
-    if ! bench_runtime "$runtime" "$round"; then
+    # A function called as an if condition disables errexit throughout its call tree.
+    # Keep strict mode inside the round and collect its exit status in the parent.
+    set +e
+    (set -e; trap stop_sampler EXIT; bench_runtime "$runtime" "$round")
+    status=$?
+    set -e
+    if [ "$status" -ne 0 ]; then
+      FAILED=1
       log "$runtime: round $round FAILED, continuing with the next runtime"
       $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
     fi
@@ -672,7 +690,12 @@ for round in $(seq 1 "$REPEATS"); do
 done
 COMPLETED=""
 for runtime in $LIST; do
-  if combine_rounds "$runtime"; then COMPLETED="$COMPLETED $runtime"; else log "$runtime: no round completed"; fi
+  if combine_rounds "$runtime"; then
+    COMPLETED="$COMPLETED $runtime"
+  else
+    FAILED=1
+    log "$runtime: no valid result"
+  fi
 done
 rm -f "$SCRATCH/seed.json"
 
@@ -719,6 +742,8 @@ else
 fi
 
 if [ "$PUBLISH" -eq 1 ]; then
-  cp "$RUN_DIR/results.json" "$BENCH_DIR/results/latest.json"
+  [ "$FAILED" -eq 0 ] || { log "incomplete run, leaving latest.json unchanged"; exit 1; }
+  cp "$RUN_DIR/results.json" "$SCRATCH/latest.json.tmp"
+  mv "$SCRATCH/latest.json.tmp" "$BENCH_DIR/results/latest.json"
   log "published to benchmarks/results/latest.json"
 fi

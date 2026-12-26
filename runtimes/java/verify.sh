@@ -42,7 +42,11 @@ fi
 echo "==> Java 27 Runtime Verification [FULL] (javac -Werror + ArchUnit + Unit + PostgreSQL + RabbitMQ Integration + JaCoCo line coverage gate)"
 
 EXTERNAL_DB=false
-if [ -n "${APP_TEST_DATABASE_URL:-}" ] || [ -n "${SPRING_DATASOURCE_URL:-}" ]; then
+if [[ "${APP_TEST_DATABASE_URL:-}" =~ [^[:space:]] ]]; then
+    if [[ "${DATABASE_URL:-}" =~ [^[:space:]] && "$DATABASE_URL" != "$APP_TEST_DATABASE_URL" ]]; then
+        echo "DATABASE_URL conflicts with APP_TEST_DATABASE_URL. Unset DATABASE_URL for tests." >&2
+        exit 1
+    fi
     EXTERNAL_DB=true
 fi
 
@@ -126,7 +130,7 @@ if [ "$HAS_LOCAL_MVN" = true ]; then
 
         HOST_PORT="$(docker port "$PG_CONTAINER" 5432/tcp | head -n 1 | awk -F: '{print $NF}')"
         export APP_TEST_DATABASE_URL="postgres://modular_monolith:modular_monolith_dev_password@127.0.0.1:${HOST_PORT}/modular_monolith"
-        export DATABASE_URL="$APP_TEST_DATABASE_URL"
+        unset DATABASE_URL
     fi
     if [ -n "$RMQ_START_PID" ]; then
         wait "$RMQ_START_PID"
@@ -172,14 +176,13 @@ else
             -v "modular-monolith-m2-cache:/root/.m2" \
             -w /workspace \
             -e "APP_TEST_DATABASE_URL=postgres://modular_monolith:modular_monolith_dev_password@postgres:5432/modular_monolith" \
-            -e "DATABASE_URL=postgres://modular_monolith:modular_monolith_dev_password@postgres:5432/modular_monolith" \
             -e "APP_TEST_RABBITMQ_URL=${APP_TEST_RABBITMQ_URL}" \
             -e APP_TEST_EVENT_BUS \
             "$MAVEN_IMAGE" \
             mvn -B verify
     else
         ENV_ARGS=()
-        for var in APP_TEST_DATABASE_URL APP_TEST_RABBITMQ_URL APP_TEST_EVENT_BUS DATABASE_URL SPRING_DATASOURCE_URL SPRING_DATASOURCE_USERNAME SPRING_DATASOURCE_PASSWORD; do
+        for var in APP_TEST_DATABASE_URL APP_TEST_RABBITMQ_URL APP_TEST_EVENT_BUS SPRING_DATASOURCE_USERNAME SPRING_DATASOURCE_PASSWORD; do
             if [ -n "${!var:-}" ]; then
                 ENV_ARGS+=(-e "${var}=${!var}")
             fi

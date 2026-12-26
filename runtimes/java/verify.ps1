@@ -43,7 +43,11 @@ if ($Fast) {
 
 Write-Host "==> Java 27 Runtime Verification [FULL] (javac -Werror + ArchUnit + Unit + PostgreSQL Integration + JaCoCo line coverage gate)" -ForegroundColor Cyan
 
-$ExternalDbConfigured = (-not [string]::IsNullOrWhiteSpace($env:APP_TEST_DATABASE_URL)) -or (-not [string]::IsNullOrWhiteSpace($env:SPRING_DATASOURCE_URL))
+$ExternalDbConfigured = -not [string]::IsNullOrWhiteSpace($env:APP_TEST_DATABASE_URL)
+if ($ExternalDbConfigured -and -not [string]::IsNullOrWhiteSpace($env:DATABASE_URL) -and
+    $env:DATABASE_URL -cne $env:APP_TEST_DATABASE_URL) {
+    throw "DATABASE_URL conflicts with APP_TEST_DATABASE_URL. Unset DATABASE_URL for tests."
+}
 $Suffix = [Guid]::NewGuid().ToString("N").Substring(0, 8)
 $PgContainer = "modular-monolith-java-test-pg-$Suffix"
 $NetName = "modular-monolith-java-test-net-$Suffix"
@@ -130,7 +134,7 @@ try {
             }
             $HostPort = $Matches[1]
             $env:APP_TEST_DATABASE_URL = "postgres://modular_monolith:modular_monolith_dev_password@127.0.0.1:$HostPort/modular_monolith"
-            $env:DATABASE_URL = $env:APP_TEST_DATABASE_URL
+            $env:DATABASE_URL = $null
         }
 
         Push-Location $ScriptDir
@@ -168,14 +172,13 @@ try {
                 -e APP_TEST_RABBITMQ_URL `
                 -e APP_TEST_EVENT_BUS `
                 -e "APP_TEST_DATABASE_URL=postgres://modular_monolith:modular_monolith_dev_password@postgres:5432/modular_monolith" `
-                -e "DATABASE_URL=postgres://modular_monolith:modular_monolith_dev_password@postgres:5432/modular_monolith" `
                 $MavenImage `
                 mvn -B verify
             $RunExitCode = $LASTEXITCODE
         }
         else {
             $DockerEnvArgs = @()
-            foreach ($name in @("APP_TEST_DATABASE_URL", "DATABASE_URL", "SPRING_DATASOURCE_URL", "SPRING_DATASOURCE_USERNAME", "SPRING_DATASOURCE_PASSWORD")) {
+            foreach ($name in @("APP_TEST_DATABASE_URL", "SPRING_DATASOURCE_USERNAME", "SPRING_DATASOURCE_PASSWORD")) {
                 $val = [Environment]::GetEnvironmentVariable($name)
                 if (-not [string]::IsNullOrWhiteSpace($val)) {
                     $DockerEnvArgs += "-e"

@@ -64,6 +64,7 @@ jobs:
       dotnet: ${{ steps.plan.outputs.dotnet }}
       web: ${{ steps.plan.outputs.web }}
       cli: ${{ steps.plan.outputs.cli }}
+      scripts: ${{ steps.filter.outputs.scripts }}
       polyglot_matrix: ${{ steps.plan.outputs.polyglot_matrix }}
       has_polyglot: ${{ steps.plan.outputs.has_polyglot }}
       conformance_matrix: ${{ steps.plan.outputs.conformance_matrix }}
@@ -92,6 +93,11 @@ jobs:
               - '.env.example'
               - '.agents/**'
               - '.claude/**'
+            scripts:
+              - 'benchmarks/run.sh'
+              - 'scripts/PolyglotCli.cs'
+              - 'tests/scripts/**'
+              - '.github/workflows/ci.yml'
             shared_conformance:
               - 'tests/ModularMonolith.ConformanceTests/**'
               - 'tests/Directory.Build.props'
@@ -189,6 +195,18 @@ jobs:
           echo "conformance_matrix=$CONF_JSON" >> "$GITHUB_OUTPUT"
           echo "has_conformance=$HAS_CONFORMANCE" >> "$GITHUB_OUTPUT"
           echo "Selected plan -> dotnet=$RUN_DOTNET, web=$RUN_WEB, cli=$RUN_CLI, polyglot=$MATRIX_JSON, conformance=$CONF_JSON"
+
+  verify-scripts:
+    name: Verify scaffolding and benchmark runner
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true' || inputs.scope == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-dotnet
+      - run: bash tests/scripts/scaffold.sh
+      - run: bash tests/scripts/benchmark.sh
 
   verify-dotnet:
     name: Verify .NET 11 Baseline

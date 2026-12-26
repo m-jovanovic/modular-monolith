@@ -1,5 +1,6 @@
 package io.modularmonolith.modules.catalog.features;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.ValidationSupport;
 import io.modularmonolith.common.auth.RequirePermission;
@@ -124,7 +125,7 @@ public final class CreateProduct {
                 BigDecimal unitPrice,
                 String currency,
                 int weightGrams,
-                Boolean publishImmediately) {
+                @JsonProperty(defaultValue = "true") boolean publishImmediately) {
         }
 
         private final CreateProductCommandHandler createProductHandler;
@@ -144,7 +145,7 @@ public final class CreateProduct {
                     p.unitPrice(),
                     p.currency(),
                     p.weightGrams(),
-                    p.publishImmediately() == null || p.publishImmediately());
+                    p.publishImmediately());
             return createProductHandler.handle(cmd)
                     .match(id -> ApiResults.created("/api/catalog/products/" + id, Map.of("productId", id)), ApiResults::problem);
         }
