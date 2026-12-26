@@ -13,6 +13,7 @@ from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import PagedList, normalize_paging
 from modular_monolith.common.web import ExactJSONResponse, QueryText, problem_response, require_permission
 from modular_monolith.modules.orders.features.get_order_by_id import (
+    ORDER_SELECT,
     OrderItemResponse,
     OrderResponse,
     map_order_head,
@@ -33,28 +34,6 @@ class GetOrdersQuery:
 class GetOrdersQueryHandler:
     _COUNT_SQL = """
         SELECT COUNT(*)::int AS cnt
-        FROM orders.orders o
-    """
-    _HEADS_SQL = """
-        SELECT
-            o.id,
-            o.order_number,
-            o.customer_id,
-            o.customer_name,
-            o.customer_email,
-            o.shipping_street,
-            o.shipping_city,
-            o.shipping_country,
-            o.shipping_postal_code,
-            o.currency,
-            o.total_amount,
-            o.status,
-            o.carrier,
-            o.tracking_code,
-            o.rejection_reason,
-            o.cancellation_reason,
-            o.created_at_utc,
-            o.updated_at_utc
         FROM orders.orders o
     """
     _PAGE_SQL = """
@@ -110,7 +89,7 @@ class GetOrdersQueryHandler:
             if search is None:
                 total, heads = await self._db.fetch_page(
                     (self._COUNT_SQL + where, filter_params),
-                    (self._HEADS_SQL + where + self._PAGE_SQL, (*filter_params, page_size, offset)),
+                    (ORDER_SELECT + where + self._PAGE_SQL, (*filter_params, page_size, offset)),
                 )
             else:
                 [found] = await self._db.fetch_all(
@@ -118,7 +97,7 @@ class GetOrdersQueryHandler:
                 )
                 total = found["total"]
                 heads = await self._db.fetch_all(
-                    self._HEADS_SQL + "WHERE o.id = ANY(%s)" + self._PAGE_SQL, (found["ids"], page_size, 0)
+                    ORDER_SELECT + "WHERE o.id = ANY(%s)" + self._PAGE_SQL, (found["ids"], page_size, 0)
                 )
             if not heads:
                 return Result.success(PagedList(items=[], page=page, page_size=page_size, total_count=total))

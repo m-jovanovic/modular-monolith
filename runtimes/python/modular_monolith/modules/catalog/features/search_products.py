@@ -10,6 +10,7 @@ from modular_monolith.common.database import PostgresQueryExecutor, Query, where
 from modular_monolith.common.kernel import PagedList, normalize_paging
 from modular_monolith.common.web import ExactJSONResponse, QueryText
 from modular_monolith.modules.catalog.features.get_product_by_id import (
+    PRODUCT_SELECT,
     ProductResponse,
     serialize_product,
 )
@@ -30,20 +31,7 @@ class SearchProductsQueryHandler:
         FROM catalog.products p
     """
     # The page is chosen before the category names are joined, so only its own rows are joined.
-    _ITEMS_SQL = """
-        SELECT
-            p.id,
-            p.category_id,
-            c.name AS category_name,
-            p.sku,
-            p.name,
-            p.description,
-            p.unit_price,
-            p.currency,
-            p.weight_grams,
-            p.status,
-            p.created_at_utc,
-            p.updated_at_utc
+    _ITEMS_SQL = PRODUCT_SELECT + """
         FROM (
             SELECT *
             FROM catalog.products p

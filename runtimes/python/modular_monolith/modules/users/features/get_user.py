@@ -28,6 +28,18 @@ class UserResponse:
     roles: list[str]
 
 
+def map_user(rows: list[dict[str, Any]]) -> UserResponse:
+    head = rows[0]
+    return UserResponse(
+        id=head["id"],
+        email=head["email"],
+        first_name=head["first_name"],
+        last_name=head["last_name"],
+        is_active=bool(head["is_active"]),
+        created_at_utc=head["created_at_utc"],
+        roles=sorted({str(r["role_name"]) for r in rows if r["role_name"]}),
+    )
+
 class GetUserQueryHandler:
     _SQL = """
         SELECT
@@ -50,19 +62,7 @@ class GetUserQueryHandler:
         rows = await self._db.fetch_all(self._SQL, (user_id,))
         if not rows:
             return Result.failure(UserErrors.not_found(user_id))
-        head = rows[0]
-        roles = sorted({str(r["role_name"]) for r in rows if r["role_name"]})
-        return Result.success(
-            UserResponse(
-                id=head["id"],
-                email=head["email"],
-                first_name=head["first_name"],
-                last_name=head["last_name"],
-                is_active=bool(head["is_active"]),
-                created_at_utc=head["created_at_utc"],
-                roles=roles,
-            )
-        )
+        return Result.success(map_user(rows))
 
 
 def register_get_current_user_endpoint(
