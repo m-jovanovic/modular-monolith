@@ -1,5 +1,6 @@
 package io.modularmonolith.integration;
 
+import io.modularmonolith.TestDatabase;
 import io.modularmonolith.api.ModularMonolithApplication;
 import io.modularmonolith.api.WorkspaceBootstrap;
 import io.modularmonolith.common.AppEnvironmentConfig;
@@ -101,6 +102,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
@@ -115,6 +117,7 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.springframework.test.web.servlet.client.ExchangeResult;
 import org.springframework.test.web.servlet.client.RestTestClient;
@@ -128,7 +131,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-@ExtendWith(DatabaseConfiguredCondition.class)
+@EnabledIfEnvironmentVariable(named = "APP_TEST_DATABASE_URL", matches = ".*\\S.*")
 @SpringBootTest(classes = ModularMonolithApplication.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @AutoConfigureRestTestClient
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -179,8 +182,12 @@ class FullStackIntegrationTests {
     @Autowired
     private ShipmentsModule shipmentsFacade;
 
-    @Autowired
+    @TestBean(enforceOverride = true)
     private AppEnvironmentConfig appConfig;
+
+    static AppEnvironmentConfig appConfig() {
+        return TestDatabase.config(System.getenv());
+    }
 
     @Test
     @Order(1)

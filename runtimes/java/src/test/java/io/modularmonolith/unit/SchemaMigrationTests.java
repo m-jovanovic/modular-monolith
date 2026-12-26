@@ -1,5 +1,6 @@
 package io.modularmonolith.unit;
 
+import io.modularmonolith.TestDatabase;
 import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.ModuleSchemaScript;
 import java.io.IOException;
@@ -67,6 +68,26 @@ class SchemaMigrationTests {
     }
 
     @Test
+    void testsRequireAnExplicitTargetAndRejectConflictingApplicationSettings() {
+        String testUrl = "postgres://tester:password@test_db:5433/isolated";
+        Map<String, String> env = new HashMap<>(Map.of(
+                "ASPNETCORE_ENVIRONMENT", "Development",
+                "SPRING_DATASOURCE_URL", "jdbc:postgresql://db:5433/application"));
+        for (String invalid : List.of("", " ", "invalid", "postgres://db", "postgres:///isolated", "postgres://bad host/db")) {
+            env.put("APP_TEST_DATABASE_URL", invalid);
+            assertThrows(IllegalStateException.class, () -> TestDatabase.config(env));
+        }
+        env.put("APP_TEST_DATABASE_URL", testUrl);
+        assertEquals(AppEnvironmentConfig.parseDatabaseConnection(testUrl, null), TestDatabase.config(env).database());
+
+        env.put("DATABASE_URL", "postgres://admin:password@db:5433/application");
+        IllegalStateException conflict = assertThrows(IllegalStateException.class, () -> TestDatabase.config(env));
+        assertTrue(conflict.getMessage().contains("DATABASE_URL conflicts with APP_TEST_DATABASE_URL"));
+        env.put("DATABASE_URL", testUrl);
+        assertEquals(AppEnvironmentConfig.parseDatabaseConnection(testUrl, null), TestDatabase.config(env).database());
+    }
+
+    @Test
     void filesMustBeNumberedFrom0002WithoutGaps() {
         Map.of(
                 "0003_b.sql", List.of("0003_b.sql"),
@@ -91,21 +112,22 @@ class SchemaMigrationTests {
     }
 
     @Nested
-    @EnabledIfEnvironmentVariable(named = "APP_TEST_DATABASE_URL", matches = ".+")
+    @EnabledIfEnvironmentVariable(named = "APP_TEST_DATABASE_URL", matches = ".*\\S.*")
     class OnPostgres {
         private JdbcTemplate jdbc;
 
         @BeforeEach
         void connect() {
-            AppEnvironmentConfig.DatabaseConnectionSpec db =
-                    AppEnvironmentConfig.parseDatabaseConnection(System.getenv("APP_TEST_DATABASE_URL"), null);
+            AppEnvironmentConfig.DatabaseConnectionSpec db = TestDatabase.config(System.getenv()).database();
             jdbc = new JdbcTemplate(new DriverManagerDataSource(db.jdbcUrl(), db.username(), db.password()));
             dropSchema();
         }
 
         @AfterEach
         void dropSchema() {
-            jdbc.execute("DROP SCHEMA IF EXISTS migration_test CASCADE");
+            if (jdbc != null) {
+                jdbc.execute("DROP SCHEMA IF EXISTS migration_test CASCADE");
+            }
         }
 
         private String applied() {
