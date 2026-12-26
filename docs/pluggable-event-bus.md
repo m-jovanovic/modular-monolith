@@ -79,7 +79,8 @@ The topology is identical in every runtime, so a module extracted into a separat
 | Dead letter | Queue `<subscription>.dead-letter`, bound to the direct exchange `integration-events.dead-letter` |
 | Message | camelCase JSON body, `message_id` = event id, `type` = topic, persistent, `traceparent` header |
 
-- Publishing waits for the broker's publisher confirm, so the outbox marks a row processed only once RabbitMQ has it.
+- The outbox waits for a publisher confirm. If the application has subscribers for a topic and RabbitMQ routes the message to zero queues, the publish fails and the row stays eligible for retry. This check cannot detect one missing binding when another queue still accepts the message. Topics with no registered subscribers can still be published.
+- Redrive requires a route to the subscription's own queue. If that queue disappears during the move, the broker returns the copy and the original stays in the dead-letter queue.
 - Consumers run with prefetch `EventBus__ConsumerConcurrency` (default `4`), handle that many deliveries of a queue at the same time and ack each one only after its inbox transaction commits. After `EventBus__MaxDeliveryAttempts` failed in-process attempts the message is rejected into its dead-letter queue.
 - The process also records each dead letter in the same list as the in-memory bus, so `GET /api/system/event-bus/dead-letters` and the replay endpoint work for both transports. A replay runs the subscription handler again (through the inbox, so it stays idempotent). The message also stays in its RabbitMQ dead-letter queue until someone [moves it back](#5-recovering-failed-events).
 
