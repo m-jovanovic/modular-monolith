@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Gradle comes with the image, so the repository needs no wrapper jar.
-FROM gradle:9.8.1-jdk27 AS build
+FROM gradle:9.9.4-jdk27 AS build
 WORKDIR /src
 
 # Building an empty program first puts the dependencies, the plugins and the compiler in a layer that a source change
