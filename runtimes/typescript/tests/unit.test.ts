@@ -35,7 +35,7 @@ import { OtlpHttpExporter } from "../src/common/otel.js";
 import { HTTP_DURATION_BOUNDS, MetricNames, Metrics } from "../src/common/metrics.js";
 import { logger } from "../src/common/logger.js";
 import { type AppHttpEnv, MAX_REQUEST_BODY_BYTES, parseJsonBody, problemResponse, requestBodyLimit, requirePermission, resultProblemResponse, toProblemDetails } from "../src/common/web/api-results.js";
-import { createPgPool, DATABASE_CONNECTION_TIMEOUT_MS, isUniqueViolation, pgSslOptions, requireConnectionsPerModule } from "../src/common/database.js";
+import { createPgPool, DATABASE_CONNECTION_TIMEOUT_MS, isUniqueViolation, pgSslOptions, requireConnectionsPerModule, waitForDatabase } from "../src/common/database.js";
 import { validateLoginUser } from "../src/modules/users/features/login-user.js";
 import { validateRegisterUser } from "../src/modules/users/features/register-user.js";
 import { validateCreateProduct } from "../src/modules/catalog/features/create-product.js";
@@ -2598,6 +2598,35 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
       ["Email.MaxLength"],
     );
     assert.ok(performance.now() - started < 500, "a long email must not take a quadratic scan");
+  });
+
+  it("waits for a database that is not up yet, but not for one that refuses the login", async () => {
+    const refused = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+    const databaseError = (code: string): Error => Object.assign(new pg.DatabaseError("refused", 0, "error"), { code });
+    const answering = (...errors: Error[]): { pool: pg.Pool; attempts: () => number } => {
+      let attempts = 0;
+      const query = async (): Promise<unknown> => {
+        const error = errors[attempts++];
+        if (error) throw error;
+        return { rows: [] };
+      };
+      return { pool: { query } as unknown as pg.Pool, attempts: () => attempts };
+    };
+
+    const late = answering(refused, databaseError("57P03"));
+    await waitForDatabase(late.pool);
+    assert.equal(late.attempts(), 3);
+
+    const wrongPassword = answering(databaseError("28P01"));
+    await assert.rejects(waitForDatabase(wrongPassword.pool), { code: "28P01" });
+    assert.equal(wrongPassword.attempts(), 1);
+
+    const never = createPgPool({ host: "127.0.0.1", port: 1, database: "unused", user: "unused" }, 1);
+    try {
+      await assert.rejects(waitForDatabase(never, 100), { code: "ECONNREFUSED" });
+    } finally {
+      await never.end();
+    }
   });
 
   it("logs a lost connection on the pool and on a connected client instead of crashing", async () => {

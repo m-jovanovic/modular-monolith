@@ -77,6 +77,11 @@ public class CommonInfrastructureConfiguration {
         hc.setMaximumPoolSize(64);
         hc.setMinimumIdle(4);
         hc.setPoolName("AppHikariPool");
+        // The API and PostgreSQL can start at the same time: try again for this long before the start fails. The image
+        // build starts the application without a database, and its Hikari file turns this off with a negative value.
+        if (hc.getInitializationFailTimeout() >= 0) {
+            hc.setInitializationFailTimeout(20_000);
+        }
         return new HikariDataSource(hc);
     }
 
