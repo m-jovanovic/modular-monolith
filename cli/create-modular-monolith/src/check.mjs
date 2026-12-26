@@ -358,10 +358,6 @@ function targetOfSegments(instancesByKey, partsByKey, anchors, segments) {
 
 const startsWithAny = (prefixes, rest) => prefixes.some((pp) => pp.every((seg, k) => rest[k] === seg));
 
-function isPublic(manifest, target) {
-  return startsWithAny(manifest.publicParts, target.rest);
-}
-
 // ---------------------------------------------------------------------------
 // SQL rules
 // ---------------------------------------------------------------------------
@@ -506,7 +502,7 @@ export function runCheck({ manifestPath }) {
       const from = owner?.instance.module;
       const to = target.instance.module;
       if (from && from.key === to.key) continue;
-      const publicTarget = isPublic(manifest, target);
+      const publicTarget = startsWithAny(manifest.publicParts, target.rest);
       const key = `${ref.line}:${to.key}:${target.part}:${publicTarget}`;
       if (seen.has(key)) continue;
       seen.add(key);

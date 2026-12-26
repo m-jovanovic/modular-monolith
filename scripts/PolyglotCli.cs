@@ -6,20 +6,19 @@ using System.Text;
 using System.Text.RegularExpressions;
 
 string repoRoot = FindRepoRoot();
-string[] cmdArgs = args;
 
-if (cmdArgs.Length == 0 || cmdArgs[0] is "help" or "--help" or "-h")
+if (args.Length == 0 || args[0] is "help" or "--help" or "-h")
 {
     PrintHelp();
     return 0;
 }
 
-return cmdArgs[0].ToLowerInvariant() switch
+return args[0].ToLowerInvariant() switch
 {
     "list" => ListRuntimes(repoRoot),
-    "audit-sql" => AuditSqlAcrossRuntimes(repoRoot, ParseOption(cmdArgs, "--runtime") ?? "all"),
-    "scaffold" => ScaffoldPolyglotModule(repoRoot, cmdArgs),
-    _ => UnknownCommand(cmdArgs[0])
+    "audit-sql" => AuditSqlAcrossRuntimes(repoRoot, ParseOption(args, "--runtime") ?? "all"),
+    "scaffold" => ScaffoldPolyglotModule(repoRoot, args),
+    _ => UnknownCommand(args[0])
 };
 
 static int ListRuntimes(string root)

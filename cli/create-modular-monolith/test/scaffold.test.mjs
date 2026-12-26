@@ -104,41 +104,23 @@ describe("CLI argument parsing, help, and runCli flows", () => {
     assert.throws(() => parseCliArgs(["dir1", "dir2"]), /Unexpected positional argument 'dir2'/);
   });
 
-  it("rejects unsupported runtime, unsupported oidc-provider, and --oidc-provider with local-jwt", async () => {
-    const output = new PassThrough();
-    await assert.rejects(
-      runCli(["--runtime", "cobol", "--yes"], {
-        input: new PassThrough(),
-        output,
-        env: { NO_COLOR: "1" },
-      }),
-      /Unsupported runtime 'cobol'/,
-    );
-    await assert.rejects(
-      runCli(["--auth", "local-jwt", "--oidc-provider", "keycloak", "--yes"], {
-        input: new PassThrough(),
-        output: new PassThrough(),
-        env: { NO_COLOR: "1" },
-      }),
-      /--oidc-provider can only be used when --auth is 'oidc'/,
-    );
-    await assert.rejects(
-      runCli(["--auth", "oidc", "--oidc-provider", "okta", "--yes"], {
-        input: new PassThrough(),
-        output: new PassThrough(),
-        env: { NO_COLOR: "1" },
-      }),
-      /Unsupported OIDC provider 'okta'/,
-    );
-    await assert.rejects(
-      runCli(["--event-bus", "kafka", "--yes"], {
-        input: new PassThrough(),
-        output: new PassThrough(),
-        env: { NO_COLOR: "1" },
-      }),
-      /Unknown event bus 'kafka'\. Expected one of: in-memory, rabbitmq/,
-    );
-  });
+  for (const [args, error] of [
+    [["--runtime", "cobol"], /Unsupported runtime 'cobol'/],
+    [["--auth", "local-jwt", "--oidc-provider", "keycloak"], /--oidc-provider can only be used when --auth is 'oidc'/],
+    [["--auth", "oidc", "--oidc-provider", "okta"], /Unsupported OIDC provider 'okta'/],
+    [["--event-bus", "kafka"], /Unknown event bus 'kafka'\. Expected one of: in-memory, rabbitmq/],
+  ]) {
+    it(`rejects ${args.join(" ")}`, async () => {
+      await assert.rejects(
+        runCli([...args, "--yes"], {
+          input: new PassThrough(),
+          output: new PassThrough(),
+          env: { NO_COLOR: "1" },
+        }),
+        error,
+      );
+    });
+  }
 
   it("refuses the operations UI for a skeleton, whose API has no commerce routes", async () => {
     const targetDir = path.join(TMP_ROOT, "cli-skeleton-ui");
