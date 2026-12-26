@@ -15,6 +15,7 @@ A behaviour change belongs in all six runtimes unless the task names some of the
 APP_RUNTIME=go docker compose up -d --build          # the whole stack; copy .env.example to .env first
 ```
 
+- While you change Rust code, set `CARGO_PROFILE=dev` for `docker compose up --build`: a rebuild takes seconds instead of minutes, but the API runs slower.
 - The scripts need the .NET 11 SDK for every runtime: the SQL audit and the schema generator are C#.
 - To run the integration tests of the other runtimes without Docker, set `APP_TEST_DATABASE_URL` to an empty PostgreSQL 18 database, with a user that may create databases, and `APP_TEST_RABBITMQ_URL` to a broker.
 

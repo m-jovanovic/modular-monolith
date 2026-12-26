@@ -17,7 +17,9 @@ COPY runtimes/rust/Cargo.toml ./Cargo.toml
 COPY runtimes/rust/Cargo.lock* ./
 COPY runtimes/rust/crates ./crates
 # A checkout can have older timestamps than cached artifacts; recheck workspace crates.
-RUN find crates -type f -exec touch {} + && \
+# The dev profile compiles incrementally, and the cache mount keeps that state between builds. Other profiles ignore it.
+RUN --mount=type=cache,target=/src/runtimes/rust/target/debug/incremental \
+    find crates -type f -exec touch {} + && \
     cargo build --profile "${CARGO_PROFILE}" -p modular-monolith-api && \
     PROFILE_DIR="${CARGO_PROFILE}" && \
     if [ "${PROFILE_DIR}" = "dev" ]; then PROFILE_DIR="debug"; fi && \

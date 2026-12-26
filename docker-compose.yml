@@ -39,7 +39,8 @@ services:
       args:
         # .NET only: verify.sh and CI run the analyzers, so the image build does not repeat them.
         RUN_ANALYZERS: ${RUN_ANALYZERS:-false}
-        # Rust only: "ci" builds in a fraction of the time and runs slower. Keep "release" to measure performance.
+        # Rust only: "dev" rebuilds a source change in seconds instead of minutes, and runs slower. Keep "release" to
+        # measure performance.
         CARGO_PROFILE: ${CARGO_PROFILE:-release}
     container_name: modular-monolith-api
     restart: unless-stopped
