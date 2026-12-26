@@ -57,6 +57,16 @@ MAX_FAILED_LISTED = 100
 RETENTION_BATCH_SIZE = 1000
 RETENTION_INTERVAL_SECONDS = 3600.0
 MIN_RETRY_DELAY_SECONDS = 1.0
+# A worker waits this long for a message, and then leaves it to finish on its own, so one slow subscriber does not
+# hold up the module's other events. While any message is left, something is slow and the wait is short.
+PATIENCE_SECONDS = 1.0
+SHORT_PATIENCE_SECONDS = 0.025
+# Bounds the messages that finish on their own, per module. At the limit the workers wait again.
+MAX_LEFT = 1000
+# No other worker claims a left message during its lease, which is renewed until the message is finished. If the
+# process dies, the message is dispatched again when the lease ends.
+LEASE_SECONDS = 30.0
+LEASE_INTERVAL_SECONDS = 10.0
 
 
 def next_outbox_attempt(attempts: int, age_seconds: float, retry_delay_seconds: float) -> tuple[int, float]:
@@ -103,6 +113,8 @@ class OutboxProcessor:
         )
         self._tasks: list[asyncio.Task[None]] = []
         self._busy = 0
+        # The messages that finish on their own.
+        self._left: set[asyncio.Task[None]] = set()
 
     @property
     def module_name(self) -> str:
@@ -110,7 +122,7 @@ class OutboxProcessor:
 
     @property
     def is_busy(self) -> bool:
-        return self._busy > 0
+        return self._busy > 0 or bool(self._left)
 
     async def start(self) -> None:
         if not self._tasks:
@@ -120,10 +132,11 @@ class OutboxProcessor:
             ]
 
     async def stop(self) -> None:
-        for task in self._tasks:
-            task.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
-        self._tasks.clear()
+        for tasks in (self._tasks, self._left):
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            tasks.clear()
 
     async def process_pending(self) -> None:
         """Dispatches batches until one comes back short: a batch that was not full left nothing due, so
@@ -152,8 +165,10 @@ class OutboxProcessor:
                     self._db.wakeup.wake_idle()
 
                 handled_before = await self._handled_before(conn, rows)
-                outcomes = await self._dispatch_all(rows, handled_before)
+                outcomes, left = await self._dispatch_all(rows, handled_before)
                 await self._complete_batch(conn, outcomes)
+                if left:
+                    await self._lease(conn, left)
                 return len(rows)
         finally:
             self._busy -= 1
@@ -242,20 +257,88 @@ class OutboxProcessor:
 
     async def _dispatch_all(
         self, rows: list[dict[str, Any]], handled_before: dict[Any, set[str]]
-    ) -> list[_DispatchOutcome]:
+    ) -> tuple[list[_DispatchOutcome], list[UUID]]:
         """Starts the messages in claim order with at most `dispatch_concurrency` of them in flight, so 1
-        finishes each message before it starts the next."""
+        finishes each message before it starts the next. Returns the outcomes and the ids of the messages it
+        left."""
         outcomes: list[_DispatchOutcome] = []
+        left: list[UUID] = []
         pending = iter(rows)
 
         async def lane() -> None:
             for row in pending:
-                outcomes.append(await self._dispatch(row, handled_before.get(row["id"], set())))
+                outcome = await self._dispatch_or_leave(row, handled_before.get(row["id"], set()))
+                if outcome is None:
+                    left.append(row["id"])
+                else:
+                    outcomes.append(outcome)
 
         async with asyncio.TaskGroup() as lanes:
             for _ in range(min(len(rows), self._options.dispatch_concurrency)):
                 lanes.create_task(lane())
-        return outcomes
+        return outcomes, left
+
+    async def _dispatch_or_leave(self, row: dict[str, Any], handled_before: set[str]) -> _DispatchOutcome | None:
+        """Dispatches one message and waits for it, but not longer than its patience. A message that takes longer
+        keeps running and writes its own outcome; this returns None. With a `dispatch_concurrency` of 1 the
+        messages are handled in order, so the next one always waits."""
+        if self._options.dispatch_concurrency == 1:
+            return await self._dispatch(row, handled_before)
+        dispatch = asyncio.create_task(self._dispatch(row, handled_before))
+        try:
+            await asyncio.wait({dispatch}, timeout=SHORT_PATIENCE_SECONDS if self._left else PATIENCE_SECONDS)
+            if dispatch.done() or len(self._left) >= MAX_LEFT:
+                return await dispatch
+        except asyncio.CancelledError:
+            dispatch.cancel()
+            await asyncio.gather(dispatch, return_exceptions=True)
+            raise
+        if not self._left:
+            logger.warning(
+                "Outbox message %s (%s) in %s is slow; the outbox continues without waiting for it",
+                row["id"],
+                row["type"],
+                self._db.db_context_name,
+            )
+        finish = asyncio.create_task(self._finish_left(row["id"], dispatch))
+        self._left.add(finish)
+        finish.add_done_callback(self._left.discard)
+        return None
+
+    async def _finish_left(self, message_id: UUID, dispatch: asyncio.Task[_DispatchOutcome]) -> None:
+        """Waits for a message that no batch waits for and writes its outcome. If a write fails, the message is
+        dispatched again when its lease ends."""
+        try:
+            while True:
+                finished, _ = await asyncio.wait({dispatch}, timeout=LEASE_INTERVAL_SECONDS)
+                try:
+                    async with self._db.pool.connection() as conn, conn.transaction():
+                        if finished:
+                            # The batch that claimed the message may still hold its row. The update waits for
+                            # that commit.
+                            await self._complete_batch(conn, [dispatch.result()])
+                        else:
+                            await self._lease(conn, [message_id])
+                except Exception as exc:
+                    logger.error(
+                        "Writing the state of slow outbox message %s in %s failed: %s",
+                        message_id,
+                        self._db.db_context_name,
+                        exc,
+                    )
+                if finished:
+                    return
+        except asyncio.CancelledError:
+            dispatch.cancel()
+            await asyncio.gather(dispatch, return_exceptions=True)
+            raise
+
+    async def _lease(self, conn: Any, message_ids: list[UUID]) -> None:
+        await conn.execute(
+            f"UPDATE {self._messages} SET next_attempt_on_utc = clock_timestamp() + make_interval(secs => %s) "
+            "WHERE id = ANY(%s::uuid[]) AND processed_on_utc IS NULL",
+            (LEASE_SECONDS, message_ids),
+        )
 
     async def _complete_batch(self, conn: Any, outcomes: list[_DispatchOutcome]) -> None:
         """The batch commits or rolls back as one transaction, so what its messages have to write back (the

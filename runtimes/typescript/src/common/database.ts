@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
+import type { Socket } from "node:net";
 import type { PgConnectionOptions, PgSslMode } from "./config.js";
 import { logger } from "./logger.js";
 import "./timestamps.js";
@@ -21,6 +22,12 @@ export const DATABASE_POOL_SIZE = 64;
 
 /** How long a caller waits for a pooled connection (or a new one) before the query fails instead of hanging. */
 export const DATABASE_CONNECTION_TIMEOUT_MS = 15_000;
+
+/**
+ * How long a statement may wait without a byte from PostgreSQL. A server or network that disappears sends no error, and
+ * without a limit the outbox and the event consumers would wait for its answer for a quarter of an hour or longer.
+ */
+export const DATABASE_SILENCE_LIMIT_MS = 60_000;
 
 /**
  * An outbox batch holds one connection while the handlers it publishes to need their own, so each module needs two
@@ -51,7 +58,11 @@ export function pgSslOptions(sslMode: PgSslMode | undefined): pg.PoolConfig["ssl
 }
 
 /** `max` is this process's share of the 64 connections when the runtime runs several worker processes. */
-export function createPgPool(options: PgConnectionOptions, max: number = DATABASE_POOL_SIZE): PgPool {
+export function createPgPool(
+  options: PgConnectionOptions,
+  max: number = DATABASE_POOL_SIZE,
+  silenceLimitMs: number = DATABASE_SILENCE_LIMIT_MS,
+): PgPool {
   const shared = { max, idleTimeoutMillis: 30_000, connectionTimeoutMillis: DATABASE_CONNECTION_TIMEOUT_MS };
   const pool = options.connectionString
     ? new Pool({
@@ -75,11 +86,36 @@ export function createPgPool(options: PgConnectionOptions, max: number = DATABAS
   });
   pool.on("connect", (client) => {
     prepareStatements(client);
+    closeWhenSilent(client);
+    setSilenceLimit(client, silenceLimitMs);
     client.on("error", (err) => {
       logger.error("PostgreSQL connection failed", { "exception.message": err.message });
     });
   });
   return pool;
+}
+
+/** The parts of a node-postgres client that its types leave out. */
+interface ClientInternals {
+  readonly connection?: { readonly stream: Socket };
+  /** False while a statement waits for its answer. */
+  readonly readyForQuery?: boolean;
+}
+
+function closeWhenSilent(client: PgPoolClient): void {
+  const internals = client as unknown as ClientInternals;
+  const socket = internals.connection?.stream;
+  socket?.on("timeout", () => {
+    // A transaction may be silent for as long as its owner works between two statements.
+    if (internals.readyForQuery === false) {
+      socket.destroy(new Error("PostgreSQL did not answer in time, so its connection was closed."));
+    }
+  });
+}
+
+/** Sets how long the client's statements may wait without a byte from PostgreSQL; 0 for as long as they take. */
+export function setSilenceLimit(client: PgPoolClient, limitMs: number = DATABASE_SILENCE_LIMIT_MS): void {
+  (client as unknown as ClientInternals).connection?.stream.setTimeout(limitMs);
 }
 
 /**

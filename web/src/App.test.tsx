@@ -102,6 +102,76 @@ describe('workspace account and navigation', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('asks for a new sign-in when the session has ended and keeps the open form and its values', async () => {
+    let valid = 'first-token';
+    const created: string[] = [];
+    const requests = installFetchMock((url, init) => {
+      const authorization = (init?.headers as Record<string, string>).Authorization;
+      if (url === '/api/users/login') {
+        valid = 'second-token';
+        return jsonResponse({ ...ADMIN_SESSION, accessToken: valid });
+      }
+      if (authorization && authorization !== 'Bearer ' + valid) return new Response(null, { status: 401 });
+      if (url === '/api/catalog/categories' && init?.method === 'POST') {
+        created.push(String(init.body));
+        return jsonResponse({ categoryId: 'cat-new' }, 201);
+      }
+      return undefined;
+    });
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ ...ADMIN_SESSION, accessToken: valid }));
+    await boot();
+    visit('catalog');
+    fireEvent.click(await screen.findByRole('button', { name: 'New category' }));
+    const form = within(screen.getByRole('dialog', { name: 'New category' }));
+    fireEvent.change(form.getByLabelText('Category name'), { target: { value: 'Cooling' } });
+    fireEvent.change(form.getByLabelText('Slug'), { target: { value: 'cooling' } });
+    fireEvent.change(form.getByLabelText('Description'), { target: { value: 'Fans and pumps' } });
+    valid = 'none';
+    fireEvent.click(form.getByRole('button', { name: 'Create category' }));
+    expect(await form.findByRole('alert')).toHaveTextContent('Your session has expired. Sign in and try again.');
+
+    // Closing the sign-in leaves the form usable, and the next attempt asks again.
+    const account = () => within(screen.getByRole('dialog', { name: 'Workspace account' }));
+    expect(account().getByRole('alert')).toHaveTextContent('Your session has expired. Sign in again.');
+    fireEvent.click(account().getByRole('button', { name: 'Close dialog' }));
+    fireEvent.click(form.getByRole('button', { name: 'Create category' }));
+    await screen.findByRole('dialog', { name: 'Workspace account' });
+
+    const reads = () => requests.mock.calls.filter(([url]) => String(url).startsWith('/api/catalog/products?')).length;
+    const before = reads();
+    fireEvent.change(account().getByLabelText('Email'), { target: { value: ADMIN_SESSION.email } });
+    fireEvent.change(account().getByLabelText('Password'), { target: { value: 'EnteredPassword' } });
+    fireEvent.click(account().getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Workspace account' })).toBeNull());
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    expect(form.getByLabelText('Category name')).toHaveValue('Cooling');
+    fireEvent.click(form.getByRole('button', { name: 'Create category' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(created).toHaveLength(1);
+    expect(JSON.parse(created[0])).toMatchObject({ name: 'Cooling', slug: 'cooling' });
+
+    // The message is gone with the session it was about.
+    fireEvent.click(screen.getByRole('button', { name: /Elena Vance/ }));
+    expect(account().queryByRole('alert')).toBeNull();
+  });
+
+  it('ignores a refused request of an account that is no longer signed in', async () => {
+    let answer: (response: Response) => void = () => {};
+    installFetchMock((url, init) =>
+      url === '/api/inventory/overview' &&
+      (init?.headers as Record<string, string>).Authorization === 'Bearer old-token'
+        ? new Promise<Response>((resolve) => (answer = resolve))
+        : undefined
+    );
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ ...ADMIN_SESSION, accessToken: 'old-token' }));
+    await boot();
+    fireEvent.click(screen.getByRole('button', { name: /Elena Vance/ }));
+    click('Switch account');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await act(async () => answer(new Response(null, { status: 401 })));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('opens as a guest unless automatic demo sign-in was explicitly enabled', async () => {
     vi.stubEnv('VITE_DEMO_AUTO_LOGIN', '');
     const requests = installFetchMock();

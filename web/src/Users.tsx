@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { api, roleNames, type UserProfile } from './api';
 import {
   ActionForm,
@@ -18,6 +18,32 @@ import { latest, shown, typingPause, useList } from './workspace';
 
 const fullName = (user: UserProfile) => user.firstName + ' ' + user.lastName;
 const statusOf = (user: UserProfile) => (user.isActive ? 'Active' : 'Deactivated');
+
+const UserRow = memo(function UserRow({
+  user: u,
+  open
+}: {
+  user: UserProfile;
+  open: (u: UserProfile) => void;
+}) {
+  return (
+    <tr>
+      <td>
+        <button className="product-cell" onClick={() => open(u)}>
+          <span>
+            <strong>{fullName(u)}</strong>
+            <small>{u.email}</small>
+          </span>
+        </button>
+      </td>
+      <td>
+        <Badge status={statusOf(u)} />
+      </td>
+      <td>{words(u.roles.join(', '))}</td>
+      <td>{date(u.createdAtUtc)}</td>
+    </tr>
+  );
+});
 
 export default function Users({ version, token, userId, done }: ScreenProps & { userId: string }) {
   const [active, setActive] = useState<UserProfile | null>(null);
@@ -69,21 +95,7 @@ export default function Users({ version, token, userId, done }: ScreenProps & { 
             </thead>
             <tbody>
               {users.map((u) => (
-                <tr key={u.id}>
-                  <td>
-                    <button className="product-cell" onClick={() => setActive(u)}>
-                      <span>
-                        <strong>{fullName(u)}</strong>
-                        <small>{u.email}</small>
-                      </span>
-                    </button>
-                  </td>
-                  <td>
-                    <Badge status={statusOf(u)} />
-                  </td>
-                  <td>{words(u.roles.join(', '))}</td>
-                  <td>{date(u.createdAtUtc)}</td>
-                </tr>
+                <UserRow key={u.id} user={u} open={setActive} />
               ))}
             </tbody>
           </table>

@@ -44,6 +44,12 @@ async function open(page: string, override: Parameters<typeof installFetchMock>[
   return requests;
 }
 
+function visit(page: string) {
+  act(() => {
+    window.history.replaceState(null, '', '#' + page);
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+  });
+}
 const pageOf = (url: unknown) => new URL(String(url), 'http://localhost').searchParams.get('page');
 const orderPages = (requests: Requests) =>
   requests.mock.calls
@@ -149,6 +155,58 @@ describe('long lists', () => {
     await slow.open();
     expect(screen.getByRole('button', { name: 'ORD-2' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'ORD-1' })).toBeNull();
+  });
+
+  it('shows the first page of a visited list at once and reads it again', async () => {
+    const all = orders(120);
+    const slow = gate();
+    let visits = 0;
+    const requests = await open('orders', (url) => {
+      if (!url.startsWith('/api/orders?')) return undefined;
+      const answer = pagedResponse(url, all);
+      return ++visits > 2 ? slow.pass().then(() => pagedResponse(url, orders(3))) : answer;
+    });
+    click('Load more');
+    await screen.findByText('100 of 120 sales orders');
+    visit('catalog');
+    await screen.findByText(/ products$/);
+    visit('orders');
+    expect(screen.getByText('50 of 120 sales orders')).toBeVisible();
+    await slow.open();
+    expect(await screen.findByText('3 of 3 sales orders')).toBeVisible();
+    expect(orderPages(requests)).toEqual(['1', '2', '1']);
+  });
+
+  it('never keeps the lists of one account for the next', async () => {
+    const slow = gate();
+    let signedIn = 0;
+    await open('orders', (url) => {
+      if (url === '/api/users/login') signedIn++;
+      if (!url.startsWith('/api/orders?')) return undefined;
+      return signedIn ? slow.pass().then(() => pagedResponse(url, [])) : pagedResponse(url, orders(5));
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Elena Vance/ }));
+    fireEvent.click(await screen.findByText('Sample accounts'));
+    fireEvent.change(screen.getByLabelText('Account'), { target: { value: 'customer@example.com' } });
+    click('Switch account');
+    await screen.findByRole('button', { name: /Liam OConnor/ });
+    expect(screen.queryByRole('button', { name: 'ORD-1' })).toBeNull();
+    expect(screen.getByText('Loading sales orders…')).toBeVisible();
+    await slow.open();
+  });
+
+  it('reads a failed list again when the connection returns', async () => {
+    let down = false;
+    await open('orders', (url) =>
+      down && url.startsWith('/api/shipments?') ? Promise.reject(new TypeError('offline')) : undefined
+    );
+    down = true;
+    visit('shipments');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load shipments.');
+    down = false;
+    act(() => void window.dispatchEvent(new Event('online')));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(await screen.findByRole('table')).toBeVisible();
   });
 
   it('never says that nothing matches while a new filter is loading or has failed', async () => {

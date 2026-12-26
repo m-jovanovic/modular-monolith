@@ -280,8 +280,10 @@ async function request<T>(
   });
 
   if (!response.ok) {
-    if (response.status === 401 && token)
+    if (response.status === 401 && token) {
       window.dispatchEvent(new CustomEvent(sessionRejected, { detail: token }));
+      throw new ApiError('Your session has expired. Sign in and try again.', response.status, undefined);
+    }
     let message = `HTTP ${response.status}`;
     let problem;
     try {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createSign, generateKeyPairSync } from "node:crypto";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { type AppRuntimeInstance, bootstrapModularMonolithApp } from "../src/api/app.js";
@@ -10,7 +10,7 @@ import { getSpanExporter, setSpanExporter } from "../src/common/telemetry.js";
 import { Money, newUuid } from "../src/common/domain/index.js";
 import { HmacJwtProvider } from "../src/common/auth/jwt.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
-import { createPgPool, type PgPool, type PgPoolClient, runInSchemaTransaction, verifyZeroPublicSchemaTables } from "../src/common/database.js";
+import { createPgPool, type PgPool, type PgPoolClient, runInSchemaTransaction, setSilenceLimit, verifyZeroPublicSchemaTables } from "../src/common/database.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
 import type { IDomainEvent } from "../src/common/domain/index.js";
 import { listFailedOutboxMessages, ModuleOutboxProcessor, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal, retryFailedOutboxMessage } from "../src/common/outbox/outbox.js";
@@ -265,6 +265,47 @@ describe(
     after(async () => {
       if (runtime) {
         await runtime.shutdown();
+      }
+    });
+
+    it("closes a connection whose statement gets no answer, but not a silent transaction or a migration", async () => {
+      const url = new URL(TEST_DATABASE_URL);
+      const { hostname, port } = url;
+      let forwarding = true;
+      const proxy = net.createServer((client) => {
+        const server = net.connect(Number(port || 5432), hostname);
+        client.on("data", (bytes) => forwarding && server.write(bytes));
+        server.on("data", (bytes) => forwarding && client.write(bytes));
+        client.on("error", () => undefined).on("close", () => server.destroy());
+        server.on("error", () => undefined).on("close", () => client.destroy());
+      });
+      await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+      url.hostname = "127.0.0.1";
+      url.port = String((proxy.address() as AddressInfo).port);
+      const pool = createPgPool({ connectionString: url.href }, 3, 300);
+      try {
+        await runInSchemaTransaction(pool, "users", async ({ client }) => {
+          await delay(700);
+          assert.equal((await client.query("SELECT 1 AS one")).rows[0].one, 1);
+        });
+        const migration = await pool.connect();
+        setSilenceLimit(migration, 0);
+        await migration.query("SELECT pg_sleep(0.7)");
+        setSilenceLimit(migration, 300);
+        migration.release();
+
+        forwarding = false;
+        const started = performance.now();
+        await assert.rejects(
+          runInSchemaTransaction(pool, "users", ({ client }) => client.query("SELECT 1")),
+          /PostgreSQL did not answer in time/,
+        );
+        assert.ok(performance.now() - started < 5_000);
+        forwarding = true;
+        assert.equal((await pool.query("SELECT 1 AS one")).rows[0].one, 1);
+      } finally {
+        await pool.end();
+        proxy.close();
       }
     });
 
@@ -3471,6 +3512,62 @@ describe(
       }
     });
 
+    it("slow messages do not hold up the outbox and finish on their own", async () => {
+      // The slow ones take every slot of the only worker.
+      const slow = 2;
+      const failing = 1;
+      const messages = 60;
+      const calls = new Map<number, number>();
+      const release = gate();
+      const signal = new ProbeSignal(1);
+      const processor = probeProcessor(
+        signal,
+        async (ev) => {
+          const call = (calls.get(ev.seq) ?? 0) + 1;
+          calls.set(ev.seq, call);
+          if (ev.seq < slow && call === 1) {
+            await release.promise;
+            if (ev.seq === failing) {
+              throw new Error("slow and failing");
+            }
+          }
+        },
+        slow,
+      );
+
+      processor.start(1);
+      try {
+        await within(signal.allIdle.promise, "the worker to go idle on the empty outbox");
+        const ids = await insertProbeMessages(messages);
+        const until = async (condition: string, expected: number): Promise<void> => {
+          for (const deadline = Date.now() + 20_000; ; await delay(20)) {
+            const res = await pool.query<{ n: number }>(
+              `SELECT COUNT(*)::int AS n FROM ${SCHEMA}.outbox_messages WHERE id = ANY($1::uuid[]) AND ${condition}`,
+              [ids],
+            );
+            if (res.rows[0]?.n === expected) {
+              return;
+            }
+            assert.ok(Date.now() < deadline, `expected ${expected} messages with ${condition}, got ${res.rows[0]?.n}`);
+            signal.pulse();
+          }
+        };
+        await until("processed_on_utc IS NOT NULL", messages - slow);
+        // They are not done and have not failed, and no other worker claims them meanwhile.
+        await until("processed_on_utc IS NULL AND attempt_count = 0 AND next_attempt_on_utc > now() + interval '5 seconds'", slow);
+
+        release.open();
+        await until("processed_on_utc IS NOT NULL", messages);
+        await until("attempt_count = 1", 1);
+        for (let seq = 0; seq < messages; seq++) {
+          assert.equal(calls.get(seq), seq === failing ? 2 : 1, `calls for message ${seq}`);
+        }
+      } finally {
+        release.open();
+        await processor.stop();
+      }
+    });
+
     it("a retried message skips the handlers that already ran", async () => {
       const ran: string[] = [];
       const serializer = new OutboxSerializerRegistry();
@@ -3594,8 +3691,9 @@ describe(
           async handle(ev: ProbeIntegrationEvent) {
             inFlight += 1;
             maxInFlight = Math.max(maxInFlight, inFlight);
-            // A database round trip gives a later delivery every chance to overtake this one.
-            await pool.query("SELECT 1");
+            // A database round trip gives a later delivery every chance to overtake this one. The first takes longer
+            // than a worker's patience: the others still wait.
+            await pool.query("SELECT pg_sleep($1)", [ev.seq === 0 ? 1.2 : 0]);
             handled.push(ev.seq);
             inFlight -= 1;
             if (handled.length === messages) {

@@ -382,17 +382,40 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
 {
     private const int BatchSize = 25;
     private const int FallbackPollSeconds = 2;
+
+    /// <summary>
+    /// A worker waits this long for a message, and then leaves it to finish on its own, so one slow subscriber does
+    /// not hold up the module's other events. While any message is left, something is slow and the wait is short.
+    /// </summary>
+    private const int PatienceMs = 1000;
+    private const int ShortPatienceMs = 25;
+
+    /// <summary>Bounds the messages that finish on their own, per module. At the limit the workers wait again.</summary>
+    private const int MaxLeft = 1000;
+
+    /// <summary>
+    /// No other worker claims a left message during its lease, which is renewed until the message is finished. If
+    /// the process dies, the message is dispatched again when the lease ends.
+    /// </summary>
+    private const int LeaseSeconds = 30;
+    private const int LeaseIntervalMs = 10_000;
+
     private readonly OutboxOptions _options = options.Value;
     private readonly int _dispatchConcurrency = eventBusOptions.Value.EffectiveConsumerConcurrency;
     private readonly string _schema = modules.FirstOrDefault(m => m.DbContextType == typeof(TDbContext))?.SchemaName
         ?? throw new InvalidOperationException($"{typeof(TDbContext).Name} is not a registered module.");
     private DateTime _nextPurgeUtc = DateTime.MinValue;
 
+    /// <summary>The number of messages that finish on their own.</summary>
+    private int _left;
+
     private string ClaimSql => field ??= ModuleSql.ClaimOutboxBatch(_schema, BatchSize);
 
     private string ConsumersSql => field ??= ModuleSql.OutboxConsumersOf(_schema);
 
     private string CompleteBatchSql => field ??= ModuleSql.CompleteOutboxBatch(_schema);
+
+    private string LeaseSql => field ??= ModuleSql.LeaseOutbox(_schema);
 
     private string FailedSql => field ??= ModuleSql.MarkOutboxFailed(_schema);
 
@@ -498,13 +521,18 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
                     }
 
                     ILookup<Guid, string> alreadyHandled = await GetAlreadyHandledAsync(session, messages, cancellationToken);
-                    DispatchOutcome[] outcomes = new DispatchOutcome[count];
+                    DispatchOutcome?[] outcomes = new DispatchOutcome?[count];
                     await Parallel.ForEachAsync(
                         Enumerable.Range(0, count),
                         new ParallelOptions { MaxDegreeOfParallelism = _dispatchConcurrency, CancellationToken = cancellationToken },
-                        async (index, token) => outcomes[index] = await DispatchAsync(messages[index], alreadyHandled, token));
+                        async (index, _) => outcomes[index] = await DispatchOrLeaveAsync(messages[index], alreadyHandled, cancellationToken));
 
-                    await CompleteBatchAsync(session, outcomes, cancellationToken);
+                    await CompleteBatchAsync(session, [.. outcomes.OfType<DispatchOutcome>()], cancellationToken);
+                    Guid[] left = [.. messages.Where((_, index) => outcomes[index] is null).Select(m => m.Id)];
+                    if (left.Length > 0)
+                    {
+                        await LeaseAsync(session, left, cancellationToken);
+                    }
                 },
                 cancellationToken);
 
@@ -515,6 +543,104 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
             activityTracker.ExitBatch();
         }
     }
+
+    /// <summary>
+    /// Dispatches one message and waits for it, but not longer than its patience. A message that takes longer keeps
+    /// running and writes its own outcome; this returns null. With one consumer per subscription the messages are
+    /// handled in order, so the next one always waits.
+    /// </summary>
+    private async Task<DispatchOutcome?> DispatchOrLeaveAsync(
+        OutboxMessage message,
+        ILookup<Guid, string> alreadyHandled,
+        CancellationToken cancellationToken)
+    {
+        Task<DispatchOutcome> dispatch = DispatchAsync(message, alreadyHandled, cancellationToken);
+        if (_dispatchConcurrency == 1)
+        {
+            return await dispatch;
+        }
+
+        try
+        {
+            int patienceMs = Volatile.Read(ref _left) > 0 ? ShortPatienceMs : PatienceMs;
+            return await dispatch.WaitAsync(TimeSpan.FromMilliseconds(patienceMs), cancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            // Still being handled.
+        }
+
+        int left = Interlocked.Increment(ref _left);
+        if (left > MaxLeft)
+        {
+            Interlocked.Decrement(ref _left);
+            return await dispatch;
+        }
+
+        if (left == 1)
+        {
+            logger.LogWarning(
+                "Outbox message {MessageId} ({MessageType}) in {DbContextName} is slow; the outbox continues without waiting for it.",
+                message.Id,
+                message.Type,
+                typeof(TDbContext).Name);
+        }
+
+        activityTracker.EnterBatch();
+        _ = FinishLeftAsync(message.Id, dispatch, cancellationToken);
+        return null;
+    }
+
+    /// <summary>
+    /// Waits for a message that no batch waits for and writes its outcome. If a write fails, the message is
+    /// dispatched again when its lease ends.
+    /// </summary>
+    private async Task FinishLeftAsync(Guid messageId, Task<DispatchOutcome> dispatch, CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (true)
+            {
+                bool finished = await Task.WhenAny(dispatch, Task.Delay(LeaseIntervalMs, cancellationToken)) == dispatch;
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    await using AsyncServiceScope scope = scopeFactory.CreateAsyncScope();
+                    DbSession session = scope.ServiceProvider.GetRequiredService<DbSession>();
+                    if (!finished)
+                    {
+                        await LeaseAsync(session, [messageId], cancellationToken);
+                        continue;
+                    }
+
+                    // The batch that claimed the message may still hold its row. The update waits for that commit.
+                    DispatchOutcome outcome = await dispatch;
+                    await session.InTransactionAsync(() => CompleteBatchAsync(session, [outcome], cancellationToken), cancellationToken);
+                    return;
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    logger.LogError(ex, "Writing the state of slow outbox message {MessageId} in {DbContextName} failed.", messageId, typeof(TDbContext).Name);
+                    if (finished)
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
+        {
+            // The process stops. The message is dispatched again when its lease ends.
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _left);
+            activityTracker.ExitBatch();
+        }
+    }
+
+    private Task<int> LeaseAsync(DbSession session, Guid[] ids, CancellationToken cancellationToken) =>
+        session.ExecuteAsync(LeaseSql, new { LeaseSeconds, Ids = ids }, cancellationToken);
 
     /// <summary>
     /// The handlers an earlier attempt already ran (each is recorded once it succeeds), so a retry skips them. Only
