@@ -25,6 +25,7 @@ func TestFirstAdministrator(t *testing.T) {
 	defer slog.SetDefault(previousLogger)
 
 	const email, password = "owner@example.com", "Owner!Passw0rd"
+	var active *App
 	start := func(email, password string) (http.Handler, string) {
 		t.Helper()
 		cfg := baseTestConfig(dbURL)
@@ -34,6 +35,7 @@ func TestFirstAdministrator(t *testing.T) {
 		if err != nil {
 			t.Fatalf("newApp failed: %v", err)
 		}
+		active = app
 		// newApp has applied the setting by now. Applying it again must change nothing; it shows what is logged.
 		var logs bytes.Buffer
 		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
@@ -74,6 +76,22 @@ func TestFirstAdministrator(t *testing.T) {
 	}
 	if _, logs := start(email, "short"); admins() != 0 || !strings.Contains(logs, "first administrator was not created") {
 		t.Fatalf("a weak password must be refused: %s", logs)
+	}
+
+	// Another transaction can deactivate the account between password verification and promotion.
+	register(handler, "disabled@example.com", password)
+	var logs bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	whileHolding(t, ctx, pool, "%FROM users.users%FOR UPDATE",
+		[]string{"UPDATE users.users SET is_active = false WHERE email = 'disabled@example.com'"},
+		func() int {
+			if err := active.Users.EnsureFirstAdmin(ctx, "disabled@example.com", password); err != nil {
+				t.Errorf("refusing a disabled account must leave startup available: %v", err)
+			}
+			return 0
+		})
+	if admins() != 0 || strings.Contains(logs.String(), "Password can now be removed") || !strings.Contains(logs.String(), "first administrator was not created") {
+		t.Fatalf("a skipped promotion must not report success: %s", logs.String())
 	}
 
 	// The operator's own account is promoted when the configured password is its password.

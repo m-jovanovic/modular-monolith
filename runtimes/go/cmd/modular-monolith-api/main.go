@@ -125,7 +125,7 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 
 	usersMod := users.New(pool, cfg.AuthMode, hasher, jwtMgr, clock, cache, bus, tracer, outboxOpts)
 	catMod := catalog.New(pool, clock, bus, tracer, outboxOpts)
-	invMod := inventory.New(pool, clock, bus, subs, tracer, outboxOpts)
+	invMod := inventory.New(pool, clock, bus, subs, tracer, outboxOpts, cfg.SeedDemoData)
 	ordMod := orders.New(pool, catMod.PublicAPI, clock, bus, subs, tracer, outboxOpts)
 	shpMod := shipments.New(pool, clock, bus, subs, tracer, outboxOpts)
 	guard := auth.NewGuard(jwtMgr, usersMod.PermissionService, cache, cfg.OidcAutoProvisionUsers)
@@ -150,7 +150,6 @@ func newApp(ctx context.Context, pool *pgxpool.Pool, cfg common.Config) (*App, e
 	}
 
 	if cfg.SeedDemoData {
-		invMod.EnableDemoOpeningStock()
 		if err := seedDemoWorkspace(ctx, usersMod, catMod, diagnostics); err != nil {
 			return nil, err
 		}
