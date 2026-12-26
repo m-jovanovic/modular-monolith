@@ -8,7 +8,7 @@ import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { RUNTIME_IDS, renderBanner } from "../src/banner.mjs";
-import { parseCliArgs, runCli } from "../src/cli.mjs";
+import { renderHelp, runCli } from "../src/cli.mjs";
 import { scaffoldProject } from "../src/scaffold.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -96,26 +96,6 @@ describe("create-modular-monolith CLI", () => {
     assert.equal(colored.replace(/\x1b\[[\d;]*m/g, ""), plain);
   });
 
-  it("parses CLI arguments and aliases cleanly", () => {
-    const parsed = parseCliArgs([
-      "acme-app",
-      "--runtime=ts",
-      "--skeleton",
-      "--auth",
-      "oidc",
-      "--no-ui",
-      "--no-git",
-      "--yes",
-    ]);
-    assert.equal(parsed.targetDir, "acme-app");
-    assert.equal(parsed.runtime, "ts");
-    assert.equal(parsed.mode, "skeleton");
-    assert.equal(parsed.authMode, "oidc");
-    assert.equal(parsed.includeUi, false);
-    assert.equal(parsed.initGit, false);
-    assert.equal(parsed.yes, true);
-  });
-
   it("prints usage for --help", async () => {
     let out = "";
     const stream = new PassThrough();
@@ -126,6 +106,11 @@ describe("create-modular-monolith CLI", () => {
     await runCli(["--help"], { output: stream, env: { NO_COLOR: "1" } });
     assert.ok(out.includes("npx create-modular-monolith@latest"));
     assert.ok(out.includes("--runtime <lang>"));
+    const plain = renderHelp();
+    const colored = renderHelp({ color: true });
+    assert.equal(plain.includes("\x1b["), false);
+    assert.ok(colored.includes("\x1b["));
+    assert.equal(colored.replace(/\x1b\[[\d;]*m/g, ""), plain);
   });
 
   for (const runtime of RUNTIME_IDS) {

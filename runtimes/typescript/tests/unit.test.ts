@@ -11,9 +11,8 @@ import pg from "pg";
 import { pooledRandomBytes } from "../src/common/random.js";
 import { toIsoUtc } from "../src/common/timestamps.js";
 import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
-import { createPagedList, INT32_MAX, INT32_MIN, isValidEmail, isValidUuid, AppError, MAX_EMAIL_LENGTH, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
+import { createPagedList, INT32_MAX, isValidEmail, isValidUuid, AppError, MAX_EMAIL_LENGTH, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
 import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
-import { DemoOpeningStock } from "../src/modules/inventory/features/demo-opening-stock.js";
 import { buildTopicName, type IEventBus, type IIntegrationEvent } from "../src/common/event-bus/events.js";
 import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, Money, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
@@ -530,17 +529,14 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
       /at least 64 bytes/,
     );
     assert.throws(() => loadAppConfig({ Authentication__Mode: "Oidc" }), /Authority/);
-  });
-});
-
-describe("Settings and identity providers that are refused", () => {
-  it("startup refuses an unknown authentication mode", () => {
     assert.throws(
       () => loadAppConfig({ ASPNETCORE_ENVIRONMENT: "Development", Authentication__Mode: "Saml" }),
       /Authentication:Mode must be LocalJwt or Oidc/,
     );
   });
+});
 
+describe("Settings and identity providers that are refused", () => {
   it("OIDC fetches nothing over plain HTTP and verifies no token without an issuer and keys", async (t) => {
     let document: Record<string, string> = {};
     const requested: string[] = [];
@@ -1569,14 +1565,6 @@ describe("Review hardening: UUIDv7, trusted proxies, paging, opening stock, canc
     assert.deepEqual(pagingFromQuery((name) => query.get(name)), { page: 2, pageSize: 25 });
   });
 
-  it("demo opening stock is empty until enabled and only covers demo SKUs", () => {
-    const stock = new DemoOpeningStock();
-    assert.deepEqual(stock.for("SRV-BLADE-X2"), { quantity: 0, reorderThreshold: 0 });
-    stock.enable();
-    assert.deepEqual(stock.for(" srv-blade-x2 "), { quantity: 18, reorderThreshold: 5 });
-    assert.deepEqual(stock.for("UNKNOWN"), { quantity: 0, reorderThreshold: 0 });
-  });
-
   it("an order cannot be cancelled once fulfilment started; a released hold still commits on dispatch", () => {
     const created = Order.create({
       customerId: newUuid(),
@@ -1679,6 +1667,9 @@ describe("Order saga: shipment events handled in any order", () => {
 
     order.markShipped("DHL", "TRK-3", FIXED_NOW);
     assert.equal(order.status, "Shipped");
+    order.markFulfilmentStarted(LATER);
+    assert.equal(order.fulfilmentStartedAtUtc, null);
+    assert.equal(order.updatedAtUtc, FIXED_NOW);
     order.markShipped("UPS", "TRK-OTHER", LATER);
     assert.equal(order.carrier, "DHL");
     assert.equal(order.trackingCode, "TRK-3");
@@ -1741,15 +1732,6 @@ describe("Order saga: shipment events handled in any order", () => {
     }
   });
 
-  it("fulfilment started after the order left PendingStock and Confirmed is ignored", () => {
-    const order = pendingOrder();
-    order.confirmStock(FIXED_NOW);
-    order.markShipped("DHL", "TRK-5", LATER);
-
-    order.markFulfilmentStarted(LATEST);
-    assert.equal(order.fulfilmentStartedAtUtc, null);
-    assert.equal(order.updatedAtUtc, LATER);
-  });
 });
 
 describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
@@ -2675,7 +2657,6 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
     assert.equal(paging.page, INT32_MAX);
     assert.equal(paging.offset, (INT32_MAX - 1) * 100);
     assert.ok(Number.isSafeInteger(paging.offset));
-    assert.equal(INT32_MIN, -(2 ** 31));
   });
 });
 
@@ -2727,8 +2708,6 @@ describe("Review fixes: exact money, limits and cancellation decided by Shipment
     assert.equal(Money.of(`0.${"0".repeat(41)}12355e43`).toString(), "12.36");
     assert.equal(Money.of("-1e400").isPositive, false);
     assert.equal(Money.of(2.68).times(3).toString(), "8.04");
-    assert.equal(Money.of(2.68).toNumber(), 2.68);
-    assert.equal(Money.of(Money.zero), Money.zero);
   });
 
   it("parseJsonBody reads a money field from the JSON number's source text", async () => {

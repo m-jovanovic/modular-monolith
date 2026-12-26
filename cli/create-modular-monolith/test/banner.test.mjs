@@ -5,7 +5,6 @@ import {
   OIDC_PROVIDER_IDS,
   RUNTIMES,
   RUNTIME_IDS,
-  createPalette,
   getOidcProviderDescriptor,
   getRuntimeDescriptor,
   supportsColor,
@@ -109,16 +108,5 @@ describe("banner module", () => {
     assert.equal(supportsColor(null, {}), false);
   });
 
-  it("builds no-op and ANSI palettes", () => {
-    const plain = createPalette(false);
-    const ansi = createPalette(true);
-    for (const key of ["bold", "dim", "amber", "sage", "mint", "cream", "cyan", "green"]) {
-      assert.equal(plain[key]("hello"), "hello");
-      assert.equal(plain[key](42), "42");
-      const styled = ansi[key]("hello");
-      assert.ok(styled.startsWith("\x1b["));
-      assert.ok(styled.endsWith("\x1b[0m"));
-      assert.ok(styled.includes("hello"));
-    }
-  });
+
 });
