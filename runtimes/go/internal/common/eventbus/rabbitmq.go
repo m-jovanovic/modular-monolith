@@ -265,13 +265,15 @@ func (b *RabbitMQBus) handle(ctx context.Context, sub *Subscription, d amqp.Deli
 }
 
 // Publish waits for the broker's publisher confirm, so an error leaves the outbox row pending.
-func (b *RabbitMQBus) Publish(ctx context.Context, evt IntegrationEvent) error {
+func (b *RabbitMQBus) Publish(ctx context.Context, evt IntegrationEvent) (err error) {
 	if evt == nil {
 		return errors.New("integration event must not be nil")
 	}
 	topic := BuildTopicName(evt.EventTypeName())
 	b.dispatcher.recordPublished(topic)
 
+	traceParent, finish := startPublishSpan(ctx, b.tracer, b.TransportName(), topic, evt)
+	defer func() { finish(err) }()
 	body, err := json.Marshal(evt)
 	if err != nil {
 		return err
@@ -282,7 +284,7 @@ func (b *RabbitMQBus) Publish(ctx context.Context, evt IntegrationEvent) error {
 		ContentType:  "application/json",
 		DeliveryMode: amqp.Persistent,
 		Timestamp:    time.Now().UTC(),
-		Headers:      amqp.Table{"traceparent": recordPublishSpan(ctx, b.tracer, b.TransportName(), topic, evt)},
+		Headers:      amqp.Table{"traceparent": traceParent},
 		Body:         body,
 	}
 

@@ -60,7 +60,7 @@ func (b *InMemoryBus) consume(ctx context.Context, sub *Subscription, ch chan en
 	}
 }
 
-func (b *InMemoryBus) Publish(ctx context.Context, evt IntegrationEvent) error {
+func (b *InMemoryBus) Publish(ctx context.Context, evt IntegrationEvent) (err error) {
 	if evt == nil {
 		return errors.New("integration event must not be nil")
 	}
@@ -75,9 +75,11 @@ func (b *InMemoryBus) Publish(ctx context.Context, evt IntegrationEvent) error {
 		return nil
 	}
 
+	traceParent, finish := startPublishSpan(ctx, b.tracer, b.TransportName(), topic, evt)
+	defer func() { finish(err) }()
 	env := envelope{
 		event:       evt,
-		traceParent: recordPublishSpan(ctx, b.tracer, b.TransportName(), topic, evt),
+		traceParent: traceParent,
 		receipt:     make(chan bool, len(subs)),
 	}
 	for _, sub := range subs {

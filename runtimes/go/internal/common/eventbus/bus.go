@@ -34,11 +34,24 @@ func New(cfg common.Config, subs *Subscriptions, dispatcher *Dispatcher, tracer 
 	}
 }
 
-func recordPublishSpan(ctx context.Context, tracer *common.Telemetry, transport, topic string, evt IntegrationEvent) string {
-	now := time.Now().UTC()
-	return tracer.RecordSpan("publish "+topic, common.SpanKindProducer, common.TraceParentFromContext(ctx), now, now, map[string]string{
-		"messaging.system":           transport,
-		"messaging.destination.name": topic,
-		"messaging.message.id":       evt.EventID().String(),
-	}, "")
+// The consumer needs its parent's ID before delivery, but only the receipt or broker confirm
+// tells us how long the publish took and whether it succeeded.
+func startPublishSpan(ctx context.Context, tracer *common.Telemetry, transport, topic string, evt IntegrationEvent) (string, func(error)) {
+	parent := common.TraceParentFromContext(ctx)
+	_, _, _, traceParent := common.GenerateChildOrRootTraceParent(parent)
+	start := time.Now().UTC()
+	return traceParent, func(err error) {
+		if !tracer.Exporting() {
+			return
+		}
+		message := ""
+		if err != nil {
+			message = err.Error()
+		}
+		tracer.RecordSpanAs(traceParent, "publish "+topic, common.SpanKindProducer, parent, start, time.Now().UTC(), map[string]string{
+			"messaging.system":           transport,
+			"messaging.destination.name": topic,
+			"messaging.message.id":       evt.EventID().String(),
+		}, message)
+	}
 }
