@@ -116,37 +116,7 @@ describe('api client', () => {
     });
   });
 
-  describe('system & auth endpoints', () => {
-    it('calls system endpoints', async () => {
-      fetchMock.mockResolvedValue(mockResponse({ service: 'Modular Monolith' }));
-      await api.getArchitecture();
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/system/architecture', {
-        headers: { Accept: 'application/json' }
-      });
-
-      fetchMock.mockResolvedValue(mockResponse({ status: 'Healthy', totalDurationMs: 5, checks: [] }));
-      await api.getReadiness();
-      expect(fetchMock).toHaveBeenLastCalledWith('/ready', {
-        headers: { Accept: 'application/json' }
-      });
-
-      fetchMock.mockResolvedValue(mockResponse([]));
-      await api.getDeadLetters('admin-tok');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/system/event-bus/dead-letters', {
-        headers: { Accept: 'application/json', Authorization: 'Bearer admin-tok' }
-      });
-
-      fetchMock.mockResolvedValue(mockResponse(null, { status: 204 }));
-      await api.replayDeadLetter('dl-42', 'admin-tok');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/system/event-bus/dead-letters/dl-42/replay', {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          Authorization: 'Bearer admin-tok'
-        }
-      });
-    });
-
+  describe('authentication', () => {
     it('calls login and register with JSON body', async () => {
       fetchMock.mockResolvedValue(mockResponse({ accessToken: 'jwt' }));
       await api.login('admin@example.com', 'secret');
@@ -178,27 +148,6 @@ describe('api client', () => {
   });
 
   describe('catalog endpoints', () => {
-    it('calls getCategories and createCategory', async () => {
-      fetchMock.mockResolvedValue(mockResponse([]));
-      await api.getCategories();
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/catalog/categories', {
-        headers: { Accept: 'application/json' }
-      });
-
-      fetchMock.mockResolvedValue(mockResponse({ categoryId: 'cat-1' }));
-      const payload = { slug: 'edge', name: 'Edge', description: 'Edge nodes' };
-      await api.createCategory(payload, 'tok');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/catalog/categories', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer tok'
-        }
-      });
-    });
-
     it('builds getProducts query string with and without filters', async () => {
       fetchMock.mockResolvedValue(mockResponse({ items: [] }));
       await api.getProducts();
@@ -212,55 +161,10 @@ describe('api client', () => {
         { headers: { Accept: 'application/json' } }
       );
     });
-
-    it('calls createProduct, updateProductPrice, and discontinueProduct', async () => {
-      fetchMock.mockResolvedValue(mockResponse({ productId: 'p-1' }));
-      const prodPayload = {
-        categoryId: 'c-1',
-        sku: 'SKU-1',
-        name: 'Server',
-        description: 'Fast',
-        unitPrice: 1200,
-        currency: 'USD',
-        weightGrams: 4000,
-        publishImmediately: true
-      };
-      await api.createProduct(prodPayload, 'tok');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/catalog/products', {
-        method: 'POST',
-        body: JSON.stringify(prodPayload),
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer tok'
-        }
-      });
-
-      fetchMock.mockResolvedValue(mockResponse(null, { status: 204 }));
-      await api.updateProductPrice('p-1', 1499.99, 'tok');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/catalog/products/p-1/price', {
-        method: 'PUT',
-        body: JSON.stringify({ unitPrice: 1499.99 }),
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer tok'
-        }
-      });
-
-      await api.discontinueProduct('p-1', 'tok');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/catalog/products/p-1/discontinue', {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          Authorization: 'Bearer tok'
-        }
-      });
-    });
   });
 
   describe('inventory endpoints', () => {
-    it('calls getStock, restock, and getMovements', async () => {
+    it('uses the stock and movement paging defaults and supports low stock filtering', async () => {
       fetchMock.mockResolvedValue(mockResponse([]));
       await api.getStock();
       expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/stock?page=1&pageSize=100', {
@@ -277,31 +181,6 @@ describe('api client', () => {
         headers: { Accept: 'application/json' }
       });
 
-      fetchMock.mockResolvedValue(mockResponse(null, { status: 204 }));
-      await api.adjustStock('p-1', { quantityDelta: 5, reorderThreshold: 2, reason: 'Opening stock' }, 'tok');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/stock/p-1/adjust', {
-        method: 'PUT',
-        body: JSON.stringify({ quantityDelta: 5, reorderThreshold: 2, reason: 'Opening stock' }),
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer tok'
-        }
-      });
-
-      fetchMock.mockResolvedValue(mockResponse(null, { status: 204 }));
-      await api.restock('p-1', 25, 'PO-900', 'tok');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/stock/p-1/restock', {
-        method: 'POST',
-        body: JSON.stringify({ quantity: 25, reference: 'PO-900' }),
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer tok'
-        }
-      });
-
-      fetchMock.mockResolvedValue(mockResponse([]));
       await api.getMovements('tok');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/movements?limit=40', {
         headers: {
@@ -313,7 +192,7 @@ describe('api client', () => {
   });
 
   describe('orders endpoints', () => {
-    it('calls getOrders (with/without status), getOrderById, getOrdersOverview, placeOrder, cancelOrder', async () => {
+    it('requests orders by status and supplies a checkout key when one is missing', async () => {
       fetchMock.mockResolvedValue(mockResponse({ items: [] }));
       await api.getOrders('tok');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/orders?pageSize=50', {
@@ -360,23 +239,11 @@ describe('api client', () => {
       await api.placeOrder(orderPayload, 'tok');
       const generated = (fetchMock.mock.lastCall?.[1]?.headers as Record<string, string>)['Idempotency-Key'];
       expect(generated).toMatch(/^[0-9a-f-]{36}$/);
-
-      fetchMock.mockResolvedValue(mockResponse(null, { status: 204 }));
-      await api.cancelOrder('ord-2', 'Changed mind', 'tok');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/orders/ord-2/cancel', {
-        method: 'POST',
-        body: JSON.stringify({ reason: 'Changed mind' }),
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer tok'
-        }
-      });
     });
   });
 
   describe('shipments endpoints', () => {
-    it('calls getShipments (with/without status), startPicking, packShipment, dispatchShipment, deliverShipment', async () => {
+    it('encodes shipment filters and sends null for an empty tracking code', async () => {
       fetchMock.mockResolvedValue(mockResponse([]));
       await api.getShipments('tok');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/shipments?page=1&pageSize=100', {
@@ -389,29 +256,6 @@ describe('api client', () => {
       });
 
       fetchMock.mockResolvedValue(mockResponse(null, { status: 204 }));
-      await api.startPicking('shp-1', 'tok');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/shipments/shp-1/start-picking', {
-        method: 'POST',
-        headers: { Accept: 'application/json', Authorization: 'Bearer tok' }
-      });
-
-      await api.packShipment('shp-1', 'tok');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/shipments/shp-1/pack', {
-        method: 'POST',
-        headers: { Accept: 'application/json', Authorization: 'Bearer tok' }
-      });
-
-      await api.dispatchShipment('shp-1', 'FedEx', 'TRK-999', 'tok');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/shipments/shp-1/dispatch', {
-        method: 'POST',
-        body: JSON.stringify({ carrier: 'FedEx', trackingCode: 'TRK-999' }),
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer tok'
-        }
-      });
-
       await api.dispatchShipment('shp-1', 'DHL Express', '', 'tok');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/shipments/shp-1/dispatch', {
         method: 'POST',
@@ -421,12 +265,6 @@ describe('api client', () => {
           'Content-Type': 'application/json',
           Authorization: 'Bearer tok'
         }
-      });
-
-      await api.deliverShipment('shp-1', 'tok');
-      expect(fetchMock).toHaveBeenLastCalledWith('/api/shipments/shp-1/deliver', {
-        method: 'POST',
-        headers: { Accept: 'application/json', Authorization: 'Bearer tok' }
       });
     });
   });

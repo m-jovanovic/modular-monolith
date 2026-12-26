@@ -313,11 +313,13 @@ describe('event delivery and recovery', () => {
     await screen.findByText('inventory.order-placed');
     click('Replay message');
     await screen.findByText('No messages awaiting replay.');
-    expect(
-      requests.mock.calls.some(
-        ([url, init]) => String(url).endsWith('evt-1/replay') && init?.method === 'POST'
-      )
-    ).toBe(true);
+    expect(requests).toHaveBeenCalledWith(
+      '/api/system/event-bus/dead-letters/evt-1/replay',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({ Authorization: 'Bearer ' + ADMIN_SESSION.accessToken })
+      })
+    );
     click('Dismiss notification');
     unavailable = true;
     click('Refresh diagnostics');

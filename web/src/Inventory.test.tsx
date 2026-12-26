@@ -264,6 +264,7 @@ describe('Inventory and supplier receiving', () => {
     expect(fetch).toHaveBeenCalledWith(
       '/api/inventory/stock/1/restock',
       expect.objectContaining({
+        method: 'POST',
         body: JSON.stringify({ quantity: 3, reference: 'Count 19' })
       })
     );
