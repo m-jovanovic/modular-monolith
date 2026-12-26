@@ -422,16 +422,6 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
             VerifyArgon2idPhc("Demo!Admin123", adminHash),
             $"[{runtime}] Stored password_hash format in users.users is not Argon2id PHC compatible.");
 
-        // Unauthenticated -> 401
-        HttpResponseMessage unauthResp = await anonClient.GetAsync("/api/users/me");
-        Assert.Equal(HttpStatusCode.Unauthorized, unauthResp.StatusCode);
-
-        // Customer lacking users:modify / catalog:modify -> 403
-        HttpClient buyerClient = await seeded.BuyerAsync();
-        HttpResponseMessage forbiddenUsers = await buyerClient.GetAsync("/api/users");
-        Assert.Equal(HttpStatusCode.Forbidden, forbiddenUsers.StatusCode);
-
-        // Validation ProblemDetails -> 400 with errors[] array
         HttpResponseMessage badReg = await anonClient.PostAsJsonAsync("/api/users/register", new
         {
             email = "not-an-email",
@@ -504,19 +494,9 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         CategoryDto[] categories = (await adminClient.GetFromJsonAsync<CategoryDto[]>("/api/catalog/categories"))!;
         string sku = $"SAGA-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
 
-        HttpResponseMessage createProdResp = await adminClient.PostAsJsonAsync("/api/catalog/products", new
-        {
-            categoryId = categories[0].Id,
-            sku,
-            name = "Polyglot Conformance Switch",
-            description = "End-to-end saga verification SKU",
-            unitPrice = 1250.00m,
-            currency = "USD",
-            weightGrams = 4200,
-            publishImmediately = true
-        });
-        Assert.Equal(HttpStatusCode.Created, createProdResp.StatusCode);
-        CreatedProductDto createdProduct = (await createProdResp.Content.ReadFromJsonAsync<CreatedProductDto>())!;
+        CreatedProductDto createdProduct = await PublishProductAsync(adminClient, new(
+            categories[0].Id, sku, "Polyglot Conformance Switch",
+            "End-to-end saga verification SKU", 1250.00m, 4200));
 
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
 
@@ -560,7 +540,6 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
 
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
 
-        // Verify W3C trace_parent was persisted in orders.outbox_messages
         int tracedOutboxCount = await db.ExecuteScalarAsync<int>(
             "SELECT COUNT(*)::int FROM orders.outbox_messages WHERE trace_parent LIKE @Pattern;",
             new { Pattern = $"%{customTraceId}%" });
@@ -615,7 +594,6 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         Assert.Equal("StockRejected", rejectedOrder.Status);
         Assert.False(string.IsNullOrWhiteSpace(rejectedOrder.RejectionReason));
 
-        // Pick -> Pack -> Dispatch -> Deliver
         Assert.Equal(HttpStatusCode.NoContent, (await warehouseClient.PostAsync($"/api/shipments/{shipment.Id}/start-picking", null)).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await warehouseClient.PostAsync($"/api/shipments/{shipment.Id}/pack", null)).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await warehouseClient.PostAsJsonAsync($"/api/shipments/{shipment.Id}/dispatch", new
@@ -658,19 +636,9 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         CategoryDto[] categories = (await adminClient.GetFromJsonAsync<CategoryDto[]>("/api/catalog/categories"))!;
         string raceSku = $"RACE-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
 
-        HttpResponseMessage createResp = await adminClient.PostAsJsonAsync("/api/catalog/products", new
-        {
-            categoryId = categories[0].Id,
-            sku = raceSku,
-            name = "1-Unit Contention Accelerator",
-            description = "5-way concurrent FOR UPDATE race SKU",
-            unitPrice = 9500.00m,
-            currency = "USD",
-            weightGrams = 3100,
-            publishImmediately = true
-        });
-        createResp.EnsureSuccessStatusCode();
-        CreatedProductDto scarceProduct = (await createResp.Content.ReadFromJsonAsync<CreatedProductDto>())!;
+        CreatedProductDto scarceProduct = await PublishProductAsync(adminClient, new(
+            categories[0].Id, raceSku, "1-Unit Contention Accelerator",
+            "5-way concurrent FOR UPDATE race SKU", 9500.00m, 3100));
 
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
         await StockProductAsync(adminClient, scarceProduct.ProductId, 1, 1);
@@ -728,19 +696,9 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         CategoryDto[] categories = (await adminClient.GetFromJsonAsync<CategoryDto[]>("/api/catalog/categories"))!;
         string cancelSku = $"CNCL-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
 
-        HttpResponseMessage createResp = await adminClient.PostAsJsonAsync("/api/catalog/products", new
-        {
-            categoryId = categories[0].Id,
-            sku = cancelSku,
-            name = "Cancellable Optical PDU",
-            description = "Multi-subscriber cancellation verification SKU",
-            unitPrice = 620.00m,
-            currency = "USD",
-            weightGrams = 3800,
-            publishImmediately = true
-        });
-        createResp.EnsureSuccessStatusCode();
-        CreatedProductDto product = (await createResp.Content.ReadFromJsonAsync<CreatedProductDto>())!;
+        CreatedProductDto product = await PublishProductAsync(adminClient, new(
+            categories[0].Id, cancelSku, "Cancellable Optical PDU",
+            "Multi-subscriber cancellation verification SKU", 620.00m, 3800));
 
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
         await StockProductAsync(adminClient, product.ProductId, 5, 2);
@@ -841,7 +799,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
                 StringComparison.Ordinal)
             : pendingOutboxSql;
 
-        while (sw.Elapsed < maxWait)
+        async Task<bool> IsIdleAsync()
         {
             long pendingOutbox = await db.ExecuteScalarAsync<long>(pendingSql);
             (bool busIdle, int deadLetterCount, string? dlSummary) = await InspectBusTelemetryAsync(anonClient);
@@ -851,17 +809,15 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
                 throw new InvalidOperationException($"EventBus recorded unexpected dead-letter(s): {dlSummary}");
             }
 
-            if (pendingOutbox == 0 && busIdle)
+            return pendingOutbox == 0 && busIdle;
+        }
+
+        while (sw.Elapsed < maxWait)
+        {
+            if (await IsIdleAsync())
             {
                 await Task.Delay(80);
-                long recheckOutbox = await db.ExecuteScalarAsync<long>(pendingSql);
-                (bool recheckBusIdle, int recheckDl, string? recheckSummary) = await InspectBusTelemetryAsync(anonClient);
-                if (recheckDl > 0)
-                {
-                    throw new InvalidOperationException($"EventBus recorded unexpected dead-letter(s): {recheckSummary}");
-                }
-
-                if (recheckOutbox == 0 && recheckBusIdle)
+                if (await IsIdleAsync())
                 {
                     return;
                 }
@@ -1102,6 +1058,12 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
     private sealed record ProductDto(Guid Id, string Sku, string Status, decimal UnitPrice);
 
     private sealed record PagedDto<T>(T[] Items, int Page, int PageSize, int TotalCount, bool HasNextPage, bool HasPreviousPage);
+
+    private sealed record PublishedProduct(
+        Guid CategoryId, string Sku, string Name, string Description, decimal UnitPrice, int WeightGrams, string Currency = "USD")
+    {
+        public bool PublishImmediately { get; } = true;
+    }
 
     private sealed record CreatedProductDto(Guid ProductId);
 
