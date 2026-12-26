@@ -844,4 +844,83 @@ mod tests {
             assert_eq!(next_attempt(attempts, age, longest), expected, "age {age}");
         }
     }
+
+    /// Nothing listens on its database's port, so every write fails.
+    fn processor_without_a_database(dispatch_concurrency: usize) -> Arc<OutboxProcessor> {
+        let mut routes = OutboxRoutes::default();
+        routes.on("Fast", "Handler", async |_, _, _: serde_json::Value| Ok(()));
+        routes.on("Slow", "Handler", async |_, _, _: serde_json::Value| {
+            tokio::time::sleep(PATIENCE + Duration::from_millis(300)).await;
+            Ok(())
+        });
+        routes.on("Panics", "Handler", async |_, _, _: serde_json::Value| {
+            tokio::time::sleep(PATIENCE + Duration::from_millis(300)).await;
+            panic!("a bug in the handler")
+        });
+        Arc::new(OutboxProcessor::new(
+            sqlx::postgres::PgPoolOptions::new()
+                .acquire_timeout(Duration::from_millis(50))
+                .connect_lazy("postgres://unused@127.0.0.1:1/unused")
+                .unwrap(),
+            "tests",
+            "TestsDbContext",
+            routes,
+            OutboxWakeupSignal::new(),
+            OutboxOptions {
+                dispatch_concurrency,
+                ..OutboxOptions::default()
+            },
+            None,
+        ))
+    }
+
+    async fn is_left(processor: &Arc<OutboxProcessor>, event_type: &str) -> bool {
+        let message = ClaimedMessage {
+            id: Uuid::now_v7(),
+            event_type: outbox_wire_name(event_type),
+            content: serde_json::json!({}),
+            trace_parent: None,
+            occurred_on_utc: Utc::now(),
+            attempt_count: 0,
+        };
+        match processor.dispatch_or_leave(message, Vec::new()).await {
+            Dispatched::Left(_) => true,
+            Dispatched::Finished(outcome) => {
+                assert_eq!(outcome.result, Ok(()));
+                assert_eq!(outcome.handlers_that_ran, ["Handler"]);
+                false
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_worker_leaves_a_slow_message_unless_the_next_one_must_wait_for_it() {
+        let in_order = processor_without_a_database(1);
+        let side_by_side = processor_without_a_database(2);
+        let (waited, left, left_too) = tokio::join!(
+            is_left(&in_order, "Slow"),
+            is_left(&side_by_side, "Slow"),
+            is_left(&side_by_side, "Panics"),
+        );
+        assert!(!waited && !in_order.is_busy());
+        assert!(left && left_too && side_by_side.is_busy());
+        assert!(!is_left(&side_by_side, "Fast").await);
+
+        // A handler that panics and an outcome that can't be written both give their place back.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while side_by_side.is_busy() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a left message kept its place");
+    }
+
+    #[tokio::test]
+    async fn the_number_of_messages_that_finish_on_their_own_is_limited() {
+        let processor = processor_without_a_database(2);
+        processor.left.store(MAX_LEFT, Ordering::SeqCst);
+        assert!(!is_left(&processor, "Slow").await);
+        assert_eq!(processor.left.load(Ordering::SeqCst), MAX_LEFT);
+    }
 }
