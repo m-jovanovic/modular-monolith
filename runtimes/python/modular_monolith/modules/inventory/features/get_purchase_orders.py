@@ -41,9 +41,10 @@ class ListPurchaseOrdersHandler:
         ORDER BY p.created_at_utc DESC, p.id DESC
         LIMIT %s OFFSET %s
     """
-    # The last value is the number that the console shows for a purchase order: PO- and the start of its ID.
+    # The console shows PO- followed by the first and last eight digits of the ID.
     _SEARCH_FILTER = (
-        "(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8))"
+        "(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-'"
+        " || left(p.id::text, 8) || '-' || right(p.id::text, 8))"
         " COLLATE pg_c_utf8 ILIKE %s::text"
     )
 

@@ -266,7 +266,7 @@ export class OrdersTransaction {
            tracking_code = $4,
            rejection_reason = $5,
            cancellation_reason = $6,
-           fulfilment_started_at_utc = $7,
+           fulfilment_started_at_utc = COALESCE(fulfilment_started_at_utc, $7),
            updated_at_utc = $8
        WHERE id = $1::uuid`,
       [

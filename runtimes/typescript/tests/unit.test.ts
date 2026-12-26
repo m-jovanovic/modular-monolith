@@ -468,6 +468,11 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(defaults.seedDemoData, true);
     assert.equal(defaults.corsAllowedOrigins.length, 4);
     assert.equal(defaults.otel.otlpEndpoint, null);
+    const grpc = {
+      ASPNETCORE_ENVIRONMENT: "Development", OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel:4317", OTEL_EXPORTER_OTLP_PROTOCOL: "gRPC",
+    };
+    assert.equal(loadAppConfig(grpc).otel.otlpEndpoint, null);
+    assert.equal(loadAppConfig({ ...grpc, OTEL_EXPORTER_OTLP_HTTP_ENDPOINT: "http://otel:4318" }).otel.otlpEndpoint, "http://otel:4318");
 
     const development = { ASPNETCORE_ENVIRONMENT: "Development" };
     for (const off of ["false", "0", "No", "OFF"]) {

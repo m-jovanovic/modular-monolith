@@ -2288,6 +2288,25 @@ class DeadLetterEndpointTests(unittest.IsolatedAsyncioTestCase):
         app.state.auth_resolver = _operator
         return runtime, httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
+    async def test_architecture_reports_only_a_usable_http_exporter(self) -> None:
+        import httpx
+
+        from modular_monolith.api.main import create_app
+
+        env = {
+            "ASPNETCORE_ENVIRONMENT": "Development",
+            "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
+            "OTEL_EXPORTER_OTLP_ENDPOINT": "http://otel:4317",
+        }
+        for enabled in (False, True):
+            if enabled:
+                env["OTEL_EXPORTER_OTLP_HTTP_ENDPOINT"] = "http://otel:4318"
+            with patch.dict(os.environ, env, clear=True):
+                transport = httpx.ASGITransport(app=create_app())
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                snapshot = (await client.get("/api/system/architecture")).json()
+                self.assertIs(enabled, snapshot["openTelemetry"]["otlpExporterEnabled"])
+
     async def test_a_replay_that_fails_again_is_a_conflict_and_memory_has_nothing_to_redrive(self) -> None:
         runtime, client = self._client("InMemory")
         broken = True
@@ -2536,6 +2555,21 @@ class ModuleRequestRulesTests(unittest.IsolatedAsyncioTestCase):
             ).value  # fmt: skip
             event = order.domain_events[0]
             self.assertEqual(("Ada Lovelace", expected), (event.customer_name, event.recipient_name))
+
+    def test_catalog_openapi_requires_bodies_with_numeric_prices(self) -> None:
+        from modular_monolith.api.main import create_app
+
+        with patch.dict(os.environ, {"ASPNETCORE_ENVIRONMENT": "Development"}, clear=True):
+            paths = create_app().openapi()["paths"]
+        for route, method, fields in (
+            ("/api/catalog/products", "post", {"categoryId", "sku", "name", "unitPrice", "weightGrams"}),
+            ("/api/catalog/products/{product_id}/price", "put", {"unitPrice"}),
+        ):
+            body = paths[route][method]["requestBody"]
+            self.assertTrue(body["required"])
+            schema = body["content"]["application/json"]["schema"]
+            self.assertEqual(fields, set(schema["required"]))
+            self.assertEqual("number", schema["properties"]["unitPrice"]["type"])
 
     def test_an_unreadable_price_from_an_anonymous_caller_is_401(self) -> None:
         from unittest.mock import AsyncMock

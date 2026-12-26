@@ -35,9 +35,16 @@ try {
 
     if ($Fast) {
         Write-Host "==> [TypeScript] Running fast verification (Architecture, Schema-per-Module, and Unit tests)..." -ForegroundColor Cyan
-        npm test
-        if ($LASTEXITCODE -ne 0) {
-            throw "Test suite (npm test) failed with exit code $LASTEXITCODE"
+        $db, $broker, $bus = $env:APP_TEST_DATABASE_URL, $env:APP_TEST_RABBITMQ_URL, $env:APP_TEST_EVENT_BUS
+        try {
+            $env:APP_TEST_DATABASE_URL = $env:APP_TEST_RABBITMQ_URL = $env:APP_TEST_EVENT_BUS = $null
+            npm test
+            if ($LASTEXITCODE -ne 0) {
+                throw "Test suite (npm test) failed with exit code $LASTEXITCODE"
+            }
+        }
+        finally {
+            $env:APP_TEST_DATABASE_URL, $env:APP_TEST_RABBITMQ_URL, $env:APP_TEST_EVENT_BUS = $db, $broker, $bus
         }
     }
     else {

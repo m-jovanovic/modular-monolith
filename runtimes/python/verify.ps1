@@ -7,6 +7,7 @@ $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Push-Location $ScriptDir
 
+$CoveragePath = $null
 $PgContainer = $null
 $RabbitContainer = $null
 $DockerNetwork = $null
@@ -208,11 +209,12 @@ PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
         if ($LASTEXITCODE -ne 0) { throw "Ruff lint check failed." }
 
         Write-Host "==> [2/3] Running Architecture, Unit, PostgreSQL & RabbitMQ Integration Tests with coverage..."
-        & $PythonBin -B -m coverage run -m unittest discover -s tests -v
+        $CoveragePath = [System.IO.Path]::GetTempFileName()
+        & $PythonBin -B -m coverage run "--data-file=$CoveragePath" -m unittest discover -s tests -v
         if ($LASTEXITCODE -ne 0) { throw "Tests failed." }
 
         Write-Host "==> [3/3] Enforcing the coverage gate (fail_under in pyproject.toml)..."
-        & $PythonBin -m coverage report
+        & $PythonBin -m coverage report "--data-file=$CoveragePath"
         if ($LASTEXITCODE -ne 0) { throw "Coverage gate failed." }
     } else {
         if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
@@ -223,8 +225,9 @@ PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
 
         # A database or broker on this machine is reached as host.docker.internal; the ephemeral ones share a network.
         $DockerNetArgs = @("--add-host=host.docker.internal:host-gateway")
-        $ContainerDbUrl = $env:APP_TEST_DATABASE_URL -replace "127\.0\.0\.1|localhost", "host.docker.internal"
-        $ContainerRabbitUrl = $env:APP_TEST_RABBITMQ_URL -replace "127\.0\.0\.1|localhost", "host.docker.internal"
+        $Loopback = '^([a-z][a-z0-9+.-]*://(?:[^/@?#]*@)?)(?:localhost|127\.0\.0\.1|\[::1\])(?=(?::[0-9]+)?(?:[/?#]|$))'
+        $ContainerDbUrl = $env:APP_TEST_DATABASE_URL -replace $Loopback, '$1host.docker.internal'
+        $ContainerRabbitUrl = $env:APP_TEST_RABBITMQ_URL -replace $Loopback, '$1host.docker.internal'
         if (-not $ContainerDbUrl -or -not $ContainerRabbitUrl) {
             $DockerNetwork = "modular-monolith-py-verify-net-$RunId"
             & docker network create $DockerNetwork | Out-Null
@@ -292,7 +295,9 @@ finally {
     if ($DockerNetwork) {
         & docker network rm $DockerNetwork *> $null
     }
-    Remove-Item -Path (Join-Path $ScriptDir ".coverage") -Force -ErrorAction SilentlyContinue
+    if ($CoveragePath) {
+        Remove-Item -LiteralPath $CoveragePath -Force -ErrorAction SilentlyContinue
+    }
     Get-ChildItem -Path (Join-Path $ScriptDir "modular_monolith"), (Join-Path $ScriptDir "tests") -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     Pop-Location

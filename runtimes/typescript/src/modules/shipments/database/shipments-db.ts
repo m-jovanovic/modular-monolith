@@ -202,7 +202,7 @@ export class ShipmentsTransaction {
            carrier = $3,
            tracking_code = $4,
            updated_at_utc = $5,
-           dispatched_at_utc = $6,
+           dispatched_at_utc = COALESCE(dispatched_at_utc, $6),
            delivered_at_utc = $7
        WHERE id = $1::uuid AND ($8::varchar IS NULL OR status = $8::varchar)`,
       [
