@@ -83,9 +83,16 @@ function Workspace({
   const visible = pages.filter((p) => !p.permission || can(p.permission));
   const [requested, filter = ''] = route.split('/');
   const page = visible.find((p) => p.page === requested) ?? pages[0];
+  const token = session?.accessToken ?? '';
   const [version, setVersion] = useState(0);
   const [firstPages] = useState(() => new Map());
   const refresh = () => setVersion((v) => v + 1);
+  // The same account signed in again: its open forms stay, and the lists are read with the new token.
+  const [loadedWith, setLoadedWith] = useState(token);
+  if (token !== loadedWith) {
+    setLoadedWith(token);
+    refresh();
+  }
   useEffect(() => () => window.clearTimeout(followup.current), [page.page]);
   useEffect(() => {
     if (!notice) return;
@@ -98,7 +105,7 @@ function Workspace({
     window.clearTimeout(followup.current);
     followup.current = window.setTimeout(refresh, 650);
   }
-  const props: ScreenProps = { version, token: session?.accessToken ?? '', can, filter, done };
+  const props: ScreenProps = { version, token, can, filter, done };
   const views: Record<Page, React.ReactNode> = {
     overview: <Overview {...props} />,
     inventory: <Inventory key={route} {...props} />,
@@ -282,7 +289,8 @@ export default function App() {
     const reject = (event: Event) => {
       if ((event as CustomEvent<string>).detail !== session?.accessToken) return;
       localStorage.removeItem(sessionKey);
-      setSession(null);
+      // An open form stays with its values, so signing in to the same account can finish it.
+      if (!document.querySelector('dialog')) setSession(null);
       setSignInError('Your session has expired. Sign in again.');
       setAccount(true);
     };
@@ -298,7 +306,7 @@ export default function App() {
         </div>
       ) : (
         <Workspace
-          key={session?.accessToken ?? 'guest'}
+          key={session?.userId ?? 'guest'}
           session={session}
           account={() => setAccount(true)}
           seeded={personas.length > 0}
@@ -323,6 +331,7 @@ export default function App() {
                     localStorage.removeItem(sessionKey);
                     localStorage.setItem(signedOutKey, '1');
                     setSession(null);
+                    setSignInError('');
                     setAccount(false);
                   }}
                 >
