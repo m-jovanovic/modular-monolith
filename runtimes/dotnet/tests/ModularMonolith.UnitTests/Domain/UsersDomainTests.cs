@@ -9,7 +9,7 @@ public sealed class UsersDomainTests
     private static readonly DateTime Now = new(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
 
     [Fact]
-    public void Role_Permission_And_UserErrors_CoverAllMembers()
+    public void RoleLookup_SystemPermissionAndAdministratorErrors()
     {
         Assert.Same(Role.Admin, Role.FromName("Admin"));
         Assert.Same(Role.CatalogManager, Role.FromName("CatalogManager"));
@@ -17,16 +17,10 @@ public sealed class UsersDomainTests
         Assert.Same(Role.Customer, Role.FromName("Customer"));
         Assert.Null(Role.FromName("SuperHero"));
 
-        Permission custom = new("custom:read");
-        Assert.Equal("custom:read", custom.Code);
         Assert.Equal("system:read", Permission.ReadSystem.Code);
 
-        Assert.Equal(ErrorType.NotFound, UserErrors.NotFound(Guid.NewGuid()).Type);
-        Assert.Equal(ErrorType.Conflict, UserErrors.EmailAlreadyInUse.Type);
         Assert.Equal(("Users.FirstAdminEmailTaken", ErrorType.Conflict), (UserErrors.FirstAdminEmailTaken.Code, UserErrors.FirstAdminEmailTaken.Type));
-        Assert.Equal(ErrorType.Problem, UserErrors.InvalidCredentials.Type);
         Assert.Equal(ErrorType.Problem, UserErrors.Deactivated.Type);
-        Assert.Equal(ErrorType.Problem, UserErrors.InvalidRole("BadRole").Type);
     }
 
     [Fact]

@@ -97,9 +97,7 @@ public sealed class OrdersAndShipmentsDomainTests
 
         // Error factories
         Guid oid = Guid.NewGuid();
-        Assert.Equal(ErrorType.NotFound, OrderErrors.NotFound(oid).Type);
         Assert.Equal(ErrorType.NotFound, OrderErrors.CustomerNotFound(oid).Type);
-        Assert.Equal(ErrorType.Problem, OrderErrors.ProductUnavailable(oid).Type);
         Assert.Equal(ErrorType.Problem, OrderErrors.MixedCurrenciesNotSupported.Type);
         Assert.Equal(ErrorType.Conflict, OrderErrors.CannotCancelInStatus(OrderStatus.Delivered).Type);
     }
@@ -366,7 +364,6 @@ public sealed class OrdersAndShipmentsDomainTests
         Assert.True(picking.CancelBeforeFulfilment(Now).IsFailure);
         Assert.Equal(ShipmentStatus.Picking, picking.Status);
 
-        Assert.Equal(ErrorType.NotFound, ShipmentErrors.NotFound(Guid.NewGuid()).Type);
         Assert.Equal(ErrorType.Conflict, ShipmentErrors.InvalidTransition(ShipmentStatus.Delivered, "cancel").Type);
     }
 

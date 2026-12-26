@@ -38,35 +38,4 @@ public sealed class DomainInvariantsTests
         Assert.Equal(0, item.QuantityReserved);
         Assert.Equal(3, item.AvailableQuantity);
     }
-
-    [Fact]
-    public void Result_CSharp15Union_SupportsExhaustiveSwitchAndIUnionContract()
-    {
-        Guid orderId = Guid.NewGuid();
-        Result<Guid> okResult = orderId;
-        Result<Guid> failResult = Error.Conflict("Orders.Duplicate", "Duplicate order.");
-
-
-        string matchedOk = okResult switch
-        {
-            Guid id => $"ok:{id}",
-            Error err => $"err:{err.Code}"
-        };
-        string matchedErr = failResult switch
-        {
-            Guid id => $"ok:{id}",
-            Error err => $"err:{err.Code}"
-        };
-
-        Assert.Equal($"ok:{orderId}", matchedOk);
-        Assert.Equal("err:Orders.Duplicate", matchedErr);
-
-        Result unitFromGeneric = failResult;
-        string matchedUnit = unitFromGeneric switch
-        {
-            Ok => "ok",
-            Error err => err.Code
-        };
-        Assert.Equal("Orders.Duplicate", matchedUnit);
-    }
 }

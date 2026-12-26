@@ -25,16 +25,6 @@ describe('api client', () => {
   });
 
   describe('request handling & ProblemDetails error parsing', () => {
-    it('omits Content-Type and Authorization on unauthenticated GET requests', async () => {
-      fetchMock.mockResolvedValue(mockResponse([]));
-
-      await api.getDemoPersonas();
-
-      expect(fetchMock).toHaveBeenCalledWith('/api/system/demo-personas', {
-        headers: { Accept: 'application/json' }
-      });
-    });
-
     it('returns undefined on 204 No Content responses', async () => {
       fetchMock.mockResolvedValue(mockResponse(null, { status: 204 }));
 

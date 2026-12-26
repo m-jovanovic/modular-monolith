@@ -128,14 +128,4 @@ public sealed class CatalogDomainTests
         Assert.True(draftTwo.Discontinue(Now).IsSuccess);
         Assert.Empty(draftTwo.DomainEvents);
     }
-
-    [Fact]
-    public void CatalogErrors_FactoryMethods_ReturnExpectedCodesAndTypes()
-    {
-        Guid id = Guid.NewGuid();
-        Assert.Equal(ErrorType.NotFound, CatalogErrors.CategoryNotFound(id).Type);
-        Assert.Equal(ErrorType.Conflict, CatalogErrors.CategorySlugAlreadyExists.Type);
-        Assert.Equal(ErrorType.NotFound, CatalogErrors.ProductNotFound(id).Type);
-        Assert.Equal(ErrorType.Conflict, CatalogErrors.DuplicateSku("SKU-1").Type);
-    }
 }

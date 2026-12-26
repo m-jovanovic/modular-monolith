@@ -48,6 +48,8 @@ public sealed class CommonDomainAndApplicationTests
 
         Result unitFromSuccess = okGeneric;
         Assert.True(unitFromSuccess.IsSuccess);
+        Result unitFromFailure = failGeneric;
+        Assert.Equal(err, unitFromFailure.Error);
     }
 
     [Fact]
@@ -79,5 +81,4 @@ public sealed class CommonDomainAndApplicationTests
 
         Assert.Equal((1, 1, 0L), Paging.Normalize(int.MinValue, int.MinValue));
     }
-
 }
