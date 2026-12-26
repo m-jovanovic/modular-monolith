@@ -82,7 +82,8 @@ func TestGuardDoesNotCachePermissionsReadBeforeRoleChange(t *testing.T) {
 	}
 	service.getRes = domain.Success(UserPermissions{UserID: before.UserID})
 	perms, ok, err := guard.resolvePermissions(t.Context(), claims)
-	if err != nil || !ok || perms.Has("users:modify") {
+	_, retained := perms.Permissions["users:modify"]
+	if err != nil || !ok || retained {
 		t.Fatalf("unexpected permissions after role change: %+v, %v", perms, err)
 	}
 }
@@ -97,12 +98,8 @@ func TestGuardAuthRBACAndOIDCJIT(t *testing.T) {
 
 	// Missing Authorization header -> 401
 	g := newStubGuard(stubVerifier{}, &stubPermSvc{}, cache, true)
-	h := g.RequirePermission("orders:read", func(w http.ResponseWriter, r *http.Request) {
-		p, ok := PrincipalFromContext(r.Context())
-		if !ok || !p.HasPermission("orders:read") || p.HasPermission("orders:manage") {
-			t.Fatal("unexpected principal in context")
-		}
-		w.WriteHeader(http.StatusOK)
+	h := g.RequirePermission("orders:read", func(http.ResponseWriter, *http.Request) {
+		t.Fatal("missing authorization must not reach the handler")
 	})
 
 	w := httptest.NewRecorder()
@@ -133,14 +130,13 @@ func TestGuardAuthRBACAndOIDCJIT(t *testing.T) {
 		t.Fatalf("expected 500 on permSvc error, got %d", w.Code)
 	}
 
-	// Missing permissions (non-OIDC) -> 403
-	g403 := newStubGuard(stubVerifier{claims: TokenClaims{IdentityID: "id-missing"}},
+	noActiveUser := newStubGuard(stubVerifier{claims: TokenClaims{IdentityID: "id-missing"}},
 		&stubPermSvc{getRes: domain.Failure[UserPermissions](domain.NewNotFound("NF", "nf"))},
 		NewCache(),
 		false,
 	)
 	w = httptest.NewRecorder()
-	g403.RequirePermission("orders:read", func(w http.ResponseWriter, _ *http.Request) {})(w, req)
+	noActiveUser.RequirePermission("orders:read", func(w http.ResponseWriter, _ *http.Request) {})(w, req)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 when no active user matches the token, got %d", w.Code)
 	}
@@ -174,7 +170,7 @@ func TestGuardAuthRBACAndOIDCJIT(t *testing.T) {
 	w = httptest.NewRecorder()
 	gOidc.RequirePermission("orders:read", func(w http.ResponseWriter, r *http.Request) {
 		p, ok := PrincipalFromContext(r.Context())
-		if !ok || p.UserID != uid || !p.HasPermission("orders:read") {
+		if !ok || p.UserID != uid || !p.HasPermission("orders:read") || p.HasPermission("orders:manage") {
 			t.Fatal("missing or invalid principal")
 		}
 		w.WriteHeader(http.StatusOK)

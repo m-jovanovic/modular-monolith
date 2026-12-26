@@ -196,10 +196,6 @@ func GetOrdersEndpoint(h *GetOrdersHandler) http.HandlerFunc {
 		}
 
 		res, err := h.Handle(r.Context(), GetOrdersQuery{CustomerID: customerID, Status: q.Get("status"), Search: q.Get("search"), Page: page, PageSize: pageSize})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		web.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteOK(w, res, err)
 	}
 }

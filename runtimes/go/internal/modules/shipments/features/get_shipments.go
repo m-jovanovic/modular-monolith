@@ -212,10 +212,6 @@ func GetShipmentsEndpoint(h *GetShipmentsHandler) http.HandlerFunc {
 			return
 		}
 		res, err := h.Handle(r.Context(), GetShipmentsQuery{Status: q.Get("status"), Search: q.Get("search"), CustomerID: customerID, Page: page, PageSize: pageSize})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		web.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteOK(w, res, err)
 	}
 }

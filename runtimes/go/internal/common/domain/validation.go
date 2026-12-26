@@ -10,15 +10,14 @@ import (
 
 // Validation rule names. A validation error code is "<Field>.<Rule>" (conformance spec §5.1).
 const (
-	RuleNotEmpty           = "NotEmpty"
-	RuleMinLength          = "MinLength"
-	RuleMaxLength          = "MaxLength"
-	RuleLength             = "Length"
-	RuleInvalidFormat      = "InvalidFormat"
-	RuleGreaterThan        = "GreaterThan"
-	RuleGreaterThanOrEqual = "GreaterThanOrEqual"
-	RuleLessThanOrEqual    = "LessThanOrEqual"
-	RuleOutOfRange         = "OutOfRange"
+	RuleNotEmpty        = "NotEmpty"
+	RuleMinLength       = "MinLength"
+	RuleMaxLength       = "MaxLength"
+	RuleLength          = "Length"
+	RuleInvalidFormat   = "InvalidFormat"
+	RuleGreaterThan     = "GreaterThan"
+	RuleLessThanOrEqual = "LessThanOrEqual"
+	RuleOutOfRange      = "OutOfRange"
 )
 
 // Validator checks every field and keeps at most one error per field: the first rule that fails.

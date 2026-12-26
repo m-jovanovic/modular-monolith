@@ -14,11 +14,6 @@ type UserPermissions struct {
 	Permissions map[string]struct{}
 }
 
-func (u UserPermissions) Has(permission string) bool {
-	_, ok := u.Permissions[permission]
-	return ok
-}
-
 // ExternalIdentity holds claims extracted from an external OIDC bearer token.
 type ExternalIdentity struct {
 	IdentityID string

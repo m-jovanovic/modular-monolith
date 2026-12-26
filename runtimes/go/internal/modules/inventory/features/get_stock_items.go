@@ -116,14 +116,6 @@ func GetStockItemsEndpoint(h *GetStockItemsHandler) http.HandlerFunc {
 		res, err := h.Handle(r.Context(), GetStockItemsQuery{
 			LowStockOnly: lowStockOnly, Status: q.Get("status"), Search: q.Get("search"), LowStockFirst: lowStockFirst, Page: page, PageSize: pageSize,
 		})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		web.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteOK(w, res, err)
 	}
 }

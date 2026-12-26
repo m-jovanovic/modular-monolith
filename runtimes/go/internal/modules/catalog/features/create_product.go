@@ -48,23 +48,15 @@ func (h *CreateProductHandler) Handle(ctx context.Context, cmd CreateProductComm
 		return domain.Failure[uuid.UUID](verr), nil
 	}
 
-	cat, err := h.db.GetCategoryByID(ctx, cmd.CategoryID)
+	exists, err := h.db.CategoryExists(ctx, cmd.CategoryID)
 	if err != nil {
 		return domain.Result[uuid.UUID]{}, err
 	}
-	if cat == nil {
+	if !exists {
 		return domain.Failure[uuid.UUID](catdomain.ErrCategoryNotFound(cmd.CategoryID)), nil
 	}
 
 	normSKU := strings.ToUpper(strings.TrimSpace(cmd.SKU))
-	dup, err := h.db.ProductExistsBySKU(ctx, normSKU)
-	if err != nil {
-		return domain.Result[uuid.UUID]{}, err
-	}
-	if dup {
-		return domain.Failure[uuid.UUID](catdomain.ErrDuplicateSKU(normSKU)), nil
-	}
-
 	now := h.clock.NowUTC()
 	draftRes := catdomain.CreateDraftProduct(
 		cmd.CategoryID,
@@ -89,7 +81,6 @@ func (h *CreateProductHandler) Handle(ctx context.Context, cmd CreateProductComm
 	}
 
 	if err := h.db.InsertProduct(ctx, prod); err != nil {
-		// A concurrent create of the same SKU passed the check above and committed first.
 		if database.IsDuplicateSKU(err) {
 			return domain.Failure[uuid.UUID](catdomain.ErrDuplicateSKU(normSKU)), nil
 		}

@@ -13,7 +13,6 @@ import (
 // AuthPrincipal holds the authenticated caller's user ID, email, identity ID, and RBAC permissions.
 type AuthPrincipal struct {
 	UserID      uuid.UUID
-	IdentityID  string
 	Email       string
 	Permissions map[string]struct{}
 }
@@ -106,7 +105,6 @@ func (g *Guard) authenticate(r *http.Request) (AuthPrincipal, bool, error) {
 	}
 	return AuthPrincipal{
 		UserID:      perms.UserID,
-		IdentityID:  claims.IdentityID,
 		Email:       claims.Email,
 		Permissions: perms.Permissions,
 	}, true, nil
