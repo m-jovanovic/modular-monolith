@@ -17,7 +17,7 @@ pub struct User {
     pub is_active: bool,
     pub created_at_utc: DateTime<Utc>,
     pub roles: Vec<Role>,
-    domain_events: Vec<DomainEventEnvelope>,
+    pub(crate) domain_events: Vec<DomainEventEnvelope>,
 }
 
 impl User {
@@ -97,38 +97,6 @@ impl User {
         Ok(user)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn rehydrate(
-        id: Uuid,
-        email: String,
-        first_name: String,
-        last_name: String,
-        password_hash: Option<String>,
-        identity_id: String,
-        is_active: bool,
-        created_at_utc: DateTime<Utc>,
-        roles: Vec<Role>,
-    ) -> Self {
-        Self {
-            id,
-            email,
-            first_name,
-            last_name,
-            password_hash,
-            identity_id,
-            is_active,
-            created_at_utc,
-            roles,
-            domain_events: Vec::new(),
-        }
-    }
-
-    pub fn link_external_identity(&mut self, identity_id: &str) {
-        if !identity_id.trim().is_empty() {
-            self.identity_id = identity_id.trim().to_string();
-        }
-    }
-
     pub fn update_profile(
         &mut self,
         first_name: &str,
@@ -173,7 +141,6 @@ impl User {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::users::domain::UserErrors;
 
     #[test]
     fn user_creation_normalizes_email_and_emits_registered_event() {
@@ -255,33 +222,7 @@ mod tests {
         assert!(ext.password_hash.is_none());
         assert_eq!(ext.take_domain_events().len(), 1);
 
-        ext.link_external_identity("   ");
-        assert_eq!(ext.identity_id, "auth0|123");
-        ext.link_external_identity(" okta|456 ");
-        assert_eq!(ext.identity_id, "okta|456");
-
         ext.set_single_role(Role::WarehouseOperator);
         assert_eq!(ext.roles, vec![Role::WarehouseOperator]);
-
-        let rehydrated = User::rehydrate(
-            ext.id,
-            ext.email.clone(),
-            ext.first_name.clone(),
-            ext.last_name.clone(),
-            None,
-            ext.identity_id.clone(),
-            false,
-            now,
-            vec![Role::Customer],
-        );
-        assert!(!rehydrated.is_active);
-
-        let _ = UserErrors::not_found(Uuid::now_v7());
-        let _ = UserErrors::email_already_in_use();
-        let _ = UserErrors::invalid_credentials();
-        let _ = UserErrors::deactivated();
-        let _ = UserErrors::invalid_role("Bogus");
-        let _ = UserErrors::local_auth_disabled_register();
-        let _ = UserErrors::local_auth_disabled_login();
     }
 }

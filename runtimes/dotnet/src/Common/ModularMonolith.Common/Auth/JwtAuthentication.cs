@@ -78,13 +78,8 @@ public sealed class JwtOptions
 
 public static class JwtSecretValidator
 {
-    public static bool IsKnownInsecurePlaceholder(string? secretKey)
+    private static bool IsKnownInsecurePlaceholder(string secretKey)
     {
-        if (string.IsNullOrWhiteSpace(secretKey))
-        {
-            return true;
-        }
-
         string normalized = secretKey.Trim();
         return normalized.StartsWith("modular-monolith-local-development-jwt-signing-key", StringComparison.OrdinalIgnoreCase)
             || normalized.StartsWith("replace-with-", StringComparison.OrdinalIgnoreCase)
@@ -121,7 +116,6 @@ public static class CustomClaims
     public const string Sub = "sub";
     public const string InternalUserId = "uid";
     public const string Permission = "permission";
-    public const string Role = ClaimTypes.Role;
 }
 
 public static class ClaimsPrincipalExtensions

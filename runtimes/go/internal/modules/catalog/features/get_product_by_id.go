@@ -59,15 +59,7 @@ func GetProductByIDEndpoint(h *GetProductByIDHandler) http.HandlerFunc {
 			return
 		}
 		res, err := h.Handle(r.Context(), GetProductByIDQuery{ProductID: id})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		web.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteOK(w, res, err)
 	}
 }
 
@@ -80,33 +72,30 @@ func queryProductByID(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID) (*P
 		JOIN catalog.categories c ON c.id = p.category_id
 		WHERE p.id = $1`
 
-	var pid, cid uuid.UUID
-	var r ProductResponse
-	var createdAt, updatedAt time.Time
-	err := pool.QueryRow(ctx, sql, id).Scan(
-		&pid,
-		&cid,
-		&r.CategoryName,
-		&r.SKU,
-		&r.Name,
-		&r.Description,
-		&r.UnitPrice,
-		&r.Currency,
-		&r.WeightGrams,
-		&r.Status,
-		&createdAt,
-		&updatedAt,
-	)
+	r, err := scanProduct(pool.QueryRow(ctx, sql, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	return &r, nil
+}
+
+// scanProduct reads the columns both product queries select, in their order.
+func scanProduct(row pgx.Row) (ProductResponse, error) {
+	var pid, cid uuid.UUID
+	var r ProductResponse
+	var createdAt, updatedAt time.Time
+	if err := row.Scan(
+		&pid, &cid, &r.CategoryName, &r.SKU, &r.Name, &r.Description, &r.UnitPrice,
+		&r.Currency, &r.WeightGrams, &r.Status, &createdAt, &updatedAt,
+	); err != nil {
+		return ProductResponse{}, err
+	}
 	r.ID = pid.String()
 	r.CategoryID = cid.String()
-	r.UnitPrice = domain.RoundMoney(r.UnitPrice)
 	r.CreatedAtUTC = domain.FormatUTC(createdAt)
 	r.UpdatedAtUTC = domain.FormatUTC(updatedAt)
-	return &r, nil
+	return r, nil
 }

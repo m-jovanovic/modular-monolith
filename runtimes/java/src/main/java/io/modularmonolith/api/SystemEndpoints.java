@@ -34,7 +34,6 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
 @RestController
 public class SystemEndpoints {
     private static final Logger LOG = LoggerFactory.getLogger(SystemEndpoints.class);
-    private static final List<String> REQUIRED_SCHEMAS = List.of("users", "catalog", "inventory", "orders", "shipments");
     private static final List<String> OTEL_SIGNALS = List.of("Traces", "Metrics", "Logs");
 
     public record HealthCheckEntry(String name, String status, double durationMs, String error) {
@@ -73,9 +72,10 @@ public class SystemEndpoints {
     @GetMapping("/ready")
     public ResponseEntity<HealthReportDto> ready() {
         long totalStart = System.nanoTime();
-        List<HealthCheckEntry> checks = new ArrayList<>(REQUIRED_SCHEMAS.size());
+        List<HealthCheckEntry> checks = new ArrayList<>(schemas.size());
         boolean allHealthy = true;
-        for (String schema : REQUIRED_SCHEMAS) {
+        for (RegisteredModuleSchema module : schemas) {
+            String schema = module.schemaName();
             long start = System.nanoTime();
             try {
                 Boolean exists = jdbcTemplate.queryForObject(
@@ -136,17 +136,10 @@ public class SystemEndpoints {
 
     @PostMapping("/api/system/event-bus/dead-letters/{id}/replay")
     @RequirePermission("system:manage")
-    public ResponseEntity<Object> replay(@PathVariable String id) {
-        // An id that is not a GUID cannot name a dead letter, so it is simply not found.
-        UUID deadLetterId;
-        try {
-            deadLetterId = UUID.fromString(id.trim());
-        } catch (IllegalArgumentException ex) {
-            return ResponseEntity.notFound().build();
-        }
-        return diagnostics.replayDeadLetter(deadLetterId)
+    public ResponseEntity<Object> replay(@PathVariable UUID id) {
+        return diagnostics.replayDeadLetter(id)
                 .map(ApiResults::noContent)
-                .orElseGet(() -> ResponseEntity.notFound().build());
+                .orElseGet(() -> GlobalRestExceptionHandler.routingProblem(HttpStatus.NOT_FOUND));
     }
 
     @PostMapping("/api/system/event-bus/subscriptions/{name}/redrive")

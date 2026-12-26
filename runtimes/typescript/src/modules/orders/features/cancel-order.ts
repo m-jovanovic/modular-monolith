@@ -1,11 +1,11 @@
 import { OrdersDb } from "../database/orders-db.js";
-import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
-import { type IEventBus } from "../../../common/event-bus/events.js";
+import { type Clock, type DomainEventHandler, Validator } from "../../../common/kernel.js";
+import { type IEventBus, publishAs } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { type OrderCancelledDomainEvent, OrderErrors } from "../domain/index.js";
 import { createOrderCancelledIntegrationEvent } from "../contracts/order-cancelled-integration-event.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, noContent, parseJsonBody, requirePermission, resultProblemResponse, uuidParam } from "../../../common/web/api-results.js";
 import { ORDERS_CREATE_PERMISSION, ORDERS_MANAGE_PERMISSION } from "./permissions.js";
 
 export interface CancelOrderCommand {
@@ -52,24 +52,16 @@ export class CancelOrderCommandHandler {
   }
 }
 
-export function createOrderCancelledDomainEventHandler(deps: {
-  eventBus: IEventBus;
-}): DomainEventHandler<OrderCancelledDomainEvent> {
-  return {
-    handlerName: "Orders.OrderCancelledDomainEventHandler",
-    eventType: "Orders.OrderCancelledDomainEvent",
-    async handle(domainEvent: OrderCancelledDomainEvent): Promise<void> {
-      await deps.eventBus.publish(
-        createOrderCancelledIntegrationEvent({
-          id: domainEvent.id,
-          occurredOnUtc: domainEvent.occurredOnUtc,
-          orderId: domainEvent.orderId,
-          orderNumber: domainEvent.orderNumber,
-          reason: domainEvent.reason,
-        }),
-      );
-    },
-  };
+export function createOrderCancelledDomainEventHandler(deps: { eventBus: IEventBus }): DomainEventHandler<OrderCancelledDomainEvent> {
+  return publishAs(deps.eventBus, "Orders.OrderCancelledDomainEvent", (domainEvent) =>
+    createOrderCancelledIntegrationEvent({
+      id: domainEvent.id,
+      occurredOnUtc: domainEvent.occurredOnUtc,
+      orderId: domainEvent.orderId,
+      orderNumber: domainEvent.orderNumber,
+      reason: domainEvent.reason,
+    }),
+  );
 }
 
 export function registerCancelOrderEndpoint(
@@ -81,12 +73,9 @@ export function registerCancelOrderEndpoint(
   router.post(
     "/api/orders/:id/cancel",
     requirePermission(ORDERS_CREATE_PERMISSION),
+    uuidParam("id"),
     async (c) => {
       const id = c.req.param("id");
-      if (!isValidUuid(id)) {
-        return c.body(null, 404);
-      }
-
       const bodyResult = await parseJsonBody<{ reason?: string | null }>(c, { reason: "string" }, true);
       if (bodyResult.isFailure) {
         return resultProblemResponse(c, bodyResult);
@@ -101,10 +90,7 @@ export function registerCancelOrderEndpoint(
         reason: bodyResult.value.reason ?? "Cancelled via API",
       });
 
-      if (result.isFailure) {
-        return resultProblemResponse(c, result);
-      }
-      return c.body(null, 204);
+      return noContent(c, result);
     },
   );
 }

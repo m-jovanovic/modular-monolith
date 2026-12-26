@@ -5,7 +5,6 @@ import io.modularmonolith.common.eventbus.RabbitMqOptions;
 import io.modularmonolith.common.outbox.OutboxOptions;
 import java.net.URI;
 import java.net.URLDecoder;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -52,7 +51,7 @@ public final class AppEnvironmentConfig {
     private final long otelMetricExportIntervalMillis;
 
     public AppEnvironmentConfig(Map<String, String> env) {
-        String dbUrl = firstNonBlank(env, "DATABASE_URL", "APP_TEST_DATABASE_URL", "SPRING_DATASOURCE_URL");
+        String dbUrl = firstNonBlank(env, "APP_TEST_DATABASE_URL", "DATABASE_URL", "SPRING_DATASOURCE_URL");
         String adoConn = firstNonBlank(env, "ConnectionStrings__Database", "ConnectionStrings:Database");
         DatabaseConnectionSpec parsedDb = parseDatabaseConnection(dbUrl, adoConn);
         String fallbackUser = firstNonBlank(env, "SPRING_DATASOURCE_USERNAME");
@@ -63,13 +62,15 @@ public final class AppEnvironmentConfig {
                 parsedDb.password() != null ? parsedDb.password() : fallbackPass);
 
         this.applyMigrationsOnStartup = parseBool(
-                firstNonBlank(env, "Database__ApplyMigrationsOnStartup", "DATABASE_APPLY_MIGRATIONS"),
-                true);
+                env, true, "Database__ApplyMigrationsOnStartup", "DATABASE_APPLY_MIGRATIONS");
         this.environment = firstNonBlankOrDefault(
-                env, "Production", "ASPNETCORE_ENVIRONMENT", "APP_ENV", "JAVA_ENV");
+                env, "Production", "ASPNETCORE_ENVIRONMENT", "APP_ENV");
         this.authMode = firstNonBlankOrDefault(env, "LocalJwt", "Authentication__Mode", "AUTH_MODE");
-        this.seedDemoData = isDevelopment() && !isOidcMode() && parseBool(
-                firstNonBlank(env, "Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA"), false);
+        if (!isOidcMode() && !"LocalJwt".equalsIgnoreCase(authMode)) {
+            throw new IllegalStateException("Authentication:Mode must be LocalJwt or Oidc, not '" + authMode + "'.");
+        }
+        boolean seedRequested = parseBool(env, false, "Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA");
+        this.seedDemoData = seedRequested && isDevelopment() && !isOidcMode();
         this.firstAdminEmail = firstNonBlankOrDefault(env, "", "FirstAdmin__Email", "FIRST_ADMIN_EMAIL");
         String adminPassword = env.getOrDefault("FirstAdmin__Password", ""); // not trimmed: login compares it as typed
         this.firstAdminPassword = adminPassword.isEmpty()
@@ -82,11 +83,9 @@ public final class AppEnvironmentConfig {
         this.oidcMetadataAddress = firstNonBlankOrDefault(
                 env, "", "Authentication__Oidc__MetadataAddress", "AUTH_OIDC_METADATA_ADDRESS");
         this.oidcAutoProvisionUsers = parseBool(
-                firstNonBlank(env, "Authentication__Oidc__AutoProvisionUsers", "AUTH_OIDC_AUTO_PROVISION_USERS"),
-                true);
+                env, true, "Authentication__Oidc__AutoProvisionUsers", "AUTH_OIDC_AUTO_PROVISION_USERS");
         this.oidcRequireHttpsMetadata = parseBool(
-                firstNonBlank(env, "Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS"),
-                true);
+                env, true, "Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS");
 
         this.jwtIssuer = firstNonBlankOrDefault(env, "modular-monolith-api", "Jwt__Issuer", "JWT_ISSUER");
         this.jwtAudience = firstNonBlankOrDefault(env, "modular-monolith-web", "Jwt__Audience", "JWT_AUDIENCE");
@@ -98,9 +97,7 @@ public final class AppEnvironmentConfig {
         } else {
             this.jwtSecretKey = "";
         }
-        this.jwtExpirationMinutes = parseInt(
-                firstNonBlank(env, "Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"),
-                60);
+        this.jwtExpirationMinutes = parseInt(env, 60, "Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES");
 
         if (!isOidcMode()) {
             if (jwtSecretKey.isBlank()) {
@@ -134,11 +131,11 @@ public final class AppEnvironmentConfig {
             }
         }
 
-        int capacity = parseInt(firstNonBlank(env, "EventBus__ChannelCapacity", "EVENTBUS_CHANNEL_CAPACITY"), 1024);
-        int maxAttempts = parseInt(firstNonBlank(env, "EventBus__MaxDeliveryAttempts", "EVENTBUS_MAX_DELIVERY_ATTEMPTS"), 3);
-        int retryDelayMs = parseInt(firstNonBlank(env, "EventBus__InitialRetryDelayMs", "EVENTBUS_INITIAL_RETRY_DELAY_MS"), 75);
-        this.eventBusOptions = new EventBusOptions(capacity, maxAttempts, retryDelayMs, parseInt(
-                firstNonBlank(env, "EventBus__ConsumerConcurrency"), EventBusOptions.DEFAULT_CONSUMER_CONCURRENCY));
+        int capacity = parseInt(env, 1024, "EventBus__ChannelCapacity", "EVENTBUS_CHANNEL_CAPACITY");
+        int maxAttempts = parseInt(env, 3, "EventBus__MaxDeliveryAttempts", "EVENTBUS_MAX_DELIVERY_ATTEMPTS");
+        int retryDelayMs = parseInt(env, 75, "EventBus__InitialRetryDelayMs", "EVENTBUS_INITIAL_RETRY_DELAY_MS");
+        this.eventBusOptions = new EventBusOptions(capacity, maxAttempts, retryDelayMs,
+                parseInt(env, EventBusOptions.DEFAULT_CONSUMER_CONCURRENCY, "EventBus__ConsumerConcurrency"));
         String transport = firstNonBlank(env, "EventBus__Transport");
         if (transport == null || transport.equalsIgnoreCase("InMemory") || transport.equalsIgnoreCase("in-memory")) {
             this.eventBusTransport = "InMemory";
@@ -152,18 +149,18 @@ public final class AppEnvironmentConfig {
                 firstNonBlank(env, "EventBus__RabbitMq__ConnectionString"),
                 firstNonBlank(env, "EventBus__RabbitMq__Exchange"),
                 eventBusOptions.consumerConcurrency());
-        int outboxAttempts = parseInt(firstNonBlank(env, "Outbox__MaxAttempts"), 10);
-        int outboxDelay = parseInt(firstNonBlank(env, "Outbox__RetryDelaySeconds"), 30);
+        int outboxAttempts = parseInt(env, 10, "Outbox__MaxAttempts");
+        int outboxDelay = parseInt(env, 30, "Outbox__RetryDelaySeconds");
         if (outboxAttempts < 1 || outboxDelay < 0) {
             throw new IllegalStateException(
                     "Outbox:MaxAttempts must be positive and Outbox:RetryDelaySeconds non-negative.");
         }
         this.outboxOptions = new OutboxOptions(
-                outboxAttempts, outboxDelay, parseInt(firstNonBlank(env, "Outbox__RetentionDays"), 7),
-                parseInt(firstNonBlank(env, "Outbox__Workers"), OutboxOptions.DEFAULT_WORKERS),
+                outboxAttempts, outboxDelay, parseInt(env, 7, "Outbox__RetentionDays"),
+                parseInt(env, OutboxOptions.DEFAULT_WORKERS, "Outbox__Workers"),
                 eventBusOptions.consumerConcurrency());
-        this.authRateLimitPermits = parseInt(firstNonBlank(env, "RateLimiting__AuthPermitLimit"), 20);
-        this.authRateLimitWindowSeconds = parseInt(firstNonBlank(env, "RateLimiting__AuthWindowSeconds"), 60);
+        this.authRateLimitPermits = parseInt(env, 20, "RateLimiting__AuthPermitLimit");
+        this.authRateLimitWindowSeconds = parseInt(env, 60, "RateLimiting__AuthWindowSeconds");
         this.trustedProxies = TrustedProxies.parse(firstNonBlank(env, "ForwardedHeaders__TrustedProxies"));
         if (authRateLimitPermits < 1 || authRateLimitWindowSeconds < 1) {
             throw new IllegalStateException(
@@ -198,16 +195,7 @@ public final class AppEnvironmentConfig {
         }
         this.otlpHttpTracesUrl = chosenHttpBase != null ? normalizeTracesUrl(chosenHttpBase) : null;
         this.otlpReportedEndpoint = httpEndpoint != null ? httpEndpoint : genericEndpoint;
-        long metricInterval = 60_000;
-        String rawMetricInterval = firstNonBlank(env, "OTEL_METRIC_EXPORT_INTERVAL");
-        if (rawMetricInterval != null) {
-            try {
-                metricInterval = Long.parseLong(rawMetricInterval.strip());
-            } catch (NumberFormatException ignored) {
-                metricInterval = 60_000;
-            }
-        }
-        this.otelMetricExportIntervalMillis = Math.max(100, metricInterval);
+        this.otelMetricExportIntervalMillis = Math.max(100, parseInt(env, 60_000, "OTEL_METRIC_EXPORT_INTERVAL"));
     }
 
     public static AppEnvironmentConfig fromSystemEnv() {
@@ -230,15 +218,20 @@ public final class AppEnvironmentConfig {
                     ? "http://" + raw.substring("postgres://".length())
                     : "http://" + raw.substring("postgresql://".length());
             URI uri = URI.create(httpNormalized);
-            String host = uri.getHost() != null ? uri.getHost() : "localhost";
-            int port = uri.getPort() > 0 ? uri.getPort() : 5432;
+            // Split by hand: URI finds no host, port or user in an authority like u:p@my_db:5432.
+            String authority = uri.getRawAuthority() != null ? uri.getRawAuthority() : "";
+            int at = authority.lastIndexOf('@');
+            String address = at + 1 < authority.length() ? authority.substring(at + 1) : "localhost";
+            if (!address.matches(".*:\\d+")) {
+                address += ":5432";
+            }
             String path = uri.getPath() != null && uri.getPath().length() > 1 ? uri.getPath().substring(1) : "modular_monolith";
             String query = uri.getRawQuery();
 
             String username = null;
             String password = null;
-            String userInfo = uri.getRawUserInfo();
-            if (userInfo != null && !userInfo.isEmpty()) {
+            String userInfo = at > 0 ? authority.substring(0, at) : "";
+            if (!userInfo.isEmpty()) {
                 // URI user info permits literal plus signs. URLDecoder treats them as form spaces.
                 userInfo = userInfo.replace("+", "%2B");
                 int colon = userInfo.indexOf(':');
@@ -250,7 +243,7 @@ public final class AppEnvironmentConfig {
                 }
             }
 
-            String jdbc = "jdbc:postgresql://" + host + ":" + port + "/" + path
+            String jdbc = "jdbc:postgresql://" + address + "/" + path
                     + (query != null && !query.isBlank() ? "?" + query : "");
             return new DatabaseConnectionSpec(jdbc, username, password);
         }
@@ -283,12 +276,14 @@ public final class AppEnvironmentConfig {
     /** Npgsql's {@code SSL Mode} values ({@code VerifyFull}) in pgjdbc's spelling ({@code verify-full}). */
     private static String pgjdbcSslMode(String npgsqlMode) {
         String mode = npgsqlMode.trim().toLowerCase(Locale.ROOT).replace("-", "");
-        String mapped = switch (mode) {
+        return switch (mode) {
             case "verifyca" -> "verify-ca";
             case "verifyfull" -> "verify-full";
-            default -> mode;
+            case "disable", "allow", "prefer", "require" -> mode;
+            default -> throw new IllegalStateException("SSL Mode '" + npgsqlMode
+                    + "' in ConnectionStrings:Database is not supported; use Disable, Allow, Prefer, Require, VerifyCA"
+                    + " or VerifyFull.");
         };
-        return URLEncoder.encode(mapped, StandardCharsets.UTF_8);
     }
 
     private static String normalizeTracesUrl(String base) {
@@ -317,21 +312,27 @@ public final class AppEnvironmentConfig {
         return found != null ? found : fallback;
     }
 
-    private static boolean parseBool(String value, boolean fallback) {
-        if (value == null || value.isBlank()) {
+    private static boolean parseBool(Map<String, String> env, boolean fallback, String... keys) {
+        String value = firstNonBlank(env, keys);
+        if (value == null) {
             return fallback;
         }
-        return "true".equalsIgnoreCase(value) || "1".equals(value);
+        return switch (value.toLowerCase(Locale.ROOT)) {
+            case "true", "1", "yes", "on" -> true;
+            case "false", "0", "no", "off" -> false;
+            default -> throw new IllegalStateException(keys[0] + " must be true or false, not '" + value + "'.");
+        };
     }
 
-    private static int parseInt(String value, int fallback) {
-        if (value == null || value.isBlank()) {
+    private static int parseInt(Map<String, String> env, int fallback, String... keys) {
+        String value = firstNonBlank(env, keys);
+        if (value == null) {
             return fallback;
         }
         try {
-            return Integer.parseInt(value.trim());
+            return Integer.parseInt(value);
         } catch (NumberFormatException ex) {
-            return fallback;
+            throw new IllegalStateException(keys[0] + " must be a whole number, not '" + value + "'.", ex);
         }
     }
 

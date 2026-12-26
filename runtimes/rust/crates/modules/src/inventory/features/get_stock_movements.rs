@@ -23,7 +23,7 @@ use sqlx::{AssertSqlSafe, PgPool};
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StockMovementResponse {
     pub id: Uuid,
@@ -44,8 +44,46 @@ impl GetStockMovementsHandler {
         product_id: Option<Uuid>,
         limit: i32,
     ) -> AppResult<Vec<StockMovementResponse>> {
-        let clamped = limit.clamp(1, 200);
-        query_get_stock_movements(pool, product_id, clamped).await
+        let limit = limit.clamp(1, 200);
+        let filters: &[&str] = if product_id.is_some() {
+            &["m.product_id = $1"]
+        } else {
+            &[]
+        };
+        let filter = where_clause(filters);
+        let sql = format!(
+            r#"SELECT
+            m.id,
+            m.product_id,
+            m.sku,
+            m.movement_type,
+            m.quantity_delta,
+            m.reference,
+            m.occurred_at_utc
+        FROM inventory.stock_movements m
+        {filter}
+        ORDER BY m.occurred_at_utc DESC, m.sku ASC, m.movement_type ASC
+        LIMIT $2"#
+        );
+        let rows = sqlx::query(AssertSqlSafe(sql))
+            .bind(product_id)
+            .bind(limit as i64)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| StockMovementResponse {
+                id: r.get("id"),
+                product_id: r.get("product_id"),
+                sku: r.get("sku"),
+                movement_type: r.get("movement_type"),
+                quantity_delta: r.get("quantity_delta"),
+                reference: r.get("reference"),
+                occurred_at_utc: r.get("occurred_at_utc"),
+            })
+            .collect())
     }
 }
 
@@ -60,10 +98,8 @@ pub(crate) async fn get_stock_movements(
     State(module): State<Arc<InventoryModule>>,
     auth: Option<Extension<AuthOutcome>>,
     ApiQuery(params): ApiQuery<MovementsQueryParams>,
-) -> Response {
-    if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), PERM_READ_INVENTORY) {
-        return resp;
-    }
+) -> Result<Response, Response> {
+    require_permission(auth.as_ref().map(|e| &e.0), PERM_READ_INVENTORY)?;
     let product_id = match params
         .product_id
         .as_deref()
@@ -73,65 +109,18 @@ pub(crate) async fn get_stock_movements(
         Some(raw) => match Uuid::parse_str(raw) {
             Ok(id) => Some(id),
             Err(_) => {
-                return api_problem(AppError::single_validation(
+                return Err(api_problem(AppError::single_validation(
                     "ProductId.Invalid",
                     "Invalid productId UUID parameter.",
-                ))
+                )))
             }
         },
         None => None,
     };
 
-    match GetStockMovementsHandler::handle(&module.pool, product_id, params.limit.unwrap_or(50))
-        .await
-    {
-        Ok(list) => (StatusCode::OK, Json(list)).into_response(),
-        Err(err) => api_problem(err),
-    }
-}
-
-pub(crate) async fn query_get_stock_movements(
-    pool: &PgPool,
-    product_id: Option<Uuid>,
-    limit: i32,
-) -> AppResult<Vec<StockMovementResponse>> {
-    let filters: &[&str] = if product_id.is_some() {
-        &["m.product_id = $1"]
-    } else {
-        &[]
-    };
-    let filter = where_clause(filters);
-    let sql = format!(
-        r#"SELECT
-            m.id,
-            m.product_id,
-            m.sku,
-            m.movement_type,
-            m.quantity_delta,
-            m.reference,
-            m.occurred_at_utc
-        FROM inventory.stock_movements m
-        {filter}
-        ORDER BY m.occurred_at_utc DESC, m.sku ASC, m.movement_type ASC
-        LIMIT $2"#
-    );
-    let rows = sqlx::query(AssertSqlSafe(sql))
-        .bind(product_id)
-        .bind(limit as i64)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
-
-    Ok(rows
-        .into_iter()
-        .map(|r| StockMovementResponse {
-            id: r.get("id"),
-            product_id: r.get("product_id"),
-            sku: r.get("sku"),
-            movement_type: r.get("movement_type"),
-            quantity_delta: r.get("quantity_delta"),
-            reference: r.get("reference"),
-            occurred_at_utc: r.get("occurred_at_utc"),
-        })
-        .collect())
+    let list =
+        GetStockMovementsHandler::handle(&module.pool, product_id, params.limit.unwrap_or(50))
+            .await
+            .map_err(api_problem)?;
+    Ok((StatusCode::OK, Json(list)).into_response())
 }

@@ -17,15 +17,8 @@ export class MarkOrderDeliveredCommandHandler {
   ) {}
 
   public async handle(command: MarkOrderDeliveredCommand): Promise<Result<void>> {
-    return this.deps.db.runInTransaction(async (tx) => {
-      const order = await tx.getOrder(command.orderId);
-      if (!order) {
-        return Result.ok();
-      }
-      order.markDelivered(this.deps.clock());
-      await tx.updateOrder(order);
-      return Result.ok();
-    });
+    await this.deps.db.applySagaChange(command.orderId, (order) => order.markDelivered(this.deps.clock()));
+    return Result.ok();
   }
 }
 

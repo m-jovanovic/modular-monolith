@@ -1,10 +1,13 @@
 package common_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,7 +33,7 @@ func (e numberedIntegrationEvt) EventID() uuid.UUID     { return e.ID }
 func (numberedIntegrationEvt) OccurredOnUTC() time.Time { return time.Time{} }
 func (numberedIntegrationEvt) EventTypeName() string    { return "NumberedIntegrationEvent" }
 
-// newOutboxSchema creates a schema that holds only the outbox tables and count numbered messages in
+// newOutboxSchema creates a schema that holds only the messaging tables and count numbered messages in
 // outbox order. Each test uses its own schema because Go runs the packages' tests side by side.
 func newOutboxSchema(t *testing.T, schema string, count int) *pgxpool.Pool {
 	t.Helper()
@@ -47,28 +50,7 @@ func newOutboxSchema(t *testing.T, schema string, count int) *pgxpool.Pool {
 		_, _ = pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
 		pool.Close()
 	})
-	_, err = pool.Exec(ctx, `
-		DROP SCHEMA IF EXISTS `+schema+` CASCADE;
-		CREATE SCHEMA `+schema+`;
-		CREATE TABLE `+schema+`.outbox_messages (
-			id uuid PRIMARY KEY,
-			type varchar(300) NOT NULL,
-			content jsonb NOT NULL,
-			trace_parent varchar(128) NULL,
-			occurred_on_utc timestamptz NOT NULL,
-			processed_on_utc timestamptz NULL,
-			error varchar(2000) NULL,
-			attempt_count integer NOT NULL DEFAULT 0,
-			next_attempt_on_utc timestamptz NULL
-		);
-		CREATE TABLE `+schema+`.outbox_message_consumers (
-			outbox_message_id uuid NOT NULL,
-			name varchar(500) NOT NULL,
-			PRIMARY KEY (outbox_message_id, name)
-		)`)
-	if err != nil {
-		t.Fatalf("setup of %s failed: %v", schema, err)
-	}
+	createMessagingTables(t, pool, schema)
 	_, err = pool.Exec(ctx, `
 		INSERT INTO `+schema+`.outbox_messages (id, type, content, occurred_on_utc)
 		SELECT gen_random_uuid(), 'Numbered.v1', jsonb_build_object('n', n), now() - make_interval(secs => $1::int - n)
@@ -273,7 +255,7 @@ func TestSlowMessagesDoNotHoldUpTheOutboxAndFinishOnTheirOwn(t *testing.T) {
 	if leased := count(`processed_on_utc IS NULL AND attempt_count = 0 AND next_attempt_on_utc > now() + interval '5 seconds'`); leased != slow {
 		t.Fatalf("expected %d leased messages, got %d", slow, leased)
 	}
-	if !proc.IsBusy() {
+	if !proc.HasSlowMessages() {
 		t.Fatal("expected the processor to be busy with the slow messages")
 	}
 
@@ -335,6 +317,30 @@ func TestOneOutboxWorkerAndOneConsumerHandleInOutboxOrder(t *testing.T) {
 	defer mu.Unlock()
 	if !slices.Equal(handled, want) {
 		t.Fatalf("expected the handling order to be the outbox order, got %v", handled)
+	}
+}
+
+func TestAShutdownDuringDispatchDoesNotParkTheMessage(t *testing.T) {
+	const schema = "modular_monolith_outbox_shutdown_test"
+	pool := newOutboxSchema(t, schema, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+
+	proc := outbox.NewProcessor("ShutdownTest", schema, pool, outbox.NewSignal(), map[string][]outbox.Handler{
+		"Numbered": {outbox.On("Interrupted", func(ctx context.Context, _ numberedEvt) error {
+			cancel()
+			return ctx.Err()
+		})},
+	}, common.NewTelemetry(common.Config{OtelServiceName: "Test"}), outbox.Options{MaxAttempts: 1, Workers: 1})
+	if err := proc.ProcessPending(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected the cancellation, got %v", err)
+	}
+	if strings.Contains(logs.String(), "stays parked") {
+		t.Fatalf("nothing was saved, so nothing is parked: %s", logs.String())
 	}
 }
 

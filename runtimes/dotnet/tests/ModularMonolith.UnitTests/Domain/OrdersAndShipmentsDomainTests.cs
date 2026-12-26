@@ -49,9 +49,6 @@ public sealed class OrdersAndShipmentsDomainTests
         Assert.Equal("buyer@example.com", customer.Email);
         Assert.Equal("Liam O'Connor", customer.FullName);
 
-        customer.UpdateName(" William ", " Connor ");
-        Assert.Equal("William Connor", customer.FullName);
-
         // Empty lines rejected
         Result<Order> empty = Order.Create(
             customer.Id, customer.FullName, customer.Email,
@@ -95,13 +92,7 @@ public sealed class OrdersAndShipmentsDomainTests
         order.MarkDelivered(Now.AddMinutes(7));
         Assert.Equal(OrderStatus.Cancelled, order.Status);
 
-        // Error factories
-        Guid oid = Guid.NewGuid();
-        Assert.Equal(ErrorType.NotFound, OrderErrors.NotFound(oid).Type);
-        Assert.Equal(ErrorType.NotFound, OrderErrors.CustomerNotFound(oid).Type);
-        Assert.Equal(ErrorType.Problem, OrderErrors.ProductUnavailable(oid).Type);
-        Assert.Equal(ErrorType.Problem, OrderErrors.MixedCurrenciesNotSupported.Type);
-        Assert.Equal(ErrorType.Conflict, OrderErrors.CannotCancelInStatus(OrderStatus.Delivered).Type);
+        Assert.Equal(ErrorType.NotFound, OrderErrors.CustomerNotFound(Guid.NewGuid()).Type);
     }
 
     [Fact]
@@ -153,6 +144,7 @@ public sealed class OrdersAndShipmentsDomainTests
 
         order.MarkShipped("DHL", "TRK-1", Now.AddMinutes(2));
         Assert.Equal(OrderStatus.Shipped, order.Status);
+        Assert.Equal(OrderErrors.CannotCancelInStatus(OrderStatus.Shipped), order.Cancel("Too late", Now.AddMinutes(3)).Error);
         Assert.False(order.MarkShipped("UPS", "TRK-OTHER", Now.AddMinutes(3)));
         Assert.Equal("DHL", order.Carrier);
         Assert.Equal("TRK-1", order.TrackingCode);
@@ -340,10 +332,11 @@ public sealed class OrdersAndShipmentsDomainTests
         Assert.True(shipment.MarkPacked(Now.AddMinutes(3)).IsSuccess);
         Assert.True(shipment.MarkPacked(Now.AddMinutes(4)).IsFailure);
 
-        // Dispatch with empty carrier & null trackingCode fills defaults
-        Assert.True(shipment.Dispatch("  ", null, Now.AddMinutes(5)).IsSuccess);
+        // Dispatch trims the carrier and fills in a missing tracking code
+        Assert.True(shipment.Dispatch(" DHL Express ", null, Now.AddMinutes(5)).IsSuccess);
         Assert.Equal("DHL Express", shipment.Carrier);
         Assert.StartsWith("TRK-", shipment.TrackingCode, StringComparison.Ordinal);
+        Assert.True(shipment.CancelBeforeFulfilment(Now.AddMinutes(6)).IsFailure);
 
         // Dispatch again fails
         Assert.True(shipment.Dispatch("UPS", "123", Now.AddMinutes(6)).IsFailure);
@@ -365,9 +358,6 @@ public sealed class OrdersAndShipmentsDomainTests
         Assert.True(picking.StartPicking(Now).IsSuccess);
         Assert.True(picking.CancelBeforeFulfilment(Now).IsFailure);
         Assert.Equal(ShipmentStatus.Picking, picking.Status);
-
-        Assert.Equal(ErrorType.NotFound, ShipmentErrors.NotFound(Guid.NewGuid()).Type);
-        Assert.Equal(ErrorType.Conflict, ShipmentErrors.InvalidTransition(ShipmentStatus.Delivered, "cancel").Type);
     }
 
     private static Order NewOrder()

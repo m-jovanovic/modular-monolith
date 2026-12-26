@@ -66,22 +66,6 @@ public final class Order extends Entity {
             String shippingPostalCode,
             String currency,
             List<OrderLineSnapshot> lineSnapshots,
-            Instant utcNow) {
-        return create(customerId, customerName, recipientName, customerEmail, shippingStreet, shippingCity,
-                shippingCountry, shippingPostalCode, currency, lineSnapshots, utcNow, null);
-    }
-
-    public static Result<Order> create(
-            UUID customerId,
-            String customerName,
-            String recipientName,
-            String customerEmail,
-            String shippingStreet,
-            String shippingCity,
-            String shippingCountry,
-            String shippingPostalCode,
-            String currency,
-            List<OrderLineSnapshot> lineSnapshots,
             Instant utcNow,
             String idempotencyKey) {
         if (lineSnapshots == null || lineSnapshots.isEmpty()) {
@@ -156,8 +140,7 @@ public final class Order extends Entity {
             String idempotencyKey,
             Instant fulfilmentStartedAtUtc,
             Instant createdAtUtc,
-            Instant updatedAtUtc,
-            List<OrderItem> existingItems) {
+            Instant updatedAtUtc) {
         Order o = new Order();
         o.id = id;
         o.orderNumber = orderNumber;
@@ -179,7 +162,6 @@ public final class Order extends Entity {
         o.fulfilmentStartedAtUtc = fulfilmentStartedAtUtc;
         o.createdAtUtc = createdAtUtc;
         o.updatedAtUtc = updatedAtUtc;
-        o.items.addAll(existingItems);
         return o;
     }
 

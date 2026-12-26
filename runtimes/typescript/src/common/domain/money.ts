@@ -1,7 +1,7 @@
 /**
  * Exact decimal money (conformance spec §5.1): amounts are rounded to 2 places with banker's rounding
  * (half to even) on their decimal digits, and line totals and sums are computed in integer cents.
- * A JavaScript number only carries the value; it is never used for money arithmetic.
+ * A JavaScript number is never used for money arithmetic.
  */
 
 const MONEY_TEXT = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i;
@@ -68,14 +68,8 @@ const MAX_MONEY_CENTS = 999_999_999_999_999_999n;
  */
 export class Money {
   public static readonly zero = new Money(0n);
-  /** The largest amount a money column holds. */
-  public static readonly max = new Money(MAX_MONEY_CENTS);
 
   private constructor(public readonly cents: bigint) {}
-
-  public static fromCents(cents: bigint): Money {
-    return new Money(cents);
-  }
 
   /** Rounds an amount (a number, its exact decimal text, or a Money) to 2 places, half to even. */
   public static of(amount: number | string | Money): Money {
@@ -127,11 +121,6 @@ export class Money {
     return `${negative ? "-" : ""}${magnitude / 100n}.${(magnitude % 100n).toString().padStart(2, "0")}`;
   }
 
-  /** The nearest number, for code that only displays or compares amounts. */
-  public toNumber(): number {
-    return Number(this.toString());
-  }
-
   /** JSON.stringify writes the exact decimal as a number. */
   public toJSON(): unknown {
     return JSON.rawJSON(this.toString());
@@ -142,6 +131,12 @@ export class Money {
     return this.toString();
   }
 }
+
+/**
+ * An amount in an integration event. The publisher writes a Money, which becomes a JSON number; an event read from
+ * the broker holds a number or a string. Read it with `Money.of`.
+ */
+export type MoneyValue = Money | number | string;
 
 /** The exact sum of amounts. */
 export function sumMoneyExact(amounts: readonly Money[]): Money {

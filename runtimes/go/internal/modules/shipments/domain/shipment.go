@@ -97,14 +97,10 @@ func (s *Shipment) startFulfilment(now time.Time) {
 		return
 	}
 	s.Raise(ShipmentFulfilmentStartedDomainEvent{
-		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.Must(uuid.NewV7()),
-			OccurredAtUTC: now.UTC(),
-			Type:          EventTypeShipmentFulfilmentStarted,
-		},
-		ShipmentID:     s.ID,
-		ShipmentNumber: s.ShipmentNumber,
-		OrderID:        s.OrderID,
+		BaseDomainEvent: domain.NewBaseDomainEvent(EventTypeShipmentFulfilmentStarted, now),
+		ShipmentID:      s.ID,
+		ShipmentNumber:  s.ShipmentNumber,
+		OrderID:         s.OrderID,
 	})
 }
 
@@ -114,9 +110,6 @@ func (s *Shipment) Dispatch(carrier string, trackingCode *string, now time.Time)
 	}
 
 	cleanCarrier := strings.TrimSpace(carrier)
-	if cleanCarrier == "" {
-		cleanCarrier = "DHL Express"
-	}
 
 	resolvedTracking := ""
 	if trackingCode != nil && strings.TrimSpace(*trackingCode) != "" {
@@ -135,16 +128,12 @@ func (s *Shipment) Dispatch(carrier string, trackingCode *string, now time.Time)
 	s.UpdatedAtUTC = ts
 
 	s.Raise(ShipmentDispatchedDomainEvent{
-		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.Must(uuid.NewV7()),
-			OccurredAtUTC: ts,
-			Type:          EventTypeShipmentDispatched,
-		},
-		ShipmentID:     s.ID,
-		ShipmentNumber: s.ShipmentNumber,
-		OrderID:        s.OrderID,
-		Carrier:        cleanCarrier,
-		TrackingCode:   resolvedTracking,
+		BaseDomainEvent: domain.NewBaseDomainEvent(EventTypeShipmentDispatched, ts),
+		ShipmentID:      s.ID,
+		ShipmentNumber:  s.ShipmentNumber,
+		OrderID:         s.OrderID,
+		Carrier:         cleanCarrier,
+		TrackingCode:    resolvedTracking,
 	})
 	return domain.SuccessUnit()
 }
@@ -159,15 +148,11 @@ func (s *Shipment) ConfirmDelivery(now time.Time) domain.Result[struct{}] {
 	s.UpdatedAtUTC = ts
 
 	s.Raise(ShipmentDeliveredDomainEvent{
-		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.Must(uuid.NewV7()),
-			OccurredAtUTC: ts,
-			Type:          EventTypeShipmentDelivered,
-		},
-		ShipmentID:     s.ID,
-		ShipmentNumber: s.ShipmentNumber,
-		OrderID:        s.OrderID,
-		DeliveredAtUTC: ts,
+		BaseDomainEvent: domain.NewBaseDomainEvent(EventTypeShipmentDelivered, ts),
+		ShipmentID:      s.ID,
+		ShipmentNumber:  s.ShipmentNumber,
+		OrderID:         s.OrderID,
+		DeliveredAtUTC:  ts,
 	})
 	return domain.SuccessUnit()
 }

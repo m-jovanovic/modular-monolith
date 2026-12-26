@@ -9,7 +9,9 @@
         "--add-host=host.docker.internal:host-gateway",
         "-e",
         "GRAFANA_URL=http://host.docker.internal:3001",
-        "mcp/grafana"
+        "mcp/grafana",
+        "-t",
+        "stdio"
       ]
     }
   }

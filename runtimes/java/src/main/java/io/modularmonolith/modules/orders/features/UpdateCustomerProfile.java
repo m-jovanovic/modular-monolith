@@ -11,7 +11,6 @@ import java.time.Instant;
 import java.util.UUID;
 import java.util.function.Function;
 
-/** The UpdateCustomerProfile use case: its request types, handler, endpoint and event handlers. */
 public final class UpdateCustomerProfile {
     private UpdateCustomerProfile() {
     }
@@ -61,7 +60,7 @@ public final class UpdateCustomerProfile {
             Result<Void> r = handler.apply(new UpdateCustomerProfileCommand(
                     ev.userId(), ev.email(), ev.firstName(), ev.lastName(), ev.occurredOnUtc()));
             if (r.isFailure()) {
-                throw new AppException("UpdateCustomerName", r.error());
+                throw new AppException("UpdateCustomerProfileCommand", r.error());
             }
         }
     }

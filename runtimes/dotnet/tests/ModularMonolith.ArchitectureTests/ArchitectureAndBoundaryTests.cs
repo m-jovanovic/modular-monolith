@@ -386,9 +386,7 @@ public sealed class CodingConventionsAndDddTests
 
         TestResult handlers = ModuleDescriptorCatalog.TypesIn(m.FeaturesNamespace)
             .And()
-            .HaveNameEndingWith("Handler", StringComparison.Ordinal)
-            .Or()
-            .HaveNameEndingWith("Validator", StringComparison.Ordinal)
+            .HaveNameMatching("(Handler|Validator)$")
             .Should()
             .BeSealed()
             .And()

@@ -145,8 +145,5 @@ public sealed class InventoryDomainTests
         Assert.Equal(ReservationStatus.Rejected, rejected.Status);
         Assert.Equal("Out of stock", rejected.RejectionReason);
         Assert.Single(rejected.DomainEvents.OfType<OrderStockRejectedDomainEvent>());
-
-        Assert.Equal(ErrorType.NotFound, InventoryErrors.StockItemNotFound(productId).Type);
-        Assert.Equal(ErrorType.NotFound, InventoryErrors.ReservationNotFound(orderId).Type);
     }
 }

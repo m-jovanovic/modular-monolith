@@ -15,7 +15,7 @@ var (
 	ErrEmailAlreadyInUse  = domain.NewConflict("Users.EmailAlreadyInUse", "The specified email address is already registered.")
 	ErrInvalidCredentials = domain.NewProblem("Users.InvalidCredentials", "Invalid email or password.")
 	// ErrFirstAdminEmailTaken means somebody registered the configured email with another password.
-	ErrFirstAdminEmailTaken = domain.NewConflict("Users.FirstAdminEmailTaken", "The first administrator's email is already registered with a different password.")
+	ErrFirstAdminEmailTaken = domain.NewConflict("Users.FirstAdminEmailTaken", "The first administrator's email is already registered with a different password or is deactivated.")
 	// ErrLastAdministrator means the change would leave nobody who can manage users.
 	ErrLastAdministrator = domain.NewConflict("Users.LastAdministrator", "At least one active administrator must remain.")
 	ErrUserDeactivated   = domain.NewProblem("Users.Deactivated", "This user account has been deactivated.")

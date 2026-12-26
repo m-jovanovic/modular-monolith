@@ -1,7 +1,4 @@
 using FluentValidation;
-using Microsoft.AspNetCore.Routing;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Outbox;
 using ModularMonolith.Modules.Inventory.Contracts;

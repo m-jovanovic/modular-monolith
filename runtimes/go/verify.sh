@@ -43,7 +43,15 @@ RMQ_CONTAINER=""
 DOCKER_NET=""
 COVERAGE_FILE="${GO_ROOT}/coverage-${RUN_ID}.out"
 
+PG_START_PID=""
+RMQ_START_PID=""
+
 cleanup() {
+    # A container that is still starting in the background cannot be removed yet.
+    local pid
+    for pid in ${PG_START_PID} ${RMQ_START_PID}; do
+        wait "${pid}" 2>/dev/null || true
+    done
     rm -f "${COVERAGE_FILE}" || true
     if [[ -n "${PG_CONTAINER}" ]]; then
         docker rm -f "${PG_CONTAINER}" >/dev/null 2>&1 || true
@@ -61,7 +69,7 @@ wait_for_pg() {
     local container="$1"
     echo "==> Waiting for PostgreSQL container '${container}' to become ready..."
     for _ in $(seq 1 150); do
-        if docker exec "${container}" pg_isready -U modular_monolith -d modular_monolith_test >/dev/null 2>&1; then
+        if docker exec "${container}" pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith_test >/dev/null 2>&1; then
             return 0
         fi
         sleep 0.2
@@ -86,11 +94,9 @@ wait_for_rabbitmq() {
 }
 
 # The RabbitMQ transport tests run against an ephemeral broker unless APP_TEST_RABBITMQ_URL is set.
-RMQ_IMAGE="rabbitmq:4.2-alpine"
+RMQ_IMAGE="rabbitmq:4.4-alpine"
 
 if command -v go >/dev/null 2>&1; then
-    PG_START_PID=""
-    RMQ_START_PID=""
     if [[ -z "${APP_TEST_RABBITMQ_URL:-}" ]]; then
         RMQ_CONTAINER="modular-monolith-go-rmq-${RUN_ID}"
         echo "==> Starting ephemeral ${RMQ_IMAGE} container '${RMQ_CONTAINER}' in background..."
@@ -140,14 +146,15 @@ if command -v go >/dev/null 2>&1; then
     }
 else
     echo "==> Local 'go' toolchain not found; running full verification with coverage inside golang:1.27-alpine..."
-    CONTAINER_DB_URL="${APP_TEST_DATABASE_URL:-}"
-    CONTAINER_RMQ_URL="${APP_TEST_RABBITMQ_URL:-}"
-    DOCKER_NET_ARGS=()
+    # A database or broker on this machine is reached as host.docker.internal; the ephemeral ones share a network.
+    DOCKER_NET_ARGS=(--add-host=host.docker.internal:host-gateway)
+    CONTAINER_DB_URL="$(echo "${APP_TEST_DATABASE_URL:-}" | sed -E 's/(127\.0\.0\.1|localhost)/host.docker.internal/g')"
+    CONTAINER_RMQ_URL="$(echo "${APP_TEST_RABBITMQ_URL:-}" | sed -E 's/(127\.0\.0\.1|localhost)/host.docker.internal/g')"
 
     if [[ -z "${CONTAINER_DB_URL}" || -z "${CONTAINER_RMQ_URL}" ]]; then
         DOCKER_NET="modular-monolith-go-net-${RUN_ID}"
         docker network create "${DOCKER_NET}" >/dev/null
-        DOCKER_NET_ARGS=(--network "${DOCKER_NET}")
+        DOCKER_NET_ARGS+=(--network "${DOCKER_NET}")
     fi
 
     if [[ -z "${CONTAINER_RMQ_URL}" ]]; then
@@ -177,6 +184,7 @@ else
         "${DOCKER_NET_ARGS[@]}" \
         -e "APP_TEST_DATABASE_URL=${CONTAINER_DB_URL}" \
         -e "APP_TEST_RABBITMQ_URL=${CONTAINER_RMQ_URL}" \
+        -e APP_TEST_EVENT_BUS \
         -e "MIN_COVERAGE=${MIN_COVERAGE}" \
         -v "${GO_ROOT}:/workspace/runtimes/go" \
         -v modular-monolith-go-cache:/go/pkg/mod \

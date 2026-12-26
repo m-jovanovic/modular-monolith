@@ -232,7 +232,6 @@ type Processor struct {
 	tracer   *common.Telemetry
 	opts     Options
 	workers  int
-	busy     atomic.Int64
 	running  sync.WaitGroup
 	left     atomic.Int64 // the messages that finish on their own
 
@@ -252,8 +251,9 @@ func NewProcessor(module, schema string, pool *pgxpool.Pool, signal *Signal, han
 	}
 }
 
-func (p *Processor) IsBusy() bool {
-	return p.busy.Load() > 0 || p.left.Load() > 0
+// HasSlowMessages reports whether any handler is still working beyond its batch.
+func (p *Processor) HasSlowMessages() bool {
+	return p.left.Load() > 0
 }
 
 // Start runs the module's outbox workers. The first one drains pending messages on boot, then on every
@@ -329,8 +329,6 @@ func (p *Processor) PurgeExpired(ctx context.Context) (int, error) {
 
 // ProcessPending dispatches batches until no message is due.
 func (p *Processor) ProcessPending(ctx context.Context) error {
-	p.busy.Add(1)
-	defer p.busy.Add(-1)
 	for {
 		more, err := p.processBatch(ctx)
 		if err != nil || !more {
@@ -379,6 +377,10 @@ func (p *Processor) processBatch(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	outcomes := p.dispatchAll(ctx, batch, done)
+	// Shutting down: nothing can be saved, so the handlers it interrupted are not failures.
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	failed, err := p.complete(ctx, tx, batch, outcomes)
 	if err != nil {
 		return false, err
@@ -454,7 +456,7 @@ func (p *Processor) dispatchOrLeave(ctx context.Context, msg message, done []str
 	go func() { result <- p.dispatch(ctx, msg, done) }()
 
 	wait := patience
-	if p.left.Load() > 0 {
+	if p.HasSlowMessages() {
 		wait = shortPatience
 	}
 	timer := time.NewTimer(wait)

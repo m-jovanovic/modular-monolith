@@ -26,23 +26,29 @@ public final class ApiResults {
     }
 
     public static ResponseEntity<Object> problem(DomainError error) {
-        int status = statusCode(error.type());
+        List<ValidationErrorItemDto> items = error instanceof ValidationDomainError validationError
+                ? validationError.errors().stream()
+                        .map(e -> new ValidationErrorItemDto(e.code(), e.description(), e.type().code()))
+                        .toList()
+                : null;
+        return problem(statusCode(error.type()), typeUri(error.type()), title(error), detail(error), items);
+    }
+
+    public static ResponseEntity<Object> problem(int status, String type, String title, String detail) {
+        return problem(status, type, title, detail, null);
+    }
+
+    private static ResponseEntity<Object> problem(
+            int status, String type, String title, String detail, List<ValidationErrorItemDto> errors) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("type", typeUri(error.type()));
-        body.put("title", title(error));
+        body.put("type", type);
+        body.put("title", title);
         body.put("status", status);
-        body.put("detail", detail(error));
-
-        if (error instanceof ValidationDomainError validationError) {
-            List<ValidationErrorItemDto> items = validationError.errors().stream()
-                    .map(e -> new ValidationErrorItemDto(e.code(), e.description(), e.type().code()))
-                    .toList();
-            body.put("errors", items);
+        body.put("detail", detail);
+        if (errors != null) {
+            body.put("errors", errors);
         }
-
-        return ResponseEntity.status(status)
-                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
-                .body(body);
+        return ResponseEntity.status(status).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(body);
     }
 
     /** JSON whatever the {@code Accept} header says, as in every other runtime. */
@@ -61,12 +67,7 @@ public final class ApiResults {
 
     /** A dependency is unreachable right now. */
     public static ResponseEntity<Object> serviceUnavailable(String detail) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("type", "https://tools.ietf.org/html/rfc7231#section-6.6.4");
-        body.put("title", "General.ServiceUnavailable");
-        body.put("status", 503);
-        body.put("detail", detail);
-        return ResponseEntity.status(503).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(body);
+        return problem(503, "https://tools.ietf.org/html/rfc7231#section-6.6.4", "General.ServiceUnavailable", detail);
     }
 
     private static String title(DomainError error) {

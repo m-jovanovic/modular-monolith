@@ -30,14 +30,8 @@ public final class ModuleOutboxSupport {
     }
 
     public void persistDomainEvents(Collection<? extends Entity> entities) {
-        if (entities == null || entities.isEmpty()) {
-            return;
-        }
         List<IDomainEvent> collected = new ArrayList<>();
         for (Entity entity : entities) {
-            if (entity == null) {
-                continue;
-            }
             List<IDomainEvent> events = entity.domainEvents();
             if (!events.isEmpty()) {
                 collected.addAll(events);

@@ -121,24 +121,11 @@ function pruneCommerceTests(source, startRe, { python = false } = {}) {
 function applyDotnetSkeleton(e) {
   for (const mod of PASCAL) e.remove(`src/Api/Modules/${mod}`);
   e.remove("tests/ModularMonolith.IntegrationTests");
-  for (const file of ["CatalogDomainTests.cs", "InventoryDomainTests.cs", "OrdersAndShipmentsDomainTests.cs"]) {
+  for (const file of ["CatalogDomainTests.cs", "DomainInvariantsTests.cs", "InventoryDomainTests.cs", "OrdersAndShipmentsDomainTests.cs"]) {
     e.remove(`tests/ModularMonolith.UnitTests/Domain/${file}`);
   }
 
-  e.write(
-    "ModularMonolith.slnx",
-    `<Solution>
-  <Folder Name="/src/">
-    <Project Path="src/Api/ModularMonolith.Api.csproj" />
-    <Project Path="src/Common/ModularMonolith.Common/ModularMonolith.Common.csproj" />
-  </Folder>
-  <Folder Name="/Tests/">
-    <Project Path="tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj" />
-    <Project Path="tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj" />
-  </Folder>
-</Solution>
-`,
-  );
+  e.edit("ModularMonolith.slnx", (s) => s.dropLines(/IntegrationTests/, "the integration test project"));
 
   e.edit("src/Api/Program.cs", (s) =>
     s.dropLines(new RegExp(`Modules\\.(?:${PASCAL_ALT})\\b|\\.Add(?:${PASCAL_ALT})Module\\(|\\.Map(?:${PASCAL_ALT})Endpoints\\(`), "commerce module wiring", 12),
@@ -154,16 +141,14 @@ function applyDotnetSkeleton(e) {
   );
 
   e.edit("tests/ModularMonolith.ArchitectureTests/ArchitectureAndBoundaryTests.cs", (s) =>
-    s
-      .dropLines(new RegExp(`^using ModularMonolith\\.Modules\\.(?:${PASCAL_ALT})`), "commerce usings", 0)
-      .replace(
-        /public static readonly ModuleDescriptor\[\] All =\s*\[[\s\S]*?\];/,
-        `public static readonly ModuleDescriptor[] All =
+    s.replace(
+      /public static readonly ModuleDescriptor\[\] All =\s*\[[\s\S]*?\];/,
+      `public static readonly ModuleDescriptor[] All =
     [
         new("Users", ModularMonolith.Modules.Users.Database.Schemas.Users)
     ];`,
-        "the module descriptor list",
-      ),
+      "the module descriptor list",
+    ),
   );
 
   e.edit("tests/ModularMonolith.ArchitectureTests/ArchitectureAndBoundaryTests.cs", (s) =>
@@ -181,9 +166,6 @@ function applyDotnetSkeleton(e) {
       .dropLines(new RegExp(`BuildContext<(?:${PASCAL_ALT})DbContext>`), "commerce DbContexts", 4)
       .tidy((t) => t.replace(/,(\s*\n\s*\];)/, "$1")),
   );
-
-  const invariants = e.edit("tests/ModularMonolith.UnitTests/Domain/DomainInvariantsTests.cs", (s) => pruneDotnetTests(s));
-  if (!/\[(?:Fact|Theory)\]/.test(invariants)) e.remove("tests/ModularMonolith.UnitTests/Domain/DomainInvariantsTests.cs");
 
   // Commerce RBAC: domain constants, EF model seed data, migrations and the model snapshot.
   e.edit("src/Api/Modules/Users/Domain/Users/Role.cs", (s) => s.dropLines(COMMERCE_ROLE_RE, "commerce roles", 4));
@@ -217,17 +199,6 @@ function applyDotnetSkeleton(e) {
   );
 }
 
-function pruneDotnetTests(source) {
-  const commerceTypes = /\b(?:Product|Category|StockItem|StockReservation|PurchaseOrder|Order|OrderStatus|Shipment|ShipmentStatus|Catalog|Inventory|Orders|Shipments)\b/;
-  source.dropBlocks(/^\s*public (?:async Task|void) \w+\(\)$/, {
-    when: (b) => commerceTypes.test(b),
-    what: "a commerce domain test",
-    min: 0,
-  });
-  source.tidy((t) => t.replace(new RegExp(`^using ModularMonolith\\.Modules\\.(?:${PASCAL_ALT})[^\\n]*\\n`, "gm"), ""));
-  return source;
-}
-
 // ---------------------------------------------------------------------------------------------- Rust
 
 /** rustfmt style: the lists that lost their commerce entries fit on one line again. */
@@ -252,7 +223,7 @@ function applyRustSkeleton(e) {
       .dropLines(new RegExp(`(?:${PASCAL_ALT})Module::schema_descriptor\\(\\),`), "commerce schema descriptors", 4)
       .replace(/(\.merge\(users\.router\(\)\))(?:\s*\.merge\((?:catalog|inventory|orders|shipments)\.router\(\)\))+;/, "$1;", "commerce routers")
       .dropLines(new RegExp(`^\\s+(?:${MOD_ALT}),$`), "commerce app fields", 4)
-      .dropLines(/^\s*inventory\.enable_demo_opening_stock\(\);$/, "the demo opening stock")
+      .replace(/\n {4}if config\.seed_demo_data \{\n\s*inventory\.enable_demo_opening_stock\(\);\n {4}\}/, "", "the demo opening stock")
       .replace("seed_demo_workspace(&users, &catalog, ", "seed_demo_workspace(&users, ")
       .replace("const OUTBOX_MODULE_COUNT: usize = 5;", "const OUTBOX_MODULE_COUNT: usize = 1;")
       .tidy(oneLineLists),
@@ -260,7 +231,7 @@ function applyRustSkeleton(e) {
   e.edit("crates/modular-monolith-api/src/seed.rs", (s) =>
     s
       .dropLines(/^use modular_monolith_modules::catalog::/, "the catalog import")
-      .dropLines(/^\s*catalog: &CatalogModule,$|^\s*catalog\.seed_demo_catalog\(\)\.await;$/, "the catalog seed", 2)
+      .dropLines(/^\s*catalog: &CatalogModule,$|^\s*catalog\.seed_demo_catalog\(\)\.await\?;$/, "the catalog seed", 2)
       .dropBlocks(/^\s*DemoPersonaDescriptor \{$/, { when: isCommercePersona, what: "the commerce demo personas", min: 2 }),
   );
   e.edit("crates/modular-monolith-api/src/system.rs", (s) =>
@@ -268,7 +239,6 @@ function applyRustSkeleton(e) {
   );
 
   e.edit("crates/modules/src/users/domain/users/role.rs", (s) => s.dropLines(COMMERCE_ROLE_RE, "commerce roles", 6));
-  e.edit("crates/modules/src/users/domain/users/permissions.rs", (s) => s.dropLines(COMMERCE_PERMISSION_RE, "commerce permissions", 9));
   e.edit("crates/modules/src/users/domain/users/user.rs", (s) =>
     s
       .dropLines(/\(Role::(?:CatalogManager|WarehouseOperator), "/, "commerce role names", 2)
@@ -288,9 +258,10 @@ function applyGoSkeleton(e) {
   }
 
   e.edit("tests/unit/domain_invariants_test.go", (s) =>
-    pruneCommerceTests(s, /^func Test\w*\(t \*testing\.T\) \{$/)
-      .replace('"Admin", "CatalogManager", "WarehouseOperator", "Customer"', '"Admin", "Customer"')
-      .tidy((t) => dropUnusedGoImports(new (s.constructor)(t, s.rel)).text)
+    dropUnusedGoImports(
+      pruneCommerceTests(s, /^func Test\w*\(t \*testing\.T\) \{$/)
+        .replace('"Admin", "CatalogManager", "WarehouseOperator", "Customer"', '"Admin", "Customer"'),
+    )
       .tidy((t) => t.replace(/\busersdomain\.Role(?:CatalogManager|WarehouseOperator)\b/g, "usersdomain.RoleAdmin"))
       .tidy((t) => t.replace(/\n{3,}/g, "\n\n").replace(/\n+$/, "\n")),
   );
@@ -320,9 +291,6 @@ function applyGoSkeleton(e) {
   );
 
   e.edit("internal/modules/users/domain/role.go", (s) => s.dropLines(COMMERCE_ROLE_RE, "commerce roles", 2).tidy(alignGoConstants));
-  e.edit("internal/modules/users/domain/permission.go", (s) =>
-    s.dropLines(COMMERCE_PERMISSION_RE, "commerce permissions", 9).tidy(alignGoConstants),
-  );
   dropCommerceSeedRows(e, "internal/modules/users/database/schema.sql");
 }
 
@@ -358,9 +326,7 @@ function applyTypeScriptSkeleton(e) {
   );
 
   e.edit("tests/unit.test.ts", (s) =>
-    dropUnusedTsImports(
-      pruneCommerceTests(s, /^\s*(?:it|describe)\(/).dropLines(/CatalogManager|WarehouseOperator/, "commerce role assertions", 0),
-    ),
+    dropUnusedTsImports(pruneCommerceTests(s, /^\s*(?:it|describe)\(/)),
   );
 
   e.edit("src/modules/users/domain/users/role.ts", (s) =>
@@ -379,11 +345,7 @@ function applyPythonSkeleton(e) {
 
   e.edit("tests/test_unit.py", (s) =>
     dropUnusedPythonImports(dropEmptyPythonClasses(
-      pruneCommerceTests(s, /^ {4}(?:async )?def ((?!__)\w+)\(/, { python: true }).dropLines(
-        /CatalogManager|WarehouseOperator/,
-        "commerce role assertions",
-        0,
-      ),
+      pruneCommerceTests(s, /^ {4}(?:async )?def ((?!__)\w+)\(/, { python: true }),
     )),
   );
 
@@ -395,15 +357,11 @@ function applyPythonSkeleton(e) {
     ),
   );
   e.edit("modular_monolith/api/main.py", (s) =>
-    s
+    dropUnusedPythonImports(s
       .replace(
         /from modular_monolith\.modules\.catalog import \([\s\S]*?\)\n(?:from modular_monolith\.modules\.(?:inventory|orders|shipments) import [^\n]+\n)+/,
         "",
         "commerce imports",
-      )
-      .replace(
-        'REQUIRED_SCHEMAS: tuple[str, ...] = ("users", "catalog", "inventory", "orders", "shipments")',
-        'REQUIRED_SCHEMAS: tuple[str, ...] = ("users",)',
       )
       .dropBlocks(/^\s*DemoPersonaDescriptor\($/, { when: isCommercePersona, what: "the commerce demo personas", min: 2 })
       .replace(
@@ -418,13 +376,12 @@ function applyPythonSkeleton(e) {
       )
       .replace(/\(users, catalog, inventory, orders, shipments\)/g, "(users,)", "the module tuples")
       .dropLines(new RegExp(`await apply_(?:${MOD_ALT})_migrations\\(pool\\)`), "commerce migrations", 4)
-      .dropLines(/^\s*inventory\.enable_demo_opening_stock\(\)$/, "the demo opening stock")
+      .replace(/ {12}if cfg\.seed_demo_data:\n {16}#[^\n]*\n {16}inventory\.enable_demo_opening_stock\(\)\n\n/, "", "the demo opening stock")
       .replace("await _seed_demo_workspace(users, catalog)", "await _seed_demo_workspace(users)")
       .replace(
         "event_bus, subscriptions, diagnostics = bus_runtime.bus, bus_runtime.subscriptions, bus_runtime.diagnostics",
         "event_bus, diagnostics = bus_runtime.bus, bus_runtime.diagnostics",
-      )
-      .tidy((t) => dropUnusedPythonImports(new (s.constructor)(t, s.rel)).text),
+      )),
   );
 
   e.edit("modular_monolith/modules/users/domain/users/role.py", (s) => s.dropLines(COMMERCE_ROLE_RE, "commerce roles", 2));
@@ -446,12 +403,6 @@ function applyJavaSkeleton(e) {
     s
       .dropLines(new RegExp(`modules\\.(?:${MOD_ALT})\\b|\\b(?:${PASCAL_ALT})ModuleConfiguration\\.class`), "commerce configuration", 12)
       .tidy((t) => t.replace(/,(\s*\n\s*[}\)])/g, "$1")),
-  );
-  e.edit(`${main}/api/SystemEndpoints.java`, (s) =>
-    s.replace(
-      'List.of("users", "catalog", "inventory", "orders", "shipments")',
-      'List.of("users")',
-    ),
   );
   e.edit(`${main}/api/DemoPersonasCatalog.java`, (s) =>
     s.dropBlocks(/^\s*new DemoPersona\($/, { when: isCommercePersona, what: "the commerce demo personas", min: 2 }),

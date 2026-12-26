@@ -1,14 +1,17 @@
 package io.modularmonolith.modules.catalog.database;
 
+import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.outbox.ModuleOutboxSupport;
 import io.modularmonolith.modules.catalog.domain.categories.Category;
 import io.modularmonolith.modules.catalog.domain.products.Product;
+import io.modularmonolith.modules.catalog.domain.products.ProductErrors;
 import io.modularmonolith.modules.catalog.domain.products.ProductStatus;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -47,17 +50,9 @@ public final class CatalogDb {
 
     // ---- Category ----
 
-    public Optional<Category> getCategoryById(UUID id) {
-        List<Category> rows = jdbc.query(
-                "SELECT id, slug, name, description, created_at_utc FROM catalog.categories WHERE id = ?",
-                (rs, n) -> Category.rehydrate(
-                        rs.getObject("id", UUID.class),
-                        rs.getString("slug"),
-                        rs.getString("name"),
-                        rs.getString("description"),
-                        rs.getTimestamp("created_at_utc").toInstant()),
-                id);
-        return rows.stream().findFirst();
+    public boolean categoryExists(UUID id) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM catalog.categories WHERE id = ?)", Boolean.class, id));
     }
     public boolean existsBySlug(String slug) {
         Boolean found = jdbc.queryForObject(
@@ -72,6 +67,21 @@ public final class CatalogDb {
     }
 
     // ---- Product ----
+
+    /** Locks the product, applies {@code transition} to it and saves it, unless the transition is refused. */
+    public Result<Void> change(UUID productId, Function<Product, Result<Void>> transition) {
+        return inTransaction(() -> {
+            Optional<Product> found = getProductForUpdate(productId);
+            if (found.isEmpty()) {
+                return Result.failure(ProductErrors.notFound(productId));
+            }
+            Result<Void> changed = transition.apply(found.get());
+            if (changed.isSuccess()) {
+                update(found.get());
+            }
+            return changed;
+        });
+    }
 
     /** Loads the product and row-locks it until the surrounding transaction ends. */
     public Optional<Product> getProductForUpdate(UUID id) {

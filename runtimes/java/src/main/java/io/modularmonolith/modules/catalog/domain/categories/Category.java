@@ -31,16 +31,6 @@ public final class Category extends Entity {
         return Result.success(c);
     }
 
-    public static Category rehydrate(UUID id, String slug, String name, String description, Instant createdAtUtc) {
-        Category c = new Category();
-        c.id = id;
-        c.slug = slug;
-        c.name = name;
-        c.description = description;
-        c.createdAtUtc = createdAtUtc;
-        return c;
-    }
-
     public UUID id() {
         return id;
     }

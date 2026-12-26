@@ -14,7 +14,8 @@ def _env(*names: str) -> str | None:
     return None
 
 
-def _parse_bool(raw: str | None, default: bool) -> bool:
+def _env_bool(default: bool, *names: str) -> bool:
+    raw = _env(*names)
     if raw is None or not raw.strip():
         return default
     value = raw.strip().lower()
@@ -22,16 +23,26 @@ def _parse_bool(raw: str | None, default: bool) -> bool:
         return True
     if value in ("0", "false", "no", "off"):
         return False
-    raise ValueError("Expected a boolean setting (true/false, yes/no, on/off or 1/0).")
+    raise ValueError(f"{names[0]} must be true/false, yes/no, on/off or 1/0.")
 
 
-def _parse_int(raw: str | None, default: int) -> int:
+def _parse_int(name: str, raw: str | None, default: int) -> int:
     if raw is None or not raw.strip():
         return default
     try:
         return int(raw.strip())
     except ValueError:
-        return default
+        raise ValueError(f"{name} must be a whole number.") from None
+
+
+def _env_int(default: int, *names: str) -> int:
+    return _parse_int(names[0], _env(*names), default)
+
+
+# Npgsql and libpq spellings, compared without case, dashes or underscores.
+_SSL_MODES = {
+    mode.replace("-", ""): mode for mode in ("disable", "allow", "prefer", "require", "verify-ca", "verify-full")
+}
 
 
 def parse_database_dsn(database_url: str | None, ado_connection_string: str | None) -> str:
@@ -62,11 +73,12 @@ def parse_database_dsn(database_url: str | None, ado_connection_string: str | No
             elif key in ("password", "pwd"):
                 kv_map["password"] = val
             elif key in ("ssl mode", "sslmode"):
-                mode = val.lower()
-                if mode == "verifyca":
-                    mode = "verify-ca"
-                elif mode == "verifyfull":
-                    mode = "verify-full"
+                mode = _SSL_MODES.get(val.lower().replace("-", "").replace("_", ""))
+                if mode is None:
+                    raise ValueError(
+                        "SSL Mode in ConnectionStrings__Database must be Disable, Allow, Prefer, Require, VerifyCA "
+                        "or VerifyFull."
+                    )
                 kv_map["sslmode"] = mode
 
         if kv_map:
@@ -130,7 +142,6 @@ class AppSettings:
     event_bus_initial_retry_delay_ms: int
     cors_allowed_origins: list[str]
     otel_service_name: str
-    otlp_endpoint: str | None
     otlp_http_endpoint: str | None
     oidc_require_https_metadata: bool = True
     oidc_metadata_address: str | None = None
@@ -177,33 +188,23 @@ class AppSettings:
         raw_port = os.getenv("PORT") or os.getenv("ASPNETCORE_HTTP_PORTS") or "8080"
         if ":" in raw_port:
             raw_port = raw_port.rsplit(":", 1)[-1]
-        port = _parse_int(raw_port.split(";")[0], 8080)
+        port = _parse_int("PORT", raw_port.split(";")[0], 8080)
 
         dsn = parse_database_dsn(
             _env("DATABASE_URL"),
             _env("ConnectionStrings__Database"),
         )
-        apply_migrations = _parse_bool(
-            _env("Database__ApplyMigrationsOnStartup", "DATABASE_APPLY_MIGRATIONS"),
-            True,
-        )
-        seed_demo = _parse_bool(
-            _env("Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA"),
-            True,
-        )
+        apply_migrations = _env_bool(True, "Database__ApplyMigrationsOnStartup", "DATABASE_APPLY_MIGRATIONS")
+        seed_demo = _env_bool(True, "Database__SeedDemoData", "DATABASE_SEED_DEMO_DATA")
         auth_mode = (_env("Authentication__Mode", "AUTH_MODE") or "LocalJwt").strip()
         oidc_authority = (_env("Authentication__Oidc__Authority", "AUTH_OIDC_AUTHORITY") or "").strip() or None
         oidc_audience = (_env("Authentication__Oidc__Audience", "AUTH_OIDC_AUDIENCE") or "").strip() or None
         oidc_metadata_address = (
             _env("Authentication__Oidc__MetadataAddress", "AUTH_OIDC_METADATA_ADDRESS") or ""
         ).strip() or None
-        oidc_require_https = _parse_bool(
-            _env("Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS"),
-            True,
-        )
-        oidc_auto_provision = _parse_bool(
-            _env("Authentication__Oidc__AutoProvisionUsers", "AUTH_OIDC_AUTO_PROVISION_USERS"),
-            True,
+        oidc_require_https = _env_bool(True, "Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS")
+        oidc_auto_provision = _env_bool(
+            True, "Authentication__Oidc__AutoProvisionUsers", "AUTH_OIDC_AUTO_PROVISION_USERS"
         )
 
         env_name = (_env("ASPNETCORE_ENVIRONMENT", "APP_ENV", "PYTHON_ENV") or "").strip().lower()
@@ -240,15 +241,12 @@ class AppSettings:
         if auth_mode.lower() == "localjwt" and (first_admin_email is None) != (first_admin_password is None):
             raise ValueError("FirstAdmin__Email and FirstAdmin__Password must be configured together.")
 
-        jwt_exp = _parse_int(
-            _env("Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES"),
-            60,
-        )
+        jwt_exp = _env_int(60, "Jwt__ExpirationInMinutes", "JWT_EXPIRATION_MINUTES")
 
-        bus_cap = max(16, _parse_int(_env("EventBus__ChannelCapacity"), 1024))
-        bus_attempts = max(1, _parse_int(_env("EventBus__MaxDeliveryAttempts"), 3))
-        bus_delay = max(0, _parse_int(_env("EventBus__InitialRetryDelayMs"), 75))
-        metric_interval_ms = max(100, _parse_int(_env("OTEL_METRIC_EXPORT_INTERVAL"), 60_000))
+        bus_cap = max(16, _env_int(1024, "EventBus__ChannelCapacity"))
+        bus_attempts = max(1, _env_int(3, "EventBus__MaxDeliveryAttempts"))
+        bus_delay = max(0, _env_int(75, "EventBus__InitialRetryDelayMs"))
+        metric_interval_ms = max(100, _env_int(60_000, "OTEL_METRIC_EXPORT_INTERVAL"))
         transport = (_env("EventBus__Transport") or "InMemory").strip()
         if transport.lower() not in {"inmemory", "rabbitmq"}:
             raise ValueError("EventBus__Transport must be InMemory or RabbitMq.")
@@ -274,7 +272,7 @@ class AppSettings:
         if not resolved_http and raw_otlp and protocol != "grpc":
             resolved_http = raw_otlp
 
-        workers = max(1, _parse_int(_env("Server__Workers") or "1", 1))
+        workers = max(1, _env_int(1, "Server__Workers"))
         if workers > max_worker_processes():
             raise ValueError(
                 f"Server__Workers={workers} leaves each process {DATABASE_POOL_SIZE // workers} of the "
@@ -286,7 +284,7 @@ class AppSettings:
             port=port,
             database_dsn=dsn,
             workers=workers,
-            access_log=_parse_bool(_env("Server__AccessLog"), False),
+            access_log=_env_bool(False, "Server__AccessLog"),
             apply_migrations_on_startup=apply_migrations,
             seed_demo_data=is_dev and auth_mode.lower() == "localjwt" and seed_demo,
             auth_mode=auth_mode,
@@ -302,7 +300,6 @@ class AppSettings:
             event_bus_initial_retry_delay_ms=bus_delay,
             cors_allowed_origins=cors_origins,
             otel_service_name=otel_service,
-            otlp_endpoint=raw_otlp_http or raw_otlp,
             otlp_http_endpoint=resolved_http,
             otel_metric_export_interval_ms=metric_interval_ms,
             oidc_require_https_metadata=oidc_require_https,
@@ -312,13 +309,13 @@ class AppSettings:
                 _env("EventBus__RabbitMq__ConnectionString") or "amqp://guest:guest@localhost:5672/"
             ).strip(),
             rabbitmq_exchange=(_env("EventBus__RabbitMq__Exchange") or "integration-events").strip(),
-            event_bus_consumer_concurrency=max(1, _parse_int(_env("EventBus__ConsumerConcurrency"), 4)),
-            outbox_max_attempts=max(1, _parse_int(_env("Outbox__MaxAttempts"), 10)),
-            outbox_retry_delay_seconds=max(0, _parse_int(_env("Outbox__RetryDelaySeconds"), 30)),
-            outbox_retention_days=_parse_int(_env("Outbox__RetentionDays"), 7),
-            outbox_workers=max(1, _parse_int(_env("Outbox__Workers"), 4)),
-            auth_rate_limit_permits=max(1, _parse_int(_env("RateLimiting__AuthPermitLimit"), 20)),
-            auth_rate_limit_window_seconds=max(1, _parse_int(_env("RateLimiting__AuthWindowSeconds"), 60)),
+            event_bus_consumer_concurrency=max(1, _env_int(4, "EventBus__ConsumerConcurrency")),
+            outbox_max_attempts=max(1, _env_int(10, "Outbox__MaxAttempts")),
+            outbox_retry_delay_seconds=max(0, _env_int(30, "Outbox__RetryDelaySeconds")),
+            outbox_retention_days=_env_int(7, "Outbox__RetentionDays"),
+            outbox_workers=max(1, _env_int(4, "Outbox__Workers")),
+            auth_rate_limit_permits=max(1, _env_int(20, "RateLimiting__AuthPermitLimit")),
+            auth_rate_limit_window_seconds=max(1, _env_int(60, "RateLimiting__AuthWindowSeconds")),
             trusted_proxies=TrustedProxies.parse(_env("ForwardedHeaders__TrustedProxies")),
             first_admin_email=first_admin_email,
             first_admin_password=first_admin_password,

@@ -31,23 +31,6 @@ class ProductResponse:
     updated_at_utc: datetime
 
 
-def map_product_row(r: dict[str, Any]) -> ProductResponse:
-    return ProductResponse(
-        id=r["id"],
-        category_id=r["category_id"],
-        category_name=str(r["category_name"]),
-        sku=str(r["sku"]),
-        name=str(r["name"]),
-        description=str(r["description"]),
-        unit_price=Decimal(str(r["unit_price"])),
-        currency=str(r["currency"]),
-        weight_grams=int(r["weight_grams"]),
-        status=str(r["status"]),
-        created_at_utc=r["created_at_utc"],
-        updated_at_utc=r["updated_at_utc"],
-    )
-
-
 class GetProductByIdQueryHandler:
     _SQL = """
         SELECT
@@ -75,7 +58,7 @@ class GetProductByIdQueryHandler:
         row = await self._db.fetch_one(self._SQL, (product_id,))
         if row is None:
             return Result.failure(CatalogErrors.product_not_found(product_id))
-        return Result.success(map_product_row(row))
+        return Result.success(ProductResponse(**row))
 
 
 def register_get_product_by_id_endpoint(

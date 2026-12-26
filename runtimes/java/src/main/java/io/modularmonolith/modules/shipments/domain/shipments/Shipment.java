@@ -96,8 +96,7 @@ public final class Shipment extends Entity {
             Instant createdAtUtc,
             Instant updatedAtUtc,
             Instant dispatchedAtUtc,
-            Instant deliveredAtUtc,
-            List<ShipmentItem> existingItems) {
+            Instant deliveredAtUtc) {
         Shipment s = new Shipment();
         s.id = id;
         s.shipmentNumber = shipmentNumber;
@@ -115,7 +114,6 @@ public final class Shipment extends Entity {
         s.updatedAtUtc = updatedAtUtc;
         s.dispatchedAtUtc = dispatchedAtUtc;
         s.deliveredAtUtc = deliveredAtUtc;
-        s.items.addAll(existingItems);
         return s;
     }
 

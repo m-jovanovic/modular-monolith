@@ -18,7 +18,6 @@ export const options = {
   vus: 1,
   iterations: 1,
   setupTimeout: '15m',
-  summaryTrendStats: ['avg', 'p(95)'],
 };
 
 function batched(requests, expected, what) {
@@ -96,7 +95,7 @@ export function setup() {
       JSON.stringify({ email, password: PASSWORD }), { headers: headers() }]));
     logins.forEach((r, k) => {
       mustStatus(r, 200, 'login customer');
-      customers.push({ email: emails[k], userId: r.json('userId'), token: r.json('accessToken'), orderIds: [] });
+      customers.push({ email: emails[k], token: r.json('accessToken'), orderIds: [] });
     });
   }
 
@@ -124,7 +123,7 @@ export function setup() {
     return res.status === 200 && res.json('pendingStockCount') === 0 && res.json('totalOrders') >= orderRequests.length;
   });
 
-  return { password: PASSWORD, adminToken: admin, warehouseToken: warehouse, categoryIds, productIds, customers };
+  return { password: PASSWORD, warehouseToken: warehouse, categoryIds, productIds, customers };
 }
 
 export default function () {}

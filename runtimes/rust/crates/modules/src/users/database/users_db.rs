@@ -8,10 +8,14 @@ use modular_monolith_common::database::OutboxWakeupSignal;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::domain::DomainEventEnvelope;
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::users::database::SCHEMA;
+
+const ROLES_SQL: &str =
+    "SELECT role_name FROM users.user_roles WHERE user_id = $1 ORDER BY role_name ASC";
 
 /// The users module database: aggregate persistence and outbox writes.
 pub struct UsersDb {
@@ -20,23 +24,24 @@ pub struct UsersDb {
 }
 
 impl UsersDb {
-    pub async fn load_roles(&self, user_id: Uuid) -> AppResult<Vec<Role>> {
-        let rows = sqlx::query(
-            "SELECT role_name FROM users.user_roles WHERE user_id = $1 ORDER BY role_name ASC",
-        )
-        .bind(user_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| AppError::failure("Users.DbError", e.to_string()))?;
-
-        Ok(rows
-            .into_iter()
-            .filter_map(|r| Role::from_name(&r.get::<String, _>("role_name")))
-            .collect())
+    /// The user a statement finds by its one text parameter.
+    async fn find_user(&self, sql: &'static str, key: &str) -> AppResult<Option<User>> {
+        let Some(row) = sqlx::query(sql)
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| AppError::failure("Users.DbError", e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let role_rows = sqlx::query(ROLES_SQL)
+            .bind(row.get::<Uuid, _>("id"))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| AppError::failure("Users.DbError", e.to_string()))?;
+        Ok(Some(map_user(&row, &role_rows)))
     }
-}
 
-impl UsersDb {
     /// Runs `fut` inside one users transaction, joining the ambient one when there is one.
     pub async fn in_tx<F, T>(&self, fut: F) -> AppResult<T>
     where
@@ -65,82 +70,28 @@ impl UsersDb {
         let Some(row) = row_opt else {
             return Ok(None);
         };
-        let role_rows = sqlx::query(
-            "SELECT role_name FROM users.user_roles WHERE user_id = $1 ORDER BY role_name ASC",
-        )
-        .bind(id)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(|e| AppError::failure("Users.DbError", e.to_string()))?;
-        let roles = role_rows
-            .into_iter()
-            .filter_map(|r| Role::from_name(&r.get::<String, _>("role_name")))
-            .collect();
-        Ok(Some(User::rehydrate(
-            row.get("id"),
-            row.get("email"),
-            row.get("first_name"),
-            row.get("last_name"),
-            row.get("password_hash"),
-            row.get("identity_id"),
-            row.get("is_active"),
-            row.get("created_at_utc"),
-            roles,
-        )))
+        let role_rows = sqlx::query(ROLES_SQL)
+            .bind(id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|e| AppError::failure("Users.DbError", e.to_string()))?;
+        Ok(Some(map_user(&row, &role_rows)))
     }
 
     pub async fn get_by_identity_id(&self, identity_id: &str) -> AppResult<Option<User>> {
-        let row_opt = sqlx::query(
+        self.find_user(
             "SELECT id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc FROM users.users WHERE identity_id = $1",
+            identity_id,
         )
-        .bind(identity_id)
-        .fetch_optional(&self.pool)
         .await
-        .map_err(|e| AppError::failure("Users.DbError", e.to_string()))?;
-
-        let Some(row) = row_opt else {
-            return Ok(None);
-        };
-        let id: Uuid = row.get("id");
-        let roles = self.load_roles(id).await?;
-        Ok(Some(User::rehydrate(
-            id,
-            row.get("email"),
-            row.get("first_name"),
-            row.get("last_name"),
-            row.get("password_hash"),
-            row.get("identity_id"),
-            row.get("is_active"),
-            row.get("created_at_utc"),
-            roles,
-        )))
     }
 
     pub async fn get_by_email(&self, email: &str) -> AppResult<Option<User>> {
-        let row_opt = sqlx::query(
+        self.find_user(
             "SELECT id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc FROM users.users WHERE email = $1",
+            email,
         )
-        .bind(email)
-        .fetch_optional(&self.pool)
         .await
-        .map_err(|e| AppError::failure("Users.DbError", e.to_string()))?;
-
-        let Some(row) = row_opt else {
-            return Ok(None);
-        };
-        let id: Uuid = row.get("id");
-        let roles = self.load_roles(id).await?;
-        Ok(Some(User::rehydrate(
-            id,
-            row.get("email"),
-            row.get("first_name"),
-            row.get("last_name"),
-            row.get("password_hash"),
-            row.get("identity_id"),
-            row.get("is_active"),
-            row.get("created_at_utc"),
-            roles,
-        )))
     }
 
     pub async fn exists_by_email(&self, email: &str) -> AppResult<bool> {
@@ -193,7 +144,9 @@ impl UsersDb {
     }
 
     pub async fn insert(&self, user: &User, events: &[DomainEventEnvelope]) -> AppResult<()> {
-        if let Some(shared) = try_active_module_tx("users") {
+        self.in_tx(async {
+            let shared = try_active_module_tx(SCHEMA)
+                .ok_or_else(|| AppError::failure("Users.TxClosed", "Active tx missing"))?;
             let mut guard = shared.tx.lock().await;
             let tx = guard
                 .as_mut()
@@ -202,23 +155,9 @@ impl UsersDb {
             if insert_outbox_events(tx, SCHEMA, events).await? {
                 shared.wrote_outbox.store(true, Ordering::SeqCst);
             }
-            return Ok(());
-        }
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| AppError::failure("Users.BeginTx", e.to_string()))?;
-        write_user_insert(&mut tx, user).await?;
-        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::failure("Users.CommitTx", e.to_string()))?;
-        if wrote {
-            self.wakeup.pulse();
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     /// Writes only whether the user is active. Only meaningful inside [`UsersDb::in_tx`], after
@@ -275,6 +214,24 @@ impl UsersDb {
             shared.wrote_outbox.store(true, Ordering::SeqCst);
         }
         Ok(())
+    }
+}
+
+fn map_user(row: &PgRow, role_rows: &[PgRow]) -> User {
+    User {
+        id: row.get("id"),
+        email: row.get("email"),
+        first_name: row.get("first_name"),
+        last_name: row.get("last_name"),
+        password_hash: row.get("password_hash"),
+        identity_id: row.get("identity_id"),
+        is_active: row.get("is_active"),
+        created_at_utc: row.get("created_at_utc"),
+        roles: role_rows
+            .iter()
+            .filter_map(|r| Role::from_name(r.get("role_name")))
+            .collect(),
+        domain_events: Vec::new(),
     }
 }
 

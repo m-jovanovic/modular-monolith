@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from collections.abc import Sequence
@@ -101,13 +100,7 @@ class OutboxProcessor:
 
     def __init__(self, db: ModuleDatabase, options: OutboxOptions) -> None:
         self._db = db
-        self._options = OutboxOptions(
-            max(1, options.max_attempts),
-            max(0, options.retry_delay_seconds),
-            options.retention_days,
-            max(1, options.workers),
-            max(1, options.dispatch_concurrency),
-        )
+        self._options = options
         self._messages = qualified_table(db.schema_name, "outbox_messages")
         self._consumers = qualified_table(db.schema_name, "outbox_message_consumers")
         self._purge_statements = (
@@ -245,8 +238,6 @@ class OutboxProcessor:
             purged = await self.purge_expired()
             if purged > 0:
                 logger.info("Purged %d expired outbox and inbox messages for %s", purged, self._db.db_context_name)
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:
             logger.warning("Purging expired messages failed for %s: %s", self._db.db_context_name, exc)
         return time.monotonic() + RETENTION_INTERVAL_SECONDS
@@ -399,12 +390,10 @@ class OutboxProcessor:
                 route = self._db.route(row["type"])
                 if route is None:
                     raise RuntimeError(f"Unsupported outbox event type '{row['type']}'.")
-                content = row["content"]
-                payload = json.loads(content) if isinstance(content, str) else content
                 # A retry must keep the original inbox key and timestamp even if the payload omits them.
                 event = decode(
                     route.event_type,
-                    {**payload, "id": str(row["id"]), "occurredOnUtc": row["occurred_on_utc"].isoformat()},
+                    {**row["content"], "id": str(row["id"]), "occurredOnUtc": row["occurred_on_utc"].isoformat()},
                 )
                 for handler_name, handler in route.handlers:
                     if handler_name in handled_before:
@@ -447,8 +436,6 @@ class OutboxProcessor:
                 await self._db.wakeup.wait()
             try:
                 await self.process_pending()
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
                 logger.warning("Outbox cycle for %s failed: %s", self._db.db_context_name, exc)
             if polls:

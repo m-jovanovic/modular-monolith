@@ -1,16 +1,16 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.database import PostgresQueryExecutor, Query, where_clause
 from modular_monolith.common.kernel import PagedList, normalize_paging
-from modular_monolith.common.web import QueryText, require_permission
+from modular_monolith.common.web import QueryText, format_utc, require_permission
 from modular_monolith.modules.inventory.features.permissions import INVENTORY_MODIFY
 
 
@@ -93,4 +93,14 @@ def register_list_purchase_orders(
         _auth: AuthContext = Depends(require_permission(INVENTORY_MODIFY)),
     ) -> Response:
         paged = await handler(page, pageSize, search, status)
-        return JSONResponse(status_code=200, content=jsonable_encoder(paged.to_json(lambda po: po)))
+        return JSONResponse(status_code=200, content=paged.to_json(serialize_purchase_order))
+
+
+def serialize_purchase_order(po: PurchaseOrderResponse) -> dict[str, Any]:
+    return {
+        **vars(po),
+        "id": str(po.id),
+        "productId": str(po.productId),
+        "createdAtUtc": format_utc(po.createdAtUtc),
+        "updatedAtUtc": format_utc(po.updatedAtUtc),
+    }

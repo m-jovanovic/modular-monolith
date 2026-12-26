@@ -11,7 +11,6 @@ import java.time.Instant;
 import java.util.UUID;
 import java.util.function.Function;
 
-/** The ProvisionStockItem use case: its request types, handler, endpoint and event handlers. */
 public final class ProvisionStockItem {
     private ProvisionStockItem() {
     }
@@ -52,7 +51,7 @@ public final class ProvisionStockItem {
     }
 
     public static final class ProvisionStockItemCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final InventoryDb uow;
 
         public ProvisionStockItemCommandHandler(Clock clock, InventoryDb uow) {

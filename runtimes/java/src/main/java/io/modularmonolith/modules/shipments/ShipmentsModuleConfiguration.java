@@ -15,10 +15,6 @@ import io.modularmonolith.common.outbox.OutboxWakeupSignal;
 import io.modularmonolith.modules.shipments.database.ShipmentsDb;
 import io.modularmonolith.modules.shipments.database.ShipmentsReadQueries;
 import io.modularmonolith.modules.shipments.database.ShipmentsSchemaMigration;
-import io.modularmonolith.modules.shipments.domain.shipments.ShipmentDeliveredDomainEvent;
-import io.modularmonolith.modules.shipments.domain.shipments.ShipmentDispatchedDomainEvent;
-import io.modularmonolith.modules.shipments.domain.shipments.OrderCancellationAcceptedDomainEvent;
-import io.modularmonolith.modules.shipments.domain.shipments.ShipmentFulfilmentStartedDomainEvent;
 import io.modularmonolith.modules.shipments.features.ConfirmShipmentDelivery.ConfirmShipmentDeliveryCommandHandler;
 import io.modularmonolith.modules.shipments.features.DispatchShipment.DispatchShipmentCommandHandler;
 import io.modularmonolith.modules.shipments.features.GetShipmentById.GetShipmentByIdQueryHandler;
@@ -49,28 +45,32 @@ public class ShipmentsModuleConfiguration {
     }
 
     @Bean
+    public ShipmentsDb shipmentsDb(
+            JdbcTemplate jdbcTemplate,
+            TransactionTemplate transactionTemplate,
+            OutboxSerializer outboxSerializer,
+            OutboxWakeupSignal shipmentsOutboxSignal) {
+        return new ShipmentsDb(jdbcTemplate, transactionTemplate, new ModuleOutboxSupport(
+                jdbcTemplate, outboxSerializer, shipmentsOutboxSignal, ShipmentsSchemaMigration.SCHEMA));
+    }
+
+    @Bean
+    public ShipmentsReadQueries shipmentsReadQueries(JdbcTemplate jdbcTemplate) {
+        return new ShipmentsReadQueries(jdbcTemplate);
+    }
+
+    @Bean
     public ShipmentsModule shipmentsApplicationFacade(
             JdbcTemplate jdbcTemplate,
             TransactionTemplate transactionTemplate,
             OutboxSerializer outboxSerializer,
-            OutboxWakeupSignal shipmentsOutboxSignal,
+            ShipmentsDb shipmentsDb,
+            StartShipmentPickingCommandHandler startPickingHandler,
             Clock dateTimeProvider,
             EventBusSubscriptions subscriptions) {
-        outboxSerializer.registerDomainEvent(ShipmentDispatchedDomainEvent.class);
-        outboxSerializer.registerDomainEvent(ShipmentDeliveredDomainEvent.class);
-        outboxSerializer.registerDomainEvent(ShipmentFulfilmentStartedDomainEvent.class);
-        outboxSerializer.registerDomainEvent(OrderCancellationAcceptedDomainEvent.class);
-
-        ModuleOutboxSupport outbox = new ModuleOutboxSupport(
-                jdbcTemplate, outboxSerializer, shipmentsOutboxSignal, ShipmentsSchemaMigration.SCHEMA);
-        ShipmentsModule facade = new ShipmentsModule(
-                new ShipmentsReadQueries(jdbcTemplate),
-                dateTimeProvider,
-                new ShipmentsDb(jdbcTemplate, transactionTemplate, outbox));
-
+        ShipmentsModule facade = new ShipmentsModule(startPickingHandler, dateTimeProvider, shipmentsDb);
         ShipmentsInboxRegistrar.registerAll(
                 subscriptions, facade, new Inbox(ShipmentsSchemaMigration.SCHEMA, jdbcTemplate, transactionTemplate, outboxSerializer));
-
         return facade;
     }
 
@@ -96,32 +96,32 @@ public class ShipmentsModuleConfiguration {
     }
 
     @Bean
-    public ConfirmShipmentDeliveryCommandHandler shipmentsConfirmDeliveryHandler(ShipmentsModule module) {
-        return module.confirmDeliveryHandler();
+    public ConfirmShipmentDeliveryCommandHandler shipmentsConfirmDeliveryHandler(Clock dateTimeProvider, ShipmentsDb shipmentsDb) {
+        return new ConfirmShipmentDeliveryCommandHandler(dateTimeProvider, shipmentsDb);
     }
 
     @Bean
-    public DispatchShipmentCommandHandler shipmentsDispatchHandler(ShipmentsModule module) {
-        return module.dispatchHandler();
+    public DispatchShipmentCommandHandler shipmentsDispatchHandler(Clock dateTimeProvider, ShipmentsDb shipmentsDb) {
+        return new DispatchShipmentCommandHandler(dateTimeProvider, shipmentsDb);
     }
 
     @Bean
-    public GetShipmentByIdQueryHandler shipmentsGetShipmentByIdHandler(ShipmentsModule module) {
-        return module.getShipmentByIdHandler();
+    public GetShipmentByIdQueryHandler shipmentsGetShipmentByIdHandler(ShipmentsReadQueries shipmentsReadQueries) {
+        return new GetShipmentByIdQueryHandler(shipmentsReadQueries);
     }
 
     @Bean
-    public GetShipmentsQueryHandler shipmentsGetShipmentsHandler(ShipmentsModule module) {
-        return module.getShipmentsHandler();
+    public GetShipmentsQueryHandler shipmentsGetShipmentsHandler(ShipmentsReadQueries shipmentsReadQueries) {
+        return new GetShipmentsQueryHandler(shipmentsReadQueries);
     }
 
     @Bean
-    public MarkShipmentPackedCommandHandler shipmentsMarkPackedHandler(ShipmentsModule module) {
-        return module.markPackedHandler();
+    public MarkShipmentPackedCommandHandler shipmentsMarkPackedHandler(Clock dateTimeProvider, ShipmentsDb shipmentsDb) {
+        return new MarkShipmentPackedCommandHandler(dateTimeProvider, shipmentsDb);
     }
 
     @Bean
-    public StartShipmentPickingCommandHandler shipmentsStartPickingHandler(ShipmentsModule module) {
-        return module.startPickingHandler();
+    public StartShipmentPickingCommandHandler shipmentsStartPickingHandler(Clock dateTimeProvider, ShipmentsDb shipmentsDb) {
+        return new StartShipmentPickingCommandHandler(dateTimeProvider, shipmentsDb);
     }
 }

@@ -81,10 +81,10 @@ try {
 
         # The RabbitMQ transport tests run against an ephemeral broker unless APP_TEST_RABBITMQ_URL is set.
         if (-not $env:APP_TEST_RABBITMQ_URL) {
-            Write-Host "==> [TypeScript] Starting ephemeral rabbitmq:4.2-alpine container for the broker tests..." -ForegroundColor Cyan
-            $RabbitContainerId = (docker run -d -p 127.0.0.1::5672 rabbitmq:4.2-alpine).Trim()
+            Write-Host "==> [TypeScript] Starting ephemeral rabbitmq:4.4-alpine container for the broker tests..." -ForegroundColor Cyan
+            $RabbitContainerId = (docker run -d -p 127.0.0.1::5672 rabbitmq:4.4-alpine).Trim()
             if ($LASTEXITCODE -ne 0 -or -not $RabbitContainerId) {
-                throw "Failed to start ephemeral rabbitmq:4.2-alpine Docker container."
+                throw "Failed to start ephemeral rabbitmq:4.4-alpine Docker container."
             }
 
             $ready = $false

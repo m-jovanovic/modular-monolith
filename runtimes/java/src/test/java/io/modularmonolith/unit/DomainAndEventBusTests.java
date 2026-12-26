@@ -14,7 +14,6 @@ import io.modularmonolith.common.eventbus.EventBusOptions;
 import io.modularmonolith.common.eventbus.EventBusSnapshot;
 import io.modularmonolith.common.eventbus.EventBusSubscriptions;
 import io.modularmonolith.common.eventbus.IIntegrationEvent;
-import io.modularmonolith.common.eventbus.IIntegrationEventHandler;
 import io.modularmonolith.common.eventbus.InMemoryEventBus;
 import io.modularmonolith.common.eventbus.SubscriptionDispatcher;
 import io.modularmonolith.common.outbox.OutboxDiagnostics;
@@ -52,6 +51,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import static io.modularmonolith.unit.TestHandlers.handler;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -92,14 +92,7 @@ class DomainAndEventBusTests {
     }
 
     @Test
-    void connectionStringParserHandlesPostgresUrlAndAdoNetKeyValueFormats() {
-        AppEnvironmentConfig.DatabaseConnectionSpec fromUrl =
-                AppEnvironmentConfig.parseDatabaseConnection(
-                        "postgres://modular_monolith_u:secret_pw@dbhost:15435/modular_monolith_db", null);
-        assertEquals("jdbc:postgresql://dbhost:15435/modular_monolith_db", fromUrl.jdbcUrl());
-        assertEquals("modular_monolith_u", fromUrl.username());
-        assertEquals("secret_pw", fromUrl.password());
-
+    void connectionStringParserHandlesAdoNetKeyValueFormat() {
         AppEnvironmentConfig.DatabaseConnectionSpec fromAdo =
                 AppEnvironmentConfig.parseDatabaseConnection(
                         null,
@@ -107,6 +100,29 @@ class DomainAndEventBusTests {
         assertEquals("jdbc:postgresql://postgres:5432/modular_monolith", fromAdo.jdbcUrl());
         assertEquals("modular_monolith", fromAdo.username());
         assertEquals("modular_monolith_dev_password", fromAdo.password());
+    }
+
+    @Test
+    void aDatabaseUrlKeepsAHostNameWithAnUnderscore() {
+        assertEquals(new AppEnvironmentConfig.DatabaseConnectionSpec("jdbc:postgresql://my_db:5433/app", "u", "p"),
+                AppEnvironmentConfig.parseDatabaseConnection("postgres://u:p@my_db:5433/app", null));
+        assertEquals("jdbc:postgresql://[::1]:5432/app",
+                AppEnvironmentConfig.parseDatabaseConnection("postgres://[::1]/app", null).jdbcUrl());
+    }
+
+    @Test
+    void anUnknownSslModeStopsStartup() {
+        assertThrows(IllegalStateException.class,
+                () -> AppEnvironmentConfig.parseDatabaseConnection(null, "Host=db;SSL Mode=Requird"));
+    }
+
+    @Test
+    void theTestDatabaseWinsOverTheApplicationDatabase() {
+        AppEnvironmentConfig config = new AppEnvironmentConfig(Map.of(
+                "ASPNETCORE_ENVIRONMENT", "Development",
+                "DATABASE_URL", "postgres://u:p@app-host:5432/app",
+                "APP_TEST_DATABASE_URL", "postgres://u:p@test-host:5432/test"));
+        assertEquals("jdbc:postgresql://test-host:5432/test", config.database().jdbcUrl());
     }
 
     @Test
@@ -193,7 +209,7 @@ class DomainAndEventBusTests {
                 UUID.randomUUID(), "Liam Buyer", "Liam Buyer", "buyer@example.com",
                 "100 Market St", "Austin", "USA", "78701", "USD",
                 List.of(new OrderLineSnapshot(UUID.randomUUID(), "SRV-1", "Blade", 2, new BigDecimal("1000.00"))),
-                NOW).value();
+                NOW, null).value();
         assertEquals(new BigDecimal("2000.00"), order.totalAmount());
         order.confirmStock(NOW);
         order.markShipped("DHL", "TRK-999", NOW);
@@ -222,46 +238,18 @@ class DomainAndEventBusTests {
 
         EventBusSubscriptions registry = new EventBusSubscriptions();
         registry.subscribe(AlphaTopicIntegrationEvent.class, "alpha.one", "AlphaConsumerOne",
-                new IIntegrationEventHandler<>() {
-                    @Override
-                    public Class<AlphaTopicIntegrationEvent> eventType() {
-                        return AlphaTopicIntegrationEvent.class;
-                    }
-
-                    @Override
-                    public void handle(AlphaTopicIntegrationEvent ev) {
-                        alphaOne.add(ev.payload());
-                    }
-                });
+                handler(AlphaTopicIntegrationEvent.class, ev -> alphaOne.add(ev.payload())));
 
         registry.subscribe(AlphaTopicIntegrationEvent.class, "alpha.flaky", "FlakyAlphaConsumer",
-                new IIntegrationEventHandler<>() {
-                    @Override
-                    public Class<AlphaTopicIntegrationEvent> eventType() {
-                        return AlphaTopicIntegrationEvent.class;
+                handler(AlphaTopicIntegrationEvent.class, ev -> {
+                    if (flakyRemaining.getAndDecrement() > 0) {
+                        throw new IllegalStateException("Simulated transient failure");
                     }
-
-                    @Override
-                    public void handle(AlphaTopicIntegrationEvent ev) {
-                        if (flakyRemaining.getAndDecrement() > 0) {
-                            throw new IllegalStateException("Simulated transient failure");
-                        }
-                        alphaRecovered.add(ev.payload());
-                    }
-                });
+                    alphaRecovered.add(ev.payload());
+                }));
 
         registry.subscribe(BetaTopicIntegrationEvent.class, "beta.consumer", "BetaConsumer",
-                new IIntegrationEventHandler<>() {
-                    @Override
-                    public Class<BetaTopicIntegrationEvent> eventType() {
-                        return BetaTopicIntegrationEvent.class;
-                    }
-
-                    @Override
-                    public void handle(BetaTopicIntegrationEvent ev) {
-                        betaVals.add(ev.value());
-                    }
-                });
+                handler(BetaTopicIntegrationEvent.class, ev -> betaVals.add(ev.value())));
 
         Logger eventBusLogger = (Logger) org.slf4j.LoggerFactory.getLogger(InMemoryEventBus.class);
         Level prevEventBusLogLevel = eventBusLogger.getLevel();
@@ -299,7 +287,7 @@ class DomainAndEventBusTests {
                     new AppEnvironmentConfig(Map.of("ASPNETCORE_ENVIRONMENT", "Development")), mock(JdbcTemplate.class),
                     List.of(), diagnostics, new OutboxDiagnostics(List.of()), mock(RequestMappingHandlerMapping.class));
             flakyRemaining.set(2);
-            ResponseEntity<Object> failedReplay = system.replay(dl.id().toString());
+            ResponseEntity<Object> failedReplay = system.replay(dl.id());
             assertEquals(HttpStatus.CONFLICT, failedReplay.getStatusCode());
             assertEquals(Map.of(
                     "type", "https://tools.ietf.org/html/rfc7231#section-6.5.8",
@@ -307,7 +295,7 @@ class DomainAndEventBusTests {
                     "status", 409,
                     "detail", "The handler failed again: Simulated transient failure"), failedReplay.getBody());
             assertEquals(List.of(dl.id()), diagnostics.deadLetters().stream().map(DeadLetterItem::id).toList());
-            assertEquals(HttpStatus.NOT_FOUND, system.replay(UUID.randomUUID().toString()).getStatusCode());
+            assertEquals(HttpStatus.NOT_FOUND, system.replay(UUID.randomUUID()).getStatusCode());
 
             // The in-memory bus has no broker dead-letter queue, so there is nothing to redrive.
             assertEquals(Map.of("moved", 0), system.redrive("alpha.flaky").getBody());
@@ -315,7 +303,7 @@ class DomainAndEventBusTests {
             assertTrue(snap.subscriptions().stream().allMatch(s -> s.deadLetterQueueMessages() == 0));
 
             flakyRemaining.set(0);
-            assertEquals(HttpStatus.NO_CONTENT, system.replay(dl.id().toString()).getStatusCode());
+            assertEquals(HttpStatus.NO_CONTENT, system.replay(dl.id()).getStatusCode());
             assertTrue(diagnostics.waitForIdle(Duration.ofSeconds(5)));
 
             assertEquals(List.of("order-42"), alphaRecovered);

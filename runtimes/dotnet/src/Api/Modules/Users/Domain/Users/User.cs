@@ -101,21 +101,22 @@ public sealed class User : Entity
         return user;
     }
 
-    public Result UpdateProfile(string firstName, string lastName)
+    /// <summary>Returns whether the names changed.</summary>
+    public bool UpdateProfile(string firstName, string lastName)
     {
         string trimmedFirst = firstName.Trim();
         string trimmedLast = lastName.Trim();
 
         if (FirstName == trimmedFirst && LastName == trimmedLast)
         {
-            return Result.Success();
+            return false;
         }
 
         FirstName = trimmedFirst;
         LastName = trimmedLast;
 
         Raise(new UserProfileUpdatedDomainEvent(Id, Email, FirstName, LastName));
-        return Result.Success();
+        return true;
     }
 
     /// <summary>Puts back the roles stored for a user loaded from the database.</summary>

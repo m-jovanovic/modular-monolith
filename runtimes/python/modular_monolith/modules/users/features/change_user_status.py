@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, StrictBool
 
 from modular_monolith.common.auth import AuthContext, InMemoryCacheService
 from modular_monolith.common.domain import Result
@@ -57,7 +57,6 @@ class ChangeUserStatusCommandHandler:
 
 
 class ChangeStatusRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
     isActive: StrictBool | None = None
 
 

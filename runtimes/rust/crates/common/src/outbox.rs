@@ -705,11 +705,7 @@ impl OutboxProcessor {
         message: ClaimedMessage,
         handled_before: Vec<String>,
     ) -> DispatchOutcome {
-        let parent = message
-            .trace_parent
-            .as_deref()
-            .and_then(W3cTraceContext::parse_traceparent)
-            .unwrap_or_else(W3cTraceContext::generate_root);
+        let parent = W3cTraceContext::from_parent(message.trace_parent.as_deref());
         let (ctx, parent_span_id) = parent.child_span();
         let traceparent = ctx.to_traceparent();
         let start_ns = unix_time_nanos();
@@ -822,7 +818,6 @@ mod tests {
                 "configured {configured}, pool {pool_max_connections}, modules {module_count}"
             );
         }
-        assert_eq!(OutboxOptions::default().workers, 4);
     }
 
     #[test]

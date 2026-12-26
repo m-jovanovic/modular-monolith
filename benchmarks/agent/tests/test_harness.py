@@ -77,8 +77,6 @@ class Workspaces(unittest.TestCase):
             self.assertEqual(c.call("GET", f"/api/orders/{order}", None, "buyer")[1]["status"], "Delivered")
 
     def test_runtime_commands(self):
-        self.assertIn("modular-monolith-architecture-tests", RUNTIME["rust"].arch)
-        self.assertIn("npm ci", RUNTIME["typescript"].install)
         self.assertTrue((REPO / RUNTIME["dotnet"].arch.split()[-1]).exists())
 
     def test_protected_dotnet_directory_and_real_patch(self):

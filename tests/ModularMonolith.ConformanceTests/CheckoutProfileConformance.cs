@@ -57,10 +57,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
             await WaitForOutboxAndBusIdleAsync(anonClient, db);
             string? recipient = await db.ExecuteScalarAsync<string?>(
                 "SELECT recipient_name FROM shipments.shipments WHERE order_id = @orderId", new { orderId });
-            if (recipient is not null)
-            {
-                Assert.Equal(recipientName ?? expectedName, recipient);
-            }
+            Assert.Equal(recipientName ?? expectedName, recipient);
         }
     }
 }

@@ -8,21 +8,6 @@ export interface UserRegisteredIntegrationEvent extends IIntegrationEvent {
   readonly lastName: string;
 }
 
-export function createUserRegisteredIntegrationEvent(params: {
-  id: string;
-  occurredOnUtc: Date;
-  userId: string;
-  email: string;
-  firstName: string;
-  lastName: string;
-}): UserRegisteredIntegrationEvent {
-  return {
-    id: params.id,
-    eventTypeName: "UserRegisteredIntegrationEvent",
-    occurredOnUtc: params.occurredOnUtc,
-    userId: params.userId,
-    email: params.email,
-    firstName: params.firstName,
-    lastName: params.lastName,
-  };
+export function createUserRegisteredIntegrationEvent(params: Omit<UserRegisteredIntegrationEvent, "eventTypeName">): UserRegisteredIntegrationEvent {
+  return { ...params, eventTypeName: "UserRegisteredIntegrationEvent" };
 }

@@ -32,10 +32,9 @@ use uuid::Uuid;
 use super::{default_test_config, wait_for_async_drain, TestDatabase};
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn projections_end_in_the_same_state_whichever_order_their_events_are_handled_in() {
-    let Some(db) = TestDatabase::create("projection_order").await else {
-        return;
-    };
+    let db = TestDatabase::create("projection_order").await;
     let db_url = db.url.clone();
     let mut cfg = default_test_config(db_url);
     cfg.seed_demo_data = false;
@@ -44,6 +43,7 @@ async fn projections_end_in_the_same_state_whichever_order_their_events_are_hand
     discontinued_before_published_provisions_a_discontinued_stock_item(&app).await;
     repeated_product_events_keep_one_discontinued_stock_item(&app).await;
     published_and_discontinued_handled_at_once_always_end_discontinued(&app).await;
+    discontinuing_waits_for_a_concurrent_stock_change(&app).await;
 
     profile_update_after_registration_wins(&app).await;
     profile_update_before_registration_creates_the_customer_and_wins(&app).await;
@@ -164,6 +164,25 @@ async fn published_and_discontinued_handled_at_once_always_end_discontinued(
         assert_eq!(items, vec![(4, 0, 1, true)]);
         assert_eq!(movements.len(), 1);
     }
+}
+
+async fn discontinuing_waits_for_a_concurrent_stock_change(app: &ModularMonolithApp) {
+    let product_id = Uuid::now_v7();
+    publish(app, product_id).await;
+    let mut change = app.pool.begin().await.unwrap();
+    sqlx::query("UPDATE inventory.stock_items SET quantity_on_hand = 9 WHERE product_id = $1")
+        .bind(product_id)
+        .execute(&mut *change)
+        .await
+        .unwrap();
+
+    let commit = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        change.commit().await.unwrap();
+    };
+    tokio::join!(discontinue(app, product_id), commit);
+
+    assert_eq!(stock_state(app, product_id).await.0, vec![(9, 0, 1, true)]);
 }
 
 fn at(seconds: i64) -> DateTime<Utc> {

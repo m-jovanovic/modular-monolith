@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using FluentValidation;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -126,5 +127,5 @@ internal static class LoginUserEndpoint
         .WithTags(Tags.Users);
     }
 
-    internal sealed record Request(string Email, string Password);
+    internal sealed record Request(string Email, [property: JsonConverter(typeof(PasswordTextConverter))] string Password);
 }

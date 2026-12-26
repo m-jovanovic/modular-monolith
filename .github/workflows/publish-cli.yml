@@ -75,7 +75,6 @@ jobs:
 
           echo "version=${NEW_VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "bumped=$([[ "$BUMP" != "none" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - name: Verify CLI Test Suite
         working-directory: cli/create-modular-monolith
@@ -118,14 +117,10 @@ jobs:
         id: npm
         working-directory: cli/create-modular-monolith
         env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          if [[ -n "${NPM_TOKEN:-}" ]]; then
-            npm config set //registry.npmjs.org/:_authToken="${NPM_TOKEN}"
-          fi
           if [[ "$DRY_RUN" == "true" ]]; then
             npm publish --access public --dry-run
             echo "status=dry-run" >> "$GITHUB_OUTPUT"

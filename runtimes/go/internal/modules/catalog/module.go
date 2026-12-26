@@ -75,7 +75,7 @@ func New(
 	}
 }
 
-// MapEndpoints registers the catalog HTTP endpoints. Browsing the catalog is anonymous.
+// MapEndpoints registers the HTTP endpoints. Browsing the catalog is anonymous.
 func (m *Module) MapEndpoints(mux *web.Router, guard *auth.Guard) {
 	mux.Handle("GET /api/catalog/categories", features.GetCategoriesEndpoint(m.getCategories))
 	mux.Handle("POST /api/catalog/categories", guard.RequirePermission(features.PermCatalogModify, features.CreateCategoryEndpoint(m.createCategory)))

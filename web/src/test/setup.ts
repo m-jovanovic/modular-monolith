@@ -10,6 +10,7 @@ beforeEach(() => vi.stubEnv('VITE_DEMO_AUTO_LOGIN', 'true'));
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
