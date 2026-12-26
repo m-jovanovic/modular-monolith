@@ -3554,7 +3554,7 @@ describe(
         };
         await until("processed_on_utc IS NOT NULL", messages - slow);
         // They are not done and have not failed, and no other worker claims them meanwhile.
-        await until("processed_on_utc IS NULL AND attempt_count = 0 AND next_attempt_on_utc > now() + interval '5 seconds'", slow);
+        await until("processed_on_utc IS NULL AND attempt_count = 0 AND next_attempt_on_utc > now() + interval '2 seconds'", slow);
 
         release.open();
         await until("processed_on_utc IS NOT NULL", messages);
@@ -3566,6 +3566,59 @@ describe(
         release.open();
         await processor.stop();
       }
+    });
+
+    it("only a stopped process gives up a slow message", async () => {
+      const calls = [0, 0];
+      const release = gate();
+      const first = probeProcessor(new OutboxWakeupSignal(), async () => { calls[0]! += 1; await release.promise; }, 2);
+      const second = probeProcessor(new OutboxWakeupSignal(), async () => { calls[1]! += 1; }, 2);
+      const [id] = await insertProbeMessages(1);
+      const has = async (condition: string): Promise<boolean> =>
+        (await pool.query(`SELECT 1 FROM ${SCHEMA}.outbox_messages WHERE id = $1 AND ${condition}`, [id])).rows.length === 1;
+      const until = async (condition: string): Promise<void> => {
+        for (const deadline = Date.now() + 20_000; !(await has(condition)); await delay(20)) {
+          assert.ok(Date.now() < deadline, `the message never had ${condition}`);
+        }
+      };
+      first.start(1);
+      try {
+        await until("next_attempt_on_utc > now() + interval '2 seconds'");
+        second.start(1);
+        // Longer than the first lease, so it must have been renewed.
+        await delay(6000);
+        assert.deepEqual(calls, [1, 0]);
+
+        await first.stop();
+        await until("processed_on_utc IS NOT NULL");
+        assert.deepEqual(calls, [1, 1]);
+      } finally {
+        release.open();
+        await Promise.all([first.stop(), second.stop()]);
+      }
+    });
+
+    it("a process does not dispatch its own slow message again when the lease ends", async () => {
+      let calls = 0;
+      const release = gate();
+      const processor = probeProcessor(new OutboxWakeupSignal(), async () => { calls += 1; await release.promise; }, 2);
+      const [id] = await insertProbeMessages(1);
+      try {
+        // Not started, so nothing renews the lease.
+        assert.equal(await processor.processBatch(), 1);
+        await pool.query(`UPDATE ${SCHEMA}.outbox_messages SET next_attempt_on_utc = now() WHERE id = $1`, [id]);
+        assert.equal(await processor.processBatch(), 1);
+      } finally {
+        release.open();
+      }
+      for (const deadline = Date.now() + 20_000; ; await delay(20)) {
+        const res = await pool.query(`SELECT 1 FROM ${SCHEMA}.outbox_messages WHERE id = $1 AND processed_on_utc IS NOT NULL`, [id]);
+        if (res.rows.length === 1) {
+          break;
+        }
+        assert.ok(Date.now() < deadline, "the message never finished");
+      }
+      assert.equal(calls, 1);
     });
 
     it("a retried message skips the handlers that already ran", async () => {

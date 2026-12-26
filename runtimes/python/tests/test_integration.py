@@ -2384,7 +2384,7 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
             async with self.pool.connection() as conn:
                 cur = await conn.execute(
                     f"SELECT COUNT(*) AS leased FROM {self.SCHEMA}.outbox_messages WHERE processed_on_utc IS NULL "
-                    "AND attempt_count = 0 AND next_attempt_on_utc > now() + interval '5 seconds'"
+                    "AND attempt_count = 0 AND next_attempt_on_utc > now() + interval '2 seconds'"
                 )
                 self.assertEqual(slow, (await cur.fetchone())["leased"])
             self.assertTrue(outbox.is_busy)
@@ -2415,23 +2415,56 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
 
         self.db.on(_StepDomainEvent, "Slow", _handler)
         await self._stage([_StepDomainEvent()])
-        # Without a renewal the poll, every 2 seconds, would find the lease over and dispatch the message again.
+        # Without a renewal the poll of the other process, every 2 seconds, would find the lease over and dispatch the
+        # message again.
         with (
             patch.object(outbox_module, "PATIENCE_SECONDS", 0.05),
             patch.object(outbox_module, "LEASE_SECONDS", 1.0),
             patch.object(outbox_module, "LEASE_INTERVAL_SECONDS", 0.01),
         ):
-            outbox = OutboxProcessor(self.db, OutboxOptions(3, 0, retention_days=0, workers=2, dispatch_concurrency=2))
-            await outbox.start()
+            options = OutboxOptions(3, 0, retention_days=0, workers=1, dispatch_concurrency=2)
+            processes = [OutboxProcessor(self.db, options) for _ in range(2)]
+            for outbox in processes:
+                await outbox.start()
             try:
                 await self._until_processed(1)
             finally:
-                await outbox.stop()
+                for outbox in processes:
+                    await outbox.stop()
 
         self.assertEqual(1, calls)
         self.assertEqual({"processed": 1, "attempts": 0, "receipts": 1}, await self._bookkeeping())
 
-    async def test_stopping_the_outbox_cancels_a_slow_message(self) -> None:
+    async def test_a_process_does_not_dispatch_its_own_slow_message_again_when_the_lease_ends(self) -> None:
+        from modular_monolith.common import outbox as outbox_module
+        from modular_monolith.common.domain import DomainEvent
+        from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+
+        @dataclass(frozen=True)
+        class _StepDomainEvent(DomainEvent):
+            pass
+
+        calls = 0
+        release = asyncio.Event()
+
+        async def _handler(_ev: _StepDomainEvent) -> None:
+            nonlocal calls
+            calls += 1
+            await release.wait()
+
+        self.db.on(_StepDomainEvent, "Slow", _handler)
+        await self._stage([_StepDomainEvent()])
+        outbox = OutboxProcessor(self.db, OutboxOptions(3, 0, retention_days=0, workers=1, dispatch_concurrency=2))
+        # Not started, so nothing renews the lease, and the second batch finds it over.
+        with patch.object(outbox_module, "LEASE_SECONDS", 0.0):
+            await outbox.process_batch()
+            self.assertEqual(1, await outbox.process_batch())
+        release.set()
+        await self._until_processed(1)
+
+        self.assertEqual(1, calls)
+
+    async def test_stopping_the_outbox_cancels_a_slow_message_and_gives_its_lease_back(self) -> None:
         from modular_monolith.common.domain import DomainEvent
         from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
 
@@ -2458,6 +2491,12 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(cancelled.is_set())
         self.assertFalse(outbox.is_busy)
         self.assertEqual({"processed": 0, "attempts": 0, "receipts": 0}, await self._bookkeeping())
+        # Another process can dispatch it now.
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                f"SELECT COUNT(*) AS due FROM {self.SCHEMA}.outbox_messages WHERE next_attempt_on_utc <= now()"
+            )
+            self.assertEqual(1, (await cur.fetchone())["due"])
 
     async def test_a_parked_message_is_listed_and_a_retry_runs_only_the_failed_handler_again(self) -> None:
         from modular_monolith.common.domain import DomainEvent
