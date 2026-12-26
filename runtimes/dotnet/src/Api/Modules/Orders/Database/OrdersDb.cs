@@ -107,6 +107,13 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
             new { orderId, customerId },
             cancellationToken);
 
+    /// <summary>Takes the row locks of <see cref="GetForUpdateAsync"/> for several orders, always in the same order.</summary>
+    public Task LockOrdersAsync(Guid[] orderIds, CancellationToken cancellationToken) =>
+        session.ExecuteAsync(
+            "SELECT id FROM orders.orders WHERE id = ANY(@orderIds) ORDER BY id FOR UPDATE",
+            new { orderIds },
+            cancellationToken);
+
     public async Task<Guid?> FindByIdempotencyKeyAsync(Guid customerId, string idempotencyKey, CancellationToken cancellationToken) =>
         await session.QuerySingleOrDefaultAsync<Guid?>(
             "SELECT id FROM orders.orders WHERE customer_id = @customerId AND idempotency_key = @idempotencyKey",
@@ -118,7 +125,7 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
         // The order and its lines in one statement: one round trip whatever the size of the order. The foreign
         // key of the lines is checked when the statement ends, so both rows are there by then.
         OrderItem[] items = [.. order.Items];
-        await session.ExecuteAsync(
+        await session.WriteAsync(
             """
             WITH new_order AS (
                 INSERT INTO orders.orders (
@@ -166,7 +173,7 @@ internal sealed class OrdersDb(DbSession session, ModuleOutbox<OrdersDbContext> 
 
     public async Task UpdateAsync(Order order, CancellationToken cancellationToken)
     {
-        await session.ExecuteAsync(
+        await session.WriteAsync(
             """
             UPDATE orders.orders
             SET status = @Status, carrier = @Carrier, tracking_code = @TrackingCode, rejection_reason = @RejectionReason,
