@@ -21,7 +21,7 @@ namespace ModularMonolith.ConformanceTests;
 
 public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper output)
 {
-    private static readonly string[] AllRuntimes = ["dotnet", "rust", "go", "typescript", "python", "java"];
+    private static readonly string[] AllRuntimes = ["dotnet", "rust", "go", "typescript", "python", "java", "kotlin"];
     private static readonly string[] RequiredSchemas = ["users", "catalog", "inventory", "orders", "shipments"];
     private static readonly string[] ExpectedSubscriptions =
     [

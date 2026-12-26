@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { EVENT_BUS_IDS, OIDC_PROVIDER_IDS, getOidcProviderDescriptor, getRuntimeDescriptor } from "./banner.mjs";
 import { sortGoImports } from "./skeleton-edits.mjs";
+import { MANIFEST_FILE } from "./check.mjs";
 import { applySkeletonMode } from "./skeletons.mjs";
 import { copyCleanDirectory, extractTarGzBuffer, fetchBuffer } from "./tarball.mjs";
 import {
@@ -54,6 +55,8 @@ function promoteSingleRuntimeDockerfile(rawDockerfile, runtime) {
       return rawDockerfile.replaceAll("COPY runtimes/python/", "COPY ");
     case "java":
       return rawDockerfile.replaceAll("COPY runtimes/java/", "COPY ");
+    case "kotlin":
+      return rawDockerfile.replaceAll("runtimes/kotlin/", "");
     default:
       return rawDockerfile;
   }
@@ -88,10 +91,14 @@ function buildDockerignore(runtime) {
   if (runtime === "dotnet") {
     lines.push("tests/");
   }
+  if (runtime === "kotlin") {
+    lines.push("build/", "**/.gradle", "**/.kotlin");
+  }
   return `${lines.join("\n")}\n`;
 }
 
-function buildGitignore() {
+function buildGitignore(runtime) {
+  const gradle = runtime === "kotlin" ? "\nbuild/\n.gradle/\n.kotlin/" : "";
   return `# Build & Package Artifacts
 bin/
 obj/
@@ -101,7 +108,7 @@ node_modules/
 __pycache__/
 .venv/
 .pytest_cache/
-TestResults/
+TestResults/${gradle}
 
 # Secrets & Local Overrides
 .env
@@ -183,10 +190,36 @@ function applyProjectIdentity(root, runtime, projectName) {
       replaceInFile(path.join(root, "pom.xml"), "<artifactId>modular-monolith</artifactId>", `<artifactId>${slug}</artifactId>`);
       replaceInFile(path.join(root, "pom.xml"), "<name>Modular Monolith (Java 27)</name>", `<name>${escapeXml(projectName)}</name>`);
       break;
+    case "kotlin":
+      replaceInFile(path.join(root, "settings.gradle.kts"), 'rootProject.name = "modular-monolith-api-kotlin"', `rootProject.name = "${slug}"`);
+      break;
     default:
       // .NET and Rust keep their solution/crate names; the project name appears in compose, docs and telemetry.
       break;
   }
+}
+
+/**
+ * The Kotlin architecture tests compare the modules on disk with modular-monolith.json, so a generated Kotlin project
+ * gets the template's manifest, reduced to its own layout and to the modules it keeps.
+ */
+function writeKotlinManifest(sourceRoot, root) {
+  const template = JSON.parse(fs.readFileSync(path.join(sourceRoot, MANIFEST_FILE), "utf8"));
+  const prefix = "runtimes/kotlin/";
+  const local = (p) => (p.startsWith(prefix) ? p.slice(prefix.length) : null);
+  const roots = template.roots.map(local).filter(Boolean);
+  const modules = template.modules.filter((m) => roots.some((r) => fs.existsSync(path.join(root, r, m.name))));
+  const names = new Set(modules.map((m) => m.name));
+  const files = Object.entries(template.sql.files)
+    .map(([file, schema]) => [local(file), schema])
+    .filter(([file]) => file && fs.existsSync(path.join(root, file)));
+  const manifest = {
+    ...template,
+    roots,
+    sql: { ...template.sql, files: Object.fromEntries(files) },
+    modules: modules.map((m) => ({ ...m, dependsOn: m.dependsOn.filter((d) => names.has(d)) })),
+  };
+  fs.writeFileSync(path.join(root, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
 }
 
 function writeExecutable(filePath, content) {
@@ -214,7 +247,7 @@ export async function scaffoldProject({
 }) {
   const runtimeDescriptor = getRuntimeDescriptor(runtime);
   if (!runtimeDescriptor) {
-    throw new Error(`Unknown runtime '${runtime}'. Expected dotnet, rust, go, typescript, python, or java.`);
+    throw new Error(`Unknown runtime '${runtime}'. Expected dotnet, rust, go, typescript, python, java, or kotlin.`);
   }
   if (mode !== "reference" && mode !== "skeleton") {
     throw new Error(`Unknown mode '${mode}'. Expected 'reference' or 'skeleton'.`);
@@ -272,7 +305,7 @@ export async function scaffoldProject({
 
     onStep(`Promoting ${runtimeDescriptor.label} runtime to project root...`);
     if (runtimeDescriptor.id === "dotnet") {
-      // The .NET runtime lives under runtimes/dotnet in the template repository, like the other five;
+      // The .NET runtime lives under runtimes/dotnet in the template repository, like the other six;
       // a generated project gets it at the root.
       const dotnetSource = path.join(sourceRoot, "runtimes", "dotnet");
       for (const [base, topFile] of [
@@ -305,7 +338,7 @@ export async function scaffoldProject({
         promoteSingleRuntimeDockerfile(dotnetDockerfile, "dotnet"),
         "utf8",
       );
-      // The conformance suite compares the six runtimes, so it stays in the template.
+      // The conformance suite compares the seven runtimes, so it stays in the template.
       replaceInFile(
         path.join(absTarget, "ModularMonolith.slnx"),
         '    <Project Path="../../tests/ModularMonolith.ConformanceTests/ModularMonolith.ConformanceTests.csproj" />\n',
@@ -359,6 +392,9 @@ export async function scaffoldProject({
     }
 
     applyProjectIdentity(absTarget, runtimeDescriptor.id, projectName);
+    if (runtimeDescriptor.id === "kotlin") {
+      writeKotlinManifest(sourceRoot, absTarget);
+    }
     if (runtimeDescriptor.id !== "dotnet") {
       takeOwnershipOfSchemaFiles(absTarget);
     }
@@ -434,7 +470,7 @@ export async function scaffoldProject({
       "utf8",
     );
     fs.writeFileSync(path.join(absTarget, ".dockerignore"), buildDockerignore(runtimeDescriptor.id), "utf8");
-    fs.writeFileSync(path.join(absTarget, ".gitignore"), buildGitignore(), "utf8");
+    fs.writeFileSync(path.join(absTarget, ".gitignore"), buildGitignore(runtimeDescriptor.id), "utf8");
 
     fs.mkdirSync(path.join(absTarget, ".github", "workflows"), { recursive: true });
     fs.writeFileSync(

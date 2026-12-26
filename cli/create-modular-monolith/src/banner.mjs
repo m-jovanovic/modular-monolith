@@ -43,6 +43,13 @@ export const RUNTIMES = [
     channel: "LinkedBlockingQueue<Envelope>",
     guardrail: "ArchUnit + SQL scanner + javac -Werror",
   },
+  {
+    id: "kotlin",
+    label: "Kotlin",
+    stack: "Kotlin 2.5 · Ktor 3 · Coroutines · HikariCP + plain SQL",
+    channel: "Channel<Envelope>",
+    guardrail: "Konsist + SQL scanner + allWarningsAsErrors",
+  },
 ];
 
 export const RUNTIME_IDS = RUNTIMES.map((r) => r.id);
@@ -153,6 +160,7 @@ export function getRuntimeDescriptor(id) {
     node: "typescript",
     py: "python",
     jvm: "java",
+    kt: "kotlin",
   };
   const target = aliases[normalized] ?? normalized;
   return RUNTIMES.find((r) => r.id === target) ?? null;
@@ -202,7 +210,7 @@ const WORDMARK = [
   "█   █ ▀▄▄▀ █  █ ▀▄▄▀ █▄▄▄ ▄█▄   █   █  █",
 ];
 
-const TAGLINE = "SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA";
+const TAGLINE = "SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA · KOTLIN";
 
 function bannerLines(c) {
   return [

@@ -10,7 +10,7 @@
 # Needs: Docker and jq. Works on Linux and macOS (bash 3.2). The checkout is mounted read-only; nothing is
 # built or changed in it.
 #
-#   benchmarks/compile.sh                          # all six runtimes
+#   benchmarks/compile.sh                          # all seven runtimes
 #   benchmarks/compile.sh --runtimes rust,go --runs 5
 #   benchmarks/compile.sh --json out.json          # also write the results as JSON
 set -euo pipefail
@@ -18,7 +18,7 @@ set -euo pipefail
 BENCH_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$BENCH_DIR/.." && pwd)"
 
-RUNTIMES="dotnet,rust,go,java,typescript,python"
+RUNTIMES="dotnet,rust,go,java,kotlin,typescript,python"
 RUNS=3
 JSON=""
 # Extra `docker run` arguments, for example proxy settings on a machine that needs them to download dependencies.

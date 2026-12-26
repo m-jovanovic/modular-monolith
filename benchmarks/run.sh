@@ -4,7 +4,7 @@
 #
 # Needs: Docker (with Compose v2), curl and jq. Works on Linux and macOS (bash 3.2).
 #
-#   benchmarks/run.sh                                  # all six runtimes, default profile
+#   benchmarks/run.sh                                  # all seven runtimes, default profile
 #   benchmarks/run.sh --runtimes rust,go --duration 30s
 #   benchmarks/run.sh --api-cpuset 0-1 --db-cpuset 2-3 --k6-cpuset 4-7   # pin cores on a quiet Linux box
 #   benchmarks/run.sh --k6-host me@mac-mini.local --api-address 192.168.1.20  # load from a second machine
@@ -16,7 +16,7 @@ set -euo pipefail
 BENCH_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$BENCH_DIR/.." && pwd)"
 
-RUNTIMES="dotnet,rust,go,java,typescript,python"
+RUNTIMES="dotnet,rust,go,java,kotlin,typescript,python"
 RATE=400
 VUS=64
 DURATION=60s

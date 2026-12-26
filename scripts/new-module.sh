@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [ $# -lt 1 ]; then
-  echo "Usage: ./scripts/new-module.sh <ModuleName> [schema_name] [SolutionPrefix] [--runtime <dotnet|rust|go|typescript|python|java>]"
+  echo "Usage: ./scripts/new-module.sh <ModuleName> [schema_name] [SolutionPrefix] [--runtime <dotnet|rust|go|typescript|python|java|kotlin>]"
   exit 1
 fi
 

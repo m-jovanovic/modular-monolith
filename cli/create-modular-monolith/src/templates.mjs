@@ -416,6 +416,13 @@ export function buildCiWorkflow({ runtime, includeUi, eventBus = "in-memory" }) 
           distribution: "temurin"
           java-version: "27"
           cache: "maven"`,
+    kotlin: `      - uses: actions/setup-java@v6
+        with:
+          distribution: "temurin"
+          java-version: "27"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "9.8.1"`,
   };
   const useRabbitMq = eventBus === "rabbitmq";
   const rabbitMqService = useRabbitMq
@@ -531,6 +538,11 @@ const MODULE_LAYOUT = {
   },
   java: {
     modules: "src/main/java/io/modularmonolith/modules/<module>/",
+    schema: "src/main/resources/db/<module>.sql",
+    migration: "`src/main/resources/db/<module>/0002_<name>.sql`.",
+  },
+  kotlin: {
+    modules: "src/main/kotlin/io/modularmonolith/modules/<module>/",
     schema: "src/main/resources/db/<module>.sql",
     migration: "`src/main/resources/db/<module>/0002_<name>.sql`.",
   },

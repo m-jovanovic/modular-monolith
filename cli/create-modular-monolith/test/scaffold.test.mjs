@@ -441,6 +441,8 @@ describe("commerce references in the template's tests", () => {
     ["TypeScript", 'import { Product, type Money as Price } from "../src/modules/catalog/domain/index.js";', "const p: Price = 1;", "const money = 1;"],
     ["Python", "from modular_monolith.modules.orders.domain import (Order, Customer as Buyer)", "Buyer()", "Customers()"],
     ["Java", "import io.modularmonolith.modules.inventory.domain.stock.StockItem;", "new StockItem();", "new StockItems();"],
+    ["Kotlin", "import io.modularmonolith.modules.shipments.domain.Shipment", "Shipment()", "Shipments()"],
+    ["Kotlin with an alias", "import io.modularmonolith.modules.catalog.domain.Product as Item", "Item()", "Items()"],
     ["Go with an alias", 'import (\n\tshipdomain "example.com/app/internal/modules/shipments/domain"\n)', "shipdomain.New()", "domain.New()"],
     ["Go without an alias", 'import (\n\t"example.com/app/internal/modules/catalog"\n)', "catalog.New()", "catalogue.New()"],
   ]) {

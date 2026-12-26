@@ -38,7 +38,7 @@ cleanup() {
 trap cleanup EXIT
 
 if [ "$RUNTIME" = "all" ]; then
-  RUNTIMES=("dotnet" "rust" "go" "typescript" "python" "java")
+  RUNTIMES=("dotnet" "rust" "go" "typescript" "python" "java" "kotlin")
 else
   RUNTIMES=("$RUNTIME")
 fi

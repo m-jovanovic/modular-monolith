@@ -1,6 +1,6 @@
 # Polyglot Modular Monolith — Canonical Implementation Specification
 
-Every language implementation (`rust`, `go`, `typescript`, `python`, `java`) MUST implement **100% behavioral, architectural, database-schema, security, telemetry, and HTTP wire parity** with the `.NET 11` baseline.
+Every language implementation (`rust`, `go`, `typescript`, `python`, `java`, `kotlin`) MUST implement **100% behavioral, architectural, database-schema, security, telemetry, and HTTP wire parity** with the `.NET 11` baseline.
 
 ---
 
@@ -34,7 +34,7 @@ Every language implementation (`rust`, `go`, `typescript`, `python`, `java`) MUS
    - Extract incoming `traceparent` header on HTTP requests (or generate a new W3C trace ID `00-<32hex>-<16hex>-01`), attach to request context, persist `trace_parent` in `<schema>.outbox_messages`, restore parent trace context in Outbox processor -> EventBus publish span (`publish <topic>`) -> Inbox consume span (`inbox.consume <handler>`), and export spans asynchronously via OTLP HTTP (`OTEL_EXPORTER_OTLP_HTTP_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT`) when configured!
    - **Metrics and logs** go to the same OTLP/HTTP collector (`/v1/metrics`, `/v1/logs`, OTLP JSON). Every runtime emits the same instruments: `http.server.request.duration` (histogram, seconds, semantic-convention buckets, attributes `http.request.method`, `http.response.status_code` and `http.route` as the route *template*, never the raw path), `outbox.dispatched` / `outbox.failed` / `outbox.parked` (`context`; `outbox.parked` counts messages that used up their attempts), `eventbus.published` (`topic`), and `eventbus.delivered` / `eventbus.retried` / `eventbus.dead_lettered` (`topic`, `subscription`), all cumulative, exported every `OTEL_METRIC_EXPORT_INTERVAL` ms (default `60000`). Application log records carry the active `traceId`/`spanId`.
 6. **Zero-Warning Build**:
-   - Every runtime must compile and lint with **zero warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, `go vet ./...`, `tsc --noEmit` with `strict: true`, `ruff check`, `javac -Xlint:all -Werror`).
+   - Every runtime must compile and lint with **zero warnings** (`cargo clippy --workspace --all-targets -- -D warnings`, `go vet ./...`, `tsc --noEmit` with `strict: true`, `ruff check`, `javac -Xlint:all -Werror`, Kotlin `allWarningsAsErrors`).
 
 ---
 
@@ -73,6 +73,7 @@ Each module owns exactly one migration, the .NET EF Core `InitialCreate` in `run
 | TypeScript | `runtimes/typescript/src/modules/<schema>/database/schema-sql.ts` |
 | Python | `runtimes/python/modular_monolith/modules/<schema>/database/schema.sql` |
 | Java | `runtimes/java/src/main/resources/db/<schema>.sql` |
+| Kotlin | `runtimes/kotlin/src/main/resources/db/<schema>.sql` |
 
 Each file records the same row in `<schema>."__EFMigrationsHistory"` that EF Core writes, so any runtime can start on a database another runtime created. In this repository schema changes are folded into `InitialCreate`; the shipped modules never get a second migration.
 
@@ -85,6 +86,7 @@ A project built from this template keeps its data, so it adds numbered migration
 | Go | `internal/modules/<schema>/database/0002_name.sql`, embedded by `//go:embed *.sql` |
 | Python | `modular_monolith/modules/<schema>/database/0002_name.sql`, found at startup |
 | Java | `src/main/resources/db/<schema>/0002_name.sql`, found at startup |
+| Kotlin | `src/main/resources/db/<schema>/0002_name.sql`, found at startup |
 | Rust | `crates/modules/src/<schema>/database/0002_name.sql`, plus an entry in `MIGRATIONS` in `migrations.rs` next to it |
 | TypeScript | an `{ id: "0002_name", sql }` entry in `MIGRATIONS` in `src/modules/<schema>/database/migrations.ts` |
 
@@ -232,7 +234,7 @@ Applies only while no active user has the `Admin` role, so the settings can stay
    ```
 3. `GET /api/system/architecture` (Anon) -> `200 OK`:
    - `service`: `"Modular Monolith"`
-   - `runtime`: e.g. `"Rust (Axum + SQLx)"` / `"Go 1.27 (net/http + pgx)"` / `"TypeScript (Node 26 + Hono)"` / `"Python 3.15 (FastAPI + psycopg3)"` / `"Java 27 (Spring Boot + Virtual Threads)"`
+   - `runtime`: e.g. `"Rust (Axum + SQLx)"` / `"Go 1.27 (net/http + pgx)"` / `"TypeScript (Node 26 + Hono)"` / `"Python 3.15 (FastAPI + psycopg3)"` / `"Java 27 (Spring Boot + Virtual Threads)"` / `"Kotlin 2.5 (Ktor + Coroutines)"`
    - `databaseEngine`: `"PostgreSQL 18 (Schema-per-Module)"`
    - `messagingTransport`: the active event bus transport, `"in-memory"` or `"rabbitmq"` (from `EventBus__Transport` = `InMemory` | `RabbitMq`)
    - `authentication`: `{ "mode": authMode, "authorizationModel": "In-App RBAC", "oidcAuthority": ... }`

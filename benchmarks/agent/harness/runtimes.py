@@ -51,6 +51,12 @@ RUNTIME = {
         "mvn -B -q package -Dmaven.test.skip=true",
         "exec java --enable-native-access=ALL-UNNAMED -jar target/modular-monolith-api-java.jar",
     ),
+    "kotlin": Runtime(
+        "Kotlin 2.5",
+        "gradle --no-daemon -q test --tests 'io.modularmonolith.architecture.*'",
+        "gradle --no-daemon -q assemble",
+        "exec java --enable-native-access=ALL-UNNAMED -cp 'build/libs/app.jar:build/dependencies/*' io.modularmonolith.api.MainKt",
+    ),
 }
 
 

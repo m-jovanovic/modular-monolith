@@ -28,7 +28,7 @@ export { SkeletonRewriteError } from "./skeleton-edits.mjs";
  * Rust has a gate per script, and its verify.ps1 skips the RabbitMQ tests (it starts no broker), so that one gets
  * RABBITMQ_SHARE less.
  */
-export const SKELETON_COVERAGE = { rust: 60, go: 75, typescript: 75, python: 70, java: 55 };
+export const SKELETON_COVERAGE = { rust: 60, go: 75, typescript: 75, python: 70, java: 55, kotlin: 45 };
 const RABBITMQ_SHARE = 5;
 
 const PASCAL = ["Catalog", "Inventory", "Orders", "Shipments"];
@@ -65,6 +65,8 @@ export function applySkeletonMode(targetDir, runtime) {
       return applyPythonSkeleton(editor);
     case "java":
       return applyJavaSkeleton(editor);
+    case "kotlin":
+      return applyKotlinSkeleton(editor);
     default:
       throw new Error(`Unsupported skeleton runtime: ${runtime}`);
   }
@@ -86,6 +88,8 @@ function lowerCoverageGate(e, runtime) {
       return gate("pyproject.toml", /^(fail_under = )\d+$/m, min);
     case "java":
       return gate("pom.xml", /(<coverage\.minimum>)[\d.]+/, (min / 100).toFixed(2));
+    case "kotlin":
+      return gate("build.gradle.kts", /(minLineCoverage[^\n]*\.orElse\()\d+/, min);
   }
 }
 
@@ -443,6 +447,41 @@ function applyJavaSkeleton(e) {
 
   const users = `${main}/modules/users`;
   e.edit(`${users}/domain/users/Role.java`, (s) => s.dropLines(COMMERCE_ROLE_RE, "commerce roles", 2));
+  for (const mod of COMMERCE_MODULES) e.remove(`src/main/resources/db/${mod}.sql`);
+  dropCommerceSeedRows(e, "src/main/resources/db/users.sql");
+}
+
+// ---------------------------------------------------------------------------------------------- Kotlin
+
+function applyKotlinSkeleton(e) {
+  const main = "src/main/kotlin/io/modularmonolith";
+  const test = "src/test/kotlin/io/modularmonolith";
+  for (const mod of COMMERCE_MODULES) e.remove(`${main}/modules/${mod}`);
+  e.remove(`${test}/integration`);
+  for (const mod of PASCAL) e.remove(`${test}/unit/${mod}DomainTests.kt`);
+
+  e.edit(`${main}/api/ApiHost.kt`, (s) =>
+    s
+      .dropLines(new RegExp(`^import io\\.modularmonolith\\.modules\\.(?:${MOD_ALT})\\.`), "commerce imports", 4)
+      .dropLines(new RegExp(`^\\s+private val (?:${MOD_ALT}) = `), "commerce module construction", 4)
+      .replace("listOf(users, catalog, inventory, orders, shipments)", "listOf(users)")
+      .dropLines(
+        /^\s+(?:inventory\.enableDemoOpeningStock|catalog\.seedDemoCatalog)\(\)$/,
+        "the demo catalog and opening stock seed",
+        2,
+      ),
+  );
+  e.edit(`${main}/api/DemoPersonas.kt`, (s) =>
+    s.dropBlocks(/^\s*DemoPersona\($/, { when: isCommercePersona, what: "the commerce demo personas", min: 2 }),
+  );
+  e.edit(`${main}/modules/users/domain/Role.kt`, (s) => s.replace("Admin, CatalogManager, WarehouseOperator, Customer;", "Admin, Customer;"));
+  // The same assertions, on the two roles the skeleton keeps.
+  e.edit(`${test}/unit/UsersDomainTests.kt`, (s) =>
+    s
+      .replace("Role.CatalogManager", "Role.Customer")
+      .replace('Role.WarehouseOperator, Role.fromName("WarehouseOperator")', 'Role.Customer, Role.fromName("Customer")'),
+  );
+
   for (const mod of COMMERCE_MODULES) e.remove(`src/main/resources/db/${mod}.sql`);
   dropCommerceSeedRows(e, "src/main/resources/db/users.sql");
 }
