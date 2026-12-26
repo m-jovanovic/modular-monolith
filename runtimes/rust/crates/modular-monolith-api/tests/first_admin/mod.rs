@@ -4,14 +4,11 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use axum::http::StatusCode;
-use chrono::Utc;
-use modular_monolith_api::{build_app, ModularMonolithApp};
-use modular_monolith_common::auth::JwtClaims;
+use modular_monolith_api::{ModularMonolithApp, build_app};
 use reqwest::Client;
-use serde_json::{json, Value};
-use uuid::Uuid;
+use serde_json::{Value, json};
 
-use super::{default_test_config, login, spawn_http_server, spawn_mock_oidc_idp, TestDatabase};
+use super::{TestDatabase, default_test_config, login, spawn_http_server, spawn_mock_oidc_idp};
 
 const EMAIL: &str = "owner@example.com";
 const PASSWORD: &str = "Owner!Passw0rd";
@@ -204,22 +201,7 @@ async fn oidc_first_administrator_is_the_configured_subject() {
     let (issuer, key, kid, idp) = spawn_mock_oidc_idp().await;
     let client = Client::new();
     let sign = |sub: &str, email: &str| {
-        let now = Utc::now().timestamp() as usize;
-        let claims = JwtClaims {
-            sub: sub.into(),
-            uid: None,
-            nameid: None,
-            email: Some(email.into()),
-            given_name: None,
-            family_name: None,
-            name: None,
-            jti: Uuid::now_v7().to_string(),
-            iss: issuer.clone(),
-            aud: Value::String("modular-monolith-api".into()),
-            iat: now,
-            exp: now + 3600,
-            roles: vec![],
-        };
+        let claims = super::oidc_claims(&issuer, sub, Some(email.into()));
         let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
         header.kid = Some(kid.clone());
         jsonwebtoken::encode(&header, &claims, &key).expect("encode EdDSA oidc jwt")

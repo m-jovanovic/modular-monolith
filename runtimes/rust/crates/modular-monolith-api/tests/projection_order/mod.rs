@@ -2,7 +2,7 @@
 //! whichever order their events are handled in.
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use modular_monolith_api::{build_app, ModularMonolithApp};
+use modular_monolith_api::{ModularMonolithApp, build_app};
 use modular_monolith_modules::catalog::features::create_category::{
     CreateCategoryCommand, CreateCategoryHandler,
 };
@@ -29,7 +29,7 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{default_test_config, wait_for_async_drain, TestDatabase};
+use super::{TestDatabase, default_test_config, wait_for_async_drain};
 
 #[tokio::test]
 #[ignore = "needs APP_TEST_DATABASE_URL"]
