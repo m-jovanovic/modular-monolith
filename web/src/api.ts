@@ -246,6 +246,12 @@ export interface ReadinessReport {
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 
+let expired: (token: string) => void = () => {};
+/** Calls `handler` with a token that the API no longer accepts. */
+export function onExpired(handler: (token: string) => void) {
+  expired = handler;
+}
+
 async function request<T>(
   path: string,
   options: RequestInit = {},
@@ -265,6 +271,11 @@ async function request<T>(
     ...options,
     headers
   });
+
+  if (response.status === 401 && token) {
+    expired(token);
+    throw new Error('Your session has ended. Sign in and try again.');
+  }
 
   if (!response.ok) {
     let message = `HTTP ${response.status}`;
