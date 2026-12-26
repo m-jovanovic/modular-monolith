@@ -3575,7 +3575,7 @@ async fn slow_messages_do_not_hold_up_the_outbox_and_finish_on_their_own() {
     }
     // They are not done and have not failed, and no other worker claims them meanwhile.
     let leased = "processed_on_utc IS NULL AND attempt_count = 0 \
-                  AND next_attempt_on_utc > now() + interval '5 seconds'";
+                  AND next_attempt_on_utc > now() + interval '2 seconds'";
     assert_eq!(count(leased).await, SLOW as i64);
     assert!(processor.is_busy());
 
@@ -3591,6 +3591,86 @@ async fn slow_messages_do_not_hold_up_the_outbox_and_finish_on_their_own() {
     for id in &ids {
         let times = calls.iter().filter(|call| *call == id).count();
         assert_eq!(times, if *id == failed { 2 } else { 1 });
+    }
+    app.pool.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
+async fn only_a_stopped_process_gives_up_a_slow_message() {
+    let db = TestDatabase::create("outbox_lease").await;
+    let db_url = db.url.clone();
+    let app = app_with_idle_users_outbox(default_test_config(db_url)).await;
+
+    // Each stands for one process with its own workers.
+    let process = |hangs: bool| {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut routes = OutboxRoutes::default();
+        let route_calls = Arc::clone(&calls);
+        routes.on(
+            "SyntheticSlowEvent",
+            "SlowHandler",
+            move |_id, _at, _ev: Value| {
+                route_calls.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if hangs {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(())
+                }
+            },
+        );
+        let processor = Arc::new(OutboxProcessor::new(
+            app.pool.clone(),
+            "users",
+            "UsersDbContext",
+            routes,
+            OutboxWakeupSignal::new(),
+            OutboxOptions {
+                max_attempts: 3,
+                retry_delay_seconds: 1,
+                retention_days: 7,
+                workers: 1,
+                dispatch_concurrency: 2,
+            },
+            None,
+        ));
+        (processor, calls)
+    };
+    let ids = insert_users_outbox_rows(&app.pool, "SyntheticSlowEvent", 1).await;
+    let (first, first_calls) = process(true);
+    let first_tasks = first.spawn();
+    let deadline = tokio::time::Instant::now() + OUTBOX_WAIT;
+    while sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM users.outbox_messages WHERE id = ANY($1) AND next_attempt_on_utc > now()",
+    )
+    .bind(&ids)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap()
+        == 0
+    {
+        assert!(tokio::time::Instant::now() < deadline, "not leased");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (second, second_calls) = process(false);
+    let second_tasks = second.spawn();
+
+    // Longer than the first lease, so it must have been renewed.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(second_calls.load(Ordering::SeqCst), 0);
+
+    for task in first_tasks {
+        task.abort();
+        let _ = task.await;
+    }
+    first.stop().await;
+    wait_until_processed(&app.pool, &ids).await;
+    assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(second_calls.load(Ordering::SeqCst), 1);
+    for task in second_tasks {
+        task.abort();
     }
     app.pool.close().await;
 }

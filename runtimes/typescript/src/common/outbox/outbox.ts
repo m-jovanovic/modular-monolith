@@ -193,11 +193,11 @@ const SHORT_PATIENCE_MS = 25;
 /** Bounds the messages that finish on their own, per module. At the limit the workers wait again. */
 const MAX_LEFT = 1000;
 /**
- * No other worker claims a left message during its lease, which is renewed until the message is finished. If the
- * process dies, the message is dispatched again when the lease ends.
+ * No other process claims a left message during its lease, which is renewed until the message is finished. If the
+ * process dies, the message is dispatched again when the lease ends. A normal stop gives the leases back.
  */
-const LEASE_SECONDS = 30;
-const LEASE_INTERVAL_MS = 10_000;
+const LEASE_SECONDS = 5;
+const LEASE_INTERVAL_MS = 1000;
 
 const MAX_FAILED_LISTED = 100;
 
@@ -327,8 +327,10 @@ export class ModuleOutboxProcessor {
   private loops: Promise<void>[] = [];
   private nextPurge = 0;
   private stopping = false;
-  /** The number of messages that finish on their own. */
-  private left = 0;
+  /** The messages that finish on their own. */
+  private readonly left = new Set<string>();
+  private renewal: Promise<void> = Promise.resolve();
+  private stopRenewal = new AbortController();
 
   public constructor(params: {
     pool: PgPool;
@@ -368,8 +370,11 @@ export class ModuleOutboxProcessor {
     for (let i = 0; i < Math.max(1, workers); i += 1) {
       this.loops.push(this.runLoop());
     }
+    this.stopRenewal = new AbortController();
+    this.renewal = this.renewLeases(this.stopRenewal.signal);
   }
 
+  /** Stops the workers and gives back the leases, so another process can dispatch the messages still being handled. */
   public async stop(): Promise<void> {
     this.stopping = true;
     for (let i = 0; i < this.loops.length; i += 1) {
@@ -377,6 +382,34 @@ export class ModuleOutboxProcessor {
     }
     await Promise.allSettled(this.loops);
     this.loops = [];
+    this.stopRenewal.abort();
+    await this.renewal;
+    if (this.left.size > 0) {
+      try {
+        await this.lease(this.pool, [...this.left], 0);
+      } catch (err) {
+        logger.warn(`Giving back the leases of slow outbox messages in ${this.contextName} failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
+  /** Keeps other processes from claiming the messages that finish on their own, with one statement for all of them. */
+  private async renewLeases(signal: AbortSignal): Promise<void> {
+    for (;;) {
+      try {
+        await delay(LEASE_INTERVAL_MS, undefined, { ref: false, signal });
+      } catch {
+        return; // stopped
+      }
+      if (this.left.size === 0) {
+        continue;
+      }
+      try {
+        await this.lease(this.pool, [...this.left]);
+      } catch (err) {
+        logger.warn(`Renewing the leases of slow outbox messages in ${this.contextName} failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
   }
 
   private async runLoop(): Promise<void> {
@@ -586,15 +619,19 @@ export class ModuleOutboxProcessor {
    * handled in order, so the next one always waits.
    */
   private async dispatchOrLeave(row: OutboxRow, handledBefore: ReadonlySet<string> | undefined): Promise<DispatchOutcome | null> {
+    if (this.left.has(row.id)) {
+      // Its lease ended because it could not be renewed, but this process still handles it.
+      return null;
+    }
     const dispatched = this.dispatch(row, handledBefore);
     if ((this.options.dispatchConcurrency ?? 1) <= 1) {
       return dispatched;
     }
-    const outcome = await settledWithin(dispatched, this.left > 0 ? SHORT_PATIENCE_MS : PATIENCE_MS);
-    if (outcome !== null || this.left >= MAX_LEFT) {
+    const outcome = await settledWithin(dispatched, this.left.size > 0 ? SHORT_PATIENCE_MS : PATIENCE_MS);
+    if (outcome !== null || this.left.size >= MAX_LEFT) {
       return outcome ?? dispatched;
     }
-    if (this.left === 0) {
+    if (this.left.size === 0) {
       logger.warn(`Outbox message ${row.id} (${row.type}) in ${this.contextName} is slow; the outbox continues without waiting for it`);
     }
     void this.finishLeft(row, dispatched);
@@ -602,30 +639,24 @@ export class ModuleOutboxProcessor {
   }
 
   /**
-   * Waits for a message that no batch waits for and writes its outcome. If a write fails, the message is dispatched
+   * Waits for a message that no batch waits for and writes its outcome. If the write fails, the message is dispatched
    * again when its lease ends.
    */
   private async finishLeft(row: OutboxRow, dispatched: Promise<DispatchOutcome>): Promise<void> {
-    const written = async (write: Promise<void>): Promise<void> => {
-      try {
-        await write;
-      } catch (err) {
-        if (this.stopping) {
-          return;
-        }
-        logger.error(`Writing the state of slow outbox message ${row.id} in ${this.contextName} failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    };
-    this.left += 1;
+    this.left.add(row.id);
     this.activityTracker.enterBatch();
     try {
-      let outcome: DispatchOutcome | null = null;
-      while ((outcome = await settledWithin(dispatched, LEASE_INTERVAL_MS)) === null) {
-        await written(this.lease(this.pool, [row.id]));
+      const outcome = await dispatched;
+      if (this.stopping && outcome.error !== null) {
+        return; // It failed because the process stops, and `stop` has made it due.
       }
-      await written(this.completeLeft(outcome));
+      await this.completeLeft(outcome);
+    } catch (err) {
+      if (!this.stopping) {
+        logger.error(`Writing the outcome of slow outbox message ${row.id} in ${this.contextName} failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
     } finally {
-      this.left -= 1;
+      this.left.delete(row.id);
       this.activityTracker.exitBatch();
     }
   }
@@ -645,12 +676,16 @@ export class ModuleOutboxProcessor {
     }
   }
 
-  private async lease(db: PgPool | PgPoolClient, ids: readonly string[]): Promise<void> {
+  /** Skips a message that a batch or its own outcome is writing at this moment: both set what comes next. */
+  private async lease(db: PgPool | PgPoolClient, ids: readonly string[], seconds = LEASE_SECONDS): Promise<void> {
     await db.query(
       `UPDATE ${this.schemaName}.outbox_messages
        SET next_attempt_on_utc = clock_timestamp() + make_interval(secs => $2)
-       WHERE id = ANY($1::uuid[]) AND processed_on_utc IS NULL`,
-      [ids, LEASE_SECONDS],
+       WHERE id IN (
+         SELECT id FROM ${this.schemaName}.outbox_messages
+         WHERE id = ANY($1::uuid[]) AND processed_on_utc IS NULL
+         FOR UPDATE SKIP LOCKED)`,
+      [ids, seconds],
     );
   }
 
