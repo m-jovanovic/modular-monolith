@@ -29,7 +29,7 @@ public final class ReceivePurchaseOrder {
     public static record ReceivePurchaseOrderHandler(Clock clock, InventoryDb uow) {
         public Result<Void> handle(ReceivePurchaseOrderCommand cmd) {
             String reference = cmd.receiptReference() == null ? "" : cmd.receiptReference().strip();
-            var err = ValidationSupport.create().notBlank("ReceiptReference", reference).maxCodePoints("ReceiptReference", reference, 100)
+            var err = ValidationSupport.create().notBlank("ReceiptReference", reference).maxLength("ReceiptReference", reference, 100)
                     .between("Quantity", cmd.quantity(), 1, 1_000_000).build();
             if (err.isPresent()) {
                 return Result.failure(err.get());

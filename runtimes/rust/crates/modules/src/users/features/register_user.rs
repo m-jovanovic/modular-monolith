@@ -54,8 +54,8 @@ impl RegisterUserHandler {
     ) -> AppResult<Uuid> {
         let mut v = Validator::new();
         v.not_empty(&cmd.email, "Email");
-        v.email(&cmd.email, "Email");
         v.max_len(&cmd.email, 256, "Email");
+        v.email(&cmd.email, "Email");
         v.not_empty(&cmd.password, "Password");
         v.min_len(&cmd.password, 8, "Password");
         v.max_len(&cmd.password, 128, "Password");

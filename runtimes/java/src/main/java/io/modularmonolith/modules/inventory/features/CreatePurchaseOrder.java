@@ -29,7 +29,7 @@ public final class CreatePurchaseOrder {
         public Result<UUID> handle(CreatePurchaseOrderCommand cmd) {
             String supplier = cmd.supplier() == null ? "" : cmd.supplier().strip();
             var err = ValidationSupport.create().notEmptyUuid("ProductId", cmd.productId())
-                    .notBlank("Supplier", supplier).maxCodePoints("Supplier", supplier, 120)
+                    .notBlank("Supplier", supplier).maxLength("Supplier", supplier, 120)
                     .between("Quantity", cmd.quantity(), 1, 1_000_000).build();
             if (err.isPresent()) {
                 return Result.failure(err.get());
