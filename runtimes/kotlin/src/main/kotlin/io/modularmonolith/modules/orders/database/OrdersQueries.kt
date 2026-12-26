@@ -77,10 +77,21 @@ class OrdersQueries(private val database: Database) {
      * Reads the count, the page and its items in one statement: one round trip and one snapshot. A page past the end
      * still returns the count, in a row without an order.
      */
-    suspend fun orders(customerId: Uuid?, status: String?, paging: Paging): PagedList<OrderResponse> {
+    suspend fun orders(
+        customerId: Uuid?, status: String?, search: String?, paging: Paging,
+    ): PagedList<OrderResponse> = database.limitSearch(customerId == null && search != null) {
+        page(customerId, status, search, paging)
+    }
+
+    private suspend fun page(
+        customerId: Uuid?, status: String?, search: String?, paging: Paging,
+    ): PagedList<OrderResponse> {
         val filters = SqlFilters()
         if (customerId != null) filters.add("customer_id = ?", customerId)
         if (status != null) filters.add("status = ?", status)
+        if (search != null) {
+            filters.add("(order_number || ' ' || customer_name || ' ' || customer_email) COLLATE pg_c_utf8 ILIKE ?", "%$search%")
+        }
         val reader = OrderReader()
         var totalCount = 0
         val orders = database.query(

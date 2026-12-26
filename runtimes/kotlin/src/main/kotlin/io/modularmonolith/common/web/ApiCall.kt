@@ -8,6 +8,7 @@ import io.ktor.server.request.contentType
 import io.ktor.server.request.receiveChannel
 import io.ktor.utils.io.readBuffer
 import io.modularmonolith.common.auth.AuthenticatedUser
+import io.modularmonolith.common.auth.RequestAuthenticator
 import io.modularmonolith.common.database.Paging
 import io.modularmonolith.common.json.InvalidJsonException
 import io.modularmonolith.common.json.RequestJson
@@ -23,9 +24,19 @@ const val MAX_BODY_BYTES = 1024 * 1024
 internal class ReplyException(val reply: Reply) : RuntimeException(null, null, false, false)
 
 /** The request, as an endpoint reads it. Anything unreadable ends the request with the problem the spec fixes. */
-class ApiCall(private val call: ApplicationCall, private val caller: AuthenticatedUser?) {
+class ApiCall(
+    private val call: ApplicationCall,
+    private val caller: AuthenticatedUser?,
+    private val authenticator: RequestAuthenticator,
+) {
     /** Who calls; only for endpoints that require a permission. */
     val user: AuthenticatedUser get() = checkNotNull(caller) { "This endpoint is anonymous and has no user." }
+
+    /** An anonymous endpoint may show more data to callers with a permission. */
+    suspend fun hasPermission(permission: String): Boolean {
+        val authenticated = caller ?: authenticator.authenticate(header(HttpHeaders.Authorization)) ?: return false
+        return permission in authenticated.permissions
+    }
 
     fun path(name: String): String = checkNotNull(call.parameters[name]) { "The route has no {$name}." }
 
@@ -34,6 +45,8 @@ class ApiCall(private val call: ApplicationCall, private val caller: Authenticat
         path(name).trim().let(Uuid::parseHexDashOrNull) ?: throw ReplyException(HttpProblems.notFound)
 
     fun query(name: String): String? = call.request.queryParameters[name]
+
+    fun queryText(name: String): String? = query(name)?.trim()?.ifEmpty { null }
 
     fun queryInt(name: String): Int? = parsed(name, String::toIntOrNull)
 
@@ -65,7 +78,7 @@ class ApiCall(private val call: ApplicationCall, private val caller: Authenticat
     }
 
     private fun <T : Any> parsed(name: String, parse: (String) -> T?): T? {
-        val value = query(name)?.trim()?.ifEmpty { null } ?: return null
+        val value = queryText(name) ?: return null
         return parse(value) ?: throw ReplyException(HttpProblems.invalidJson)
     }
 

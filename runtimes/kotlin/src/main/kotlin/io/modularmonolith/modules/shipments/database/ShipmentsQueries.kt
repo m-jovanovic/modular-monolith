@@ -56,9 +56,20 @@ class ShipmentsQueries(private val database: Database) {
      * Reads the count, the page and its items in one statement: one round trip and one snapshot. A page past the end
      * still returns the count, in a row without a shipment.
      */
-    suspend fun shipments(customerId: Uuid?, status: String?, paging: Paging): PagedList<ShipmentResponse> {
+    suspend fun shipments(
+        customerId: Uuid?, status: String?, search: String?, paging: Paging,
+    ): PagedList<ShipmentResponse> = database.limitSearch(customerId == null && search != null) {
+        page(customerId, status, search, paging)
+    }
+
+    private suspend fun page(
+        customerId: Uuid?, status: String?, search: String?, paging: Paging,
+    ): PagedList<ShipmentResponse> {
         val filters = SqlFilters()
         if (status != null) filters.add("status = ?", status)
+        if (search != null) {
+            filters.add("(order_number || ' ' || shipment_number || ' ' || recipient_name) COLLATE pg_c_utf8 ILIKE ?", "%$search%")
+        }
         if (customerId != null) filters.add("customer_id = ?", customerId)
         val reader = ShipmentReader()
         var totalCount = 0

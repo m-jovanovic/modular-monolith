@@ -8,7 +8,8 @@ fun ApiRoutes.getShipments(queries: ShipmentsQueries) = get("/api/shipments", pe
     ok(
         queries.shipments(
             customerId = user.shipmentScope(),
-            status = query("status")?.trim()?.ifEmpty { null },
+            status = queryText("status"),
+            search = queryText("search"),
             paging = paging(),
         ),
     )

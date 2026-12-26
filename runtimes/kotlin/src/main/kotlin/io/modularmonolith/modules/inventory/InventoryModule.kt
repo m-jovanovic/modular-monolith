@@ -27,6 +27,7 @@ import io.modularmonolith.modules.inventory.features.ShipmentDispatchedHandler
 import io.modularmonolith.modules.inventory.features.adjustStock
 import io.modularmonolith.modules.inventory.features.cancelPurchaseOrder
 import io.modularmonolith.modules.inventory.features.createPurchaseOrder
+import io.modularmonolith.modules.inventory.features.getInventoryOverview
 import io.modularmonolith.modules.inventory.features.getPurchaseOrders
 import io.modularmonolith.modules.inventory.features.getStockByProduct
 import io.modularmonolith.modules.inventory.features.getStockItems
@@ -61,6 +62,7 @@ class InventoryModule(services: ModuleServices) : AppModule("Inventory", "invent
     }
 
     override fun mapEndpoints(routes: ApiRoutes) = with(routes) {
+        getInventoryOverview(queries)
         getStockItems(queries)
         getStockByProduct(queries)
         restockItem(RestockItem(db, clock))

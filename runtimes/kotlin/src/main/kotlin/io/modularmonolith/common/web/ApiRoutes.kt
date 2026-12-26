@@ -68,7 +68,7 @@ class ApiRoutes(
             }
         }
         return try {
-            ApiCall(call, user).handler()
+            ApiCall(call, user, authenticator).handler()
         } catch (e: ReplyException) {
             e.reply
         }

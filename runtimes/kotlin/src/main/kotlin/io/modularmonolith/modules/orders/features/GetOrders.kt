@@ -9,7 +9,8 @@ fun ApiRoutes.getOrders(queries: OrdersQueries) = get("/api/orders", permission 
     ok(
         queries.orders(
             customerId = if (mineOnly) user.userId else user.orderScope(),
-            status = query("status")?.trim()?.ifEmpty { null },
+            status = queryText("status"),
+            search = queryText("search"),
             paging = paging(),
         ),
     )

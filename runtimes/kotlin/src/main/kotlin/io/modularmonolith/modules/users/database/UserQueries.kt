@@ -4,6 +4,7 @@ import io.modularmonolith.common.database.Database
 import io.modularmonolith.common.database.PagedList
 import io.modularmonolith.common.database.Paging
 import io.modularmonolith.common.database.Row
+import io.modularmonolith.common.database.SqlFilters
 import kotlinx.serialization.Serializable
 import kotlin.time.Instant
 import kotlin.uuid.Uuid
@@ -29,18 +30,27 @@ class UserQueries(private val database: Database) {
      * The count and the page in one statement, so they come from one snapshot. A page past the end still returns the
      * count, in a row without a user.
      */
-    suspend fun users(paging: Paging): PagedList<UserResponse> {
+    suspend fun users(
+        paging: Paging, search: String? = null, role: String? = null, status: String? = null,
+    ): PagedList<UserResponse> {
+        val filters = SqlFilters()
+        if (search != null) {
+            filters.add("(u.first_name || ' ' || u.last_name || ' ' || u.email) COLLATE pg_c_utf8 ILIKE ?", "%$search%")
+        }
+        if (role != null) filters.add("u.id IN (SELECT user_id FROM users.user_roles WHERE role_name = ?)", role)
+        if (status != null) filters.add("(CASE WHEN u.is_active THEN 'Active' ELSE 'Deactivated' END) = ?", status)
         var totalCount = 0
         val users = database.query(
             """
             SELECT t.total_count, p.*
-            FROM (SELECT COUNT(*)::int AS total_count FROM users.users) t
+            FROM (SELECT COUNT(*)::int AS total_count FROM users.users u${filters.where}) t
             LEFT JOIN (
-                SELECT $COLUMNS FROM users.users u ORDER BY u.created_at_utc DESC, u.id DESC LIMIT ? OFFSET ?
+                SELECT $COLUMNS FROM users.users u${filters.where}
+                ORDER BY u.created_at_utc DESC, u.id DESC LIMIT ? OFFSET ?
             ) p ON true
             ORDER BY p.created_at_utc DESC, p.id DESC
             """,
-            paging.pageSize, paging.offset,
+            *filters.args.toTypedArray(), *filters.args.toTypedArray(), paging.pageSize, paging.offset,
         ) { row ->
             totalCount = row.int("total_count")
             row.uuidOrNull("id")?.let { toResponse(row) }

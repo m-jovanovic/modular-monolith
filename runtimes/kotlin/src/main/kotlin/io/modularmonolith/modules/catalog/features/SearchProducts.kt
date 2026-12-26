@@ -7,9 +7,9 @@ import io.modularmonolith.modules.catalog.database.CatalogQueries
 fun ApiRoutes.searchProducts(queries: CatalogQueries) = get("/api/catalog/products", permission = null) {
     ok(
         queries.products(
-            search = query("search")?.trim()?.ifEmpty { null },
+            search = queryText("search"),
             categoryId = queryUuid("categoryId"),
-            status = query("status")?.trim()?.ifEmpty { null },
+            status = queryText("status"),
             paging = paging(),
         ),
     )

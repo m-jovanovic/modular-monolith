@@ -27,7 +27,9 @@ class Row(private val result: ResultSet) {
 
     fun int(column: String): Int = required(column, result.getInt(column).takeUnless { result.wasNull() })
 
-    fun long(column: String): Long = required(column, result.getLong(column).takeUnless { result.wasNull() })
+    fun long(column: String): Long = required(column, longOrNull(column))
+
+    fun longOrNull(column: String): Long? = result.getLong(column).takeUnless { result.wasNull() }
 
     fun boolean(column: String): Boolean = required(column, result.getBoolean(column).takeUnless { result.wasNull() })
 

@@ -28,6 +28,11 @@ class Database(private val dataSource: HikariDataSource) : AutoCloseable {
     // Callers wait for a connection here, suspended. Waiting inside the pool would block the dispatcher's threads, and
     // the transactions that hold the connections need one of those threads to finish.
     private val permits = Semaphore(poolSize)
+    private val searchPermits = Semaphore(2)
+
+    /** Searches across all customers can scan a whole table. Wait for a turn before borrowing a connection. */
+    suspend fun <T> limitSearch(acrossCustomers: Boolean, run: suspend () -> T): T =
+        if (acrossCustomers) searchPermits.withPermit { run() } else run()
 
     /**
      * Runs [block] in a transaction and commits when it returns, also when it returns a domain error; an exception
