@@ -217,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn roles_external_identity_and_user_errors_cover_all_branches() {
+    fn roles_and_external_identities_are_validated_and_normalized() {
         let now = Utc::now();
         for (role, name) in [
             (Role::Admin, "Admin"),

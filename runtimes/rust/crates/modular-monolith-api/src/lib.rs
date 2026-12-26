@@ -330,3 +330,33 @@ fn build_cors_layer(configured_origins: &[String]) -> CorsLayer {
             Method::OPTIONS,
         ])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::build_cors_layer;
+    use axum::body::Body;
+    use axum::handler::Handler;
+    use axum::http::{header, Request, StatusCode};
+
+    #[tokio::test]
+    async fn configured_origins_replace_the_local_development_defaults() {
+        let local = "http://localhost:5173";
+        let console = "https://console.example.com";
+        for (allowed, origin, expected) in [
+            (vec![], local, Some(local)),
+            (vec![], console, None),
+            (vec![console.to_owned()], local, None),
+            (vec![console.to_owned()], console, Some(console)),
+        ] {
+            let handler = (|| async { StatusCode::NO_CONTENT }).layer(build_cors_layer(&allowed));
+            let request = Request::builder()
+                .header(header::ORIGIN, origin)
+                .body(Body::empty())
+                .unwrap();
+            let response = handler.call(request, ()).await;
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+            let echoed = response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN);
+            assert_eq!(echoed.map(|v| v.to_str().unwrap()), expected, "{origin}");
+        }
+    }
+}
