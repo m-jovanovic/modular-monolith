@@ -77,6 +77,7 @@ internal static class CancelOrderEndpoint
 
             return result.Match(Results.NoContent, ApiResults.Problem);
         })
+        .Produces(StatusCodes.Status204NoContent)
         .RequirePermission(Permissions.CreateOrders)
         .WithTags(Tags.Orders);
     }

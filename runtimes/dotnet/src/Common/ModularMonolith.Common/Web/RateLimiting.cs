@@ -28,6 +28,7 @@ public static class RateLimiting
         RateLimitingOptions options = configuration.GetSection(RateLimitingOptions.SectionName).Get<RateLimitingOptions>()
             ?? new RateLimitingOptions();
 
+        int windowSeconds = Math.Max(1, options.AuthWindowSeconds);
         services.AddRateLimiter(limiter =>
         {
             limiter.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -40,7 +41,7 @@ public static class RateLimiting
                     Title = "Too many requests",
                     Detail = "Too many sign-in attempts. Try again later."
                 };
-                context.HttpContext.Response.Headers.RetryAfter = options.AuthWindowSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                context.HttpContext.Response.Headers.RetryAfter = windowSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 await context.HttpContext.Response.WriteAsJsonAsync(problem, options: null, "application/problem+json", cancellationToken);
             };
             limiter.AddPolicy(AuthPolicy, httpContext => RateLimitPartition.GetFixedWindowLimiter(
@@ -48,7 +49,7 @@ public static class RateLimiting
                 _ => new FixedWindowRateLimiterOptions
                 {
                     PermitLimit = Math.Max(1, options.AuthPermitLimit),
-                    Window = TimeSpan.FromSeconds(Math.Max(1, options.AuthWindowSeconds)),
+                    Window = TimeSpan.FromSeconds(windowSeconds),
                     QueueLimit = 0
                 }));
         });

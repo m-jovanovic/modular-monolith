@@ -117,6 +117,7 @@ internal static class RegisterUserEndpoint
                 id => Results.Created($"/api/users/{id}", new { userId = id }),
                 ApiResults.Problem);
         })
+        .Produces(StatusCodes.Status201Created)
         .AllowAnonymous()
         .RequireRateLimiting(RateLimiting.AuthPolicy)
         .WithTags(Tags.Users);

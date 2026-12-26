@@ -50,6 +50,7 @@ internal static class StartShipmentPickingEndpoint
             Result result = await handler.Handle(new StartShipmentPickingCommand(id), cancellationToken);
             return result.Match(Results.NoContent, ApiResults.Problem);
         })
+        .Produces(StatusCodes.Status204NoContent)
         .RequirePermission(Permissions.ManageShipments)
         .WithTags(Tags.Shipments);
     }

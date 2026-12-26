@@ -123,6 +123,7 @@ internal static class CreateProductEndpoint
                 id => Results.Created($"/api/catalog/products/{id}", new { productId = id }),
                 ApiResults.Problem);
         })
+        .Produces(StatusCodes.Status201Created)
         .RequirePermission(Permissions.ModifyCatalog)
         .WithTags(Tags.Catalog);
     }

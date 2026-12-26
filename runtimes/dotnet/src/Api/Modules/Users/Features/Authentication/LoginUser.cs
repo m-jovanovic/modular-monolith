@@ -67,12 +67,23 @@ internal sealed class LoginUserCommandHandler(
             return Result.Failure<AuthTokenResponse>(UserErrors.Deactivated);
         }
 
-        string[] roles = user.Roles.Select(r => r.Name).OrderBy(r => r, StringComparer.Ordinal).ToArray();
-        string token = jwtProvider.CreateToken(user.Id, user.IdentityId, user.Email, roles);
-
         Result<PermissionsResponse> permissionsResult = await permissionsQueryHandler.Handle(
             new GetUserPermissionsQuery(user.IdentityId),
             cancellationToken);
+        if (permissionsResult.IsFailure)
+        {
+            // An account may have no grants, or it may have been deactivated during password verification.
+            User? current = await db.GetByIdentityIdAsync(user.IdentityId, cancellationToken);
+            if (current is null || current.Id != user.Id || !current.IsActive)
+            {
+                return Result.Failure<AuthTokenResponse>(UserErrors.Deactivated);
+            }
+
+            user = current;
+        }
+
+        string[] roles = user.Roles.Select(r => r.Name).OrderBy(r => r, StringComparer.Ordinal).ToArray();
+        string token = jwtProvider.CreateToken(user.Id, user.IdentityId, user.Email, roles);
 
         string[] permissions = permissionsResult is PermissionsResponse perms
             ? perms.Permissions.OrderBy(p => p, StringComparer.Ordinal).ToArray()
