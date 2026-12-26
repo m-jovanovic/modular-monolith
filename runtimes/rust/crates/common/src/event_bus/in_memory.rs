@@ -85,23 +85,19 @@ impl EventBus for InMemoryEventBus {
         let result = async {
             let mut receipts = Vec::with_capacity(channels.len());
             for channel in channels {
-                let (receipt, received) = oneshot::channel();
-                channel.pending.fetch_add(1, Ordering::SeqCst);
-                if channel
-                    .sender
-                    .send(Delivery {
-                        event: event.clone(),
-                        receipt,
-                    })
-                    .await
-                    .is_err()
-                {
-                    channel.pending.fetch_sub(1, Ordering::SeqCst);
-                    return Err(AppError::failure(
+                // Cancellation while waiting for space must not count an unqueued delivery.
+                let permit = channel.sender.reserve().await.map_err(|_| {
+                    AppError::failure(
                         "EventBus.Stopped",
                         format!("Subscription '{}' is closed.", channel.subscription.name),
-                    ));
-                }
+                    )
+                })?;
+                let (receipt, received) = oneshot::channel();
+                channel.pending.fetch_add(1, Ordering::SeqCst);
+                permit.send(Delivery {
+                    event: event.clone(),
+                    receipt,
+                });
                 receipts.push(received);
             }
             for received in receipts {

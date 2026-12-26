@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Barrier, Semaphore};
 use uuid::Uuid;
@@ -459,9 +460,11 @@ async fn in_memory_handles_the_deliveries_of_one_subscription_concurrently() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn in_memory_keeps_further_deliveries_queued_while_every_consumer_is_busy() {
     const CONCURRENCY: usize = 2;
-    const EVENTS: usize = 5;
+    const CAPACITY: usize = 16;
+    const EVENTS: usize = CAPACITY + CONCURRENCY;
     let mut cfg = config(EventBusTransport::InMemory, 1);
     cfg.options.consumer_concurrency = CONCURRENCY;
+    cfg.options.channel_capacity = CAPACITY;
     let runtime = create_event_bus(cfg, None);
 
     let started = Arc::new(Semaphore::new(0));
@@ -503,6 +506,17 @@ async fn in_memory_keeps_further_deliveries_queued_while_every_consumer_is_busy(
     assert_eq!(snap.active_in_flight, CONCURRENCY);
     assert_eq!(started.available_permits(), CONCURRENCY);
     assert!(publishes.iter().all(|p| !p.is_finished()));
+
+    // Poll one more publish until it blocks on the full queue, then drop its future.
+    assert!(
+        publish_integration_event(runtime.bus.as_ref(), &alpha("cancelled"))
+            .now_or_never()
+            .is_none()
+    );
+    assert_eq!(
+        runtime.bus.pending_count("busy.sample-alpha").await,
+        CAPACITY
+    );
 
     release.add_permits(EVENTS);
     for publish in publishes {
