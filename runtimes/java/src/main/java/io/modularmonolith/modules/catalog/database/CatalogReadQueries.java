@@ -31,8 +31,8 @@ public final class CatalogReadQueries {
                         rs.getInt("product_count"),
                         rs.getTimestamp("created_at_utc").toInstant()));
     }
-    public Optional<ProductRow> findProductById(UUID productId) {
-        List<ProductRow> rows = jdbc.query(
+    public Optional<ProductResponse> findProductById(UUID productId) {
+        List<ProductResponse> rows = jdbc.query(
                 "SELECT p.id, p.category_id, c.name AS category_name, p.sku, p.name, p.description, p.unit_price, p.currency, "
                         + "p.weight_grams, p.status, p.created_at_utc, p.updated_at_utc "
                         + "FROM catalog.products p JOIN catalog.categories c ON c.id = p.category_id WHERE p.id = ?",
@@ -40,7 +40,7 @@ public final class CatalogReadQueries {
                 productId);
         return rows.stream().findFirst();
     }
-    public PagedList<ProductRow> searchProducts(
+    public PagedList<ProductResponse> searchProducts(
             String searchPattern,
             UUID categoryId,
             String status,
@@ -57,7 +57,7 @@ public final class CatalogReadQueries {
         });
     }
 
-    private PagedList<ProductRow> queryProducts(
+    private PagedList<ProductResponse> queryProducts(
             String searchPattern,
             UUID categoryId,
             String status,
@@ -77,9 +77,9 @@ public final class CatalogReadQueries {
 
         // The count and the page in one statement: one round trip and one snapshot. A page past the end still
         // returns the count row, with NULL product columns. The page is chosen before the category names are joined.
-        Object[] args = filters.args(filters.args(pageSize, (long) (page - 1) * pageSize));
+        Object[] args = filters.countAndPageArgs(page, pageSize);
         int[] total = {0};
-        List<ProductRow> items = new ArrayList<>();
+        List<ProductResponse> items = new ArrayList<>();
         jdbc.query(
                 "SELECT t.total_count, p.* "
                         + "FROM (SELECT COUNT(*)::int AS total_count FROM catalog.products p" + where + ") t "
@@ -101,8 +101,8 @@ public final class CatalogReadQueries {
         return PagedList.of(items, page, pageSize, totalCount);
     }
 
-    private static ProductRow mapProductRow(ResultSet rs) throws java.sql.SQLException {
-        return new ProductRow(
+    private static ProductResponse mapProductRow(ResultSet rs) throws java.sql.SQLException {
+        return new ProductResponse(
                 rs.getObject("id", UUID.class),
                 rs.getObject("category_id", UUID.class),
                 rs.getString("category_name"),

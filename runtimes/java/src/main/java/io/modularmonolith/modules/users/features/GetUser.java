@@ -5,12 +5,10 @@ import io.modularmonolith.common.auth.IPermissionService;
 import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.web.ApiResults;
-import io.modularmonolith.modules.users.database.UserRow;
+import io.modularmonolith.modules.users.database.UserResponse;
 import io.modularmonolith.modules.users.database.UsersDb;
 import io.modularmonolith.modules.users.domain.users.UserErrors;
 import jakarta.servlet.http.HttpServletRequest;
-import java.time.Instant;
-import java.util.List;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -31,23 +29,8 @@ public final class GetUser {
         }
         public Result<UserResponse> handle(GetUserQuery query) {
             return readQueries.findUserById(query.userId())
-                    .map(row -> Result.success(UserResponse.fromRow(row)))
+                    .map(Result::success)
                     .orElseGet(() -> Result.failure(UserErrors.notFound(query.userId())));
-        }
-    }
-
-    public static record UserResponse(
-            UUID id,
-            String email,
-            String firstName,
-            String lastName,
-            boolean isActive,
-            Instant createdAtUtc,
-            List<String> roles) {
-
-        public static UserResponse fromRow(UserRow row) {
-            return new UserResponse(
-                    row.id(), row.email(), row.firstName(), row.lastName(), row.isActive(), row.createdAtUtc(), row.roles());
         }
     }
 

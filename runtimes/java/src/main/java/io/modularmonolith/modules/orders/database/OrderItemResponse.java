@@ -3,7 +3,7 @@ package io.modularmonolith.modules.orders.database;
 import java.math.BigDecimal;
 import java.util.UUID;
 
-public record OrderItemRow(
+public record OrderItemResponse(
         UUID id,
         UUID productId,
         String sku,

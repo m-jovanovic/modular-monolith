@@ -4,7 +4,7 @@ import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.inventory.database.InventoryReadQueries;
 import io.modularmonolith.modules.inventory.domain.stock.InventoryErrors;
-import io.modularmonolith.modules.inventory.features.GetStockItems.StockItemResponse;
+import io.modularmonolith.modules.inventory.database.StockItemResponse;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -26,7 +26,7 @@ public final class GetStockByProduct {
         }
         public Result<StockItemResponse> handle(GetStockByProductQuery query) {
             return readQueries.findStockByProductId(query.productId())
-                    .map(row -> Result.success(StockItemResponse.fromRow(row)))
+                    .map(Result::success)
                     .orElseGet(() -> Result.failure(InventoryErrors.stockItemNotFound(query.productId())));
         }
     }

@@ -55,11 +55,9 @@ public final class UpdateUserProfile {
                 }
                 User user = opt.get();
                 // The clock is read under the user's row lock, so two updates of one user get timestamps in commit order.
-                Result<Void> updated = user.updateProfile(cmd.firstName(), cmd.lastName(), clock.utcNow());
-                if (updated.isFailure()) {
-                    return updated;
+                if (user.updateProfile(cmd.firstName(), cmd.lastName(), clock.utcNow())) {
+                    uow.updateProfile(user);
                 }
-                uow.updateProfile(user);
                 return Result.success();
             });
         }

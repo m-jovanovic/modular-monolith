@@ -13,6 +13,7 @@ using ModularMonolith.Common.Outbox;
 using ModularMonolith.Modules.Catalog.Features.Categories;
 using ModularMonolith.Modules.Inventory.Features.Stock;
 using ModularMonolith.Modules.Orders.Features.Orders;
+using ModularMonolith.Modules.Shipments.Contracts;
 using ModularMonolith.Modules.Shipments.Features.Shipments;
 using ModularMonolith.Modules.Users.Features.Authentication;
 using Npgsql;
@@ -458,16 +459,20 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
         // The Orders handlers of shipment-delivered and shipment-dispatched, run in the order a parallel saga can
         // deliver them: delivered first.
         await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
-        MarkOrderDeliveredCommandHandler markDelivered = scope.ServiceProvider.GetRequiredService<MarkOrderDeliveredCommandHandler>();
-        MarkOrderShippedCommandHandler markShipped = scope.ServiceProvider.GetRequiredService<MarkOrderShippedCommandHandler>();
+        ShipmentDeliveredIntegrationEventHandler markDelivered = scope.ServiceProvider.GetRequiredService<ShipmentDeliveredIntegrationEventHandler>();
+        ShipmentDispatchedIntegrationEventHandler markShipped = scope.ServiceProvider.GetRequiredService<ShipmentDispatchedIntegrationEventHandler>();
 
-        Assert.True((await markDelivered.Handle(new MarkOrderDeliveredCommand(orderId))).IsSuccess);
+        Guid shipmentId = Guid.NewGuid();
+        DateTime deliveredAt = DateTime.UtcNow;
+        await markDelivered.Handle(new ShipmentDeliveredIntegrationEvent(
+            Guid.NewGuid(), deliveredAt, shipmentId, "SHP-LATE", orderId, deliveredAt));
         OrderResponse delivered = (await buyerClient.GetFromJsonAsync<OrderResponse>($"/api/orders/{orderId}"))!;
         Assert.Equal("Delivered", delivered.Status);
         Assert.Null(delivered.Carrier);
         Assert.Null(delivered.TrackingCode);
 
-        Assert.True((await markShipped.Handle(new MarkOrderShippedCommand(orderId, "DHL", "TRK-LATE-1"))).IsSuccess);
+        await markShipped.Handle(new ShipmentDispatchedIntegrationEvent(
+            Guid.NewGuid(), deliveredAt, shipmentId, "SHP-LATE", orderId, "DHL", "TRK-LATE-1"));
         OrderResponse withTracking = (await buyerClient.GetFromJsonAsync<OrderResponse>($"/api/orders/{orderId}"))!;
         Assert.Equal("Delivered", withTracking.Status);
         Assert.Equal("DHL", withTracking.Carrier);
@@ -475,7 +480,8 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
         Assert.True(withTracking.UpdatedAtUtc > delivered.UpdatedAtUtc);
 
         // A redelivered dispatch with other values is acknowledged without a write.
-        Assert.True((await markShipped.Handle(new MarkOrderShippedCommand(orderId, "UPS", "TRK-OTHER"))).IsSuccess);
+        await markShipped.Handle(new ShipmentDispatchedIntegrationEvent(
+            Guid.NewGuid(), deliveredAt, shipmentId, "SHP-LATE", orderId, "UPS", "TRK-OTHER"));
         OrderResponse afterRedelivery = (await buyerClient.GetFromJsonAsync<OrderResponse>($"/api/orders/{orderId}"))!;
         Assert.Equal("Delivered", afterRedelivery.Status);
         Assert.Equal("DHL", afterRedelivery.Carrier);
@@ -511,7 +517,6 @@ public sealed class PostgresSchemaAndSagaIntegrationTests(ModularMonolithWebAppF
             Assert.Contains("orders:create", jitResult.ValueOrThrow.Permissions);
             Assert.Contains("catalog:read", jitResult.ValueOrThrow.Permissions);
 
-            // Calling a second time is idempotent and returns the exact same internal UserId
             ModularMonolith.Common.Domain.Result<ModularMonolith.Common.Auth.PermissionsResponse> repeatResult =
                 await permissionService.GetUserPermissionsAsync(externalSub);
 

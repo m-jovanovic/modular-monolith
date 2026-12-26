@@ -148,8 +148,8 @@ public sealed class PurchaseOrderTests(ModularMonolithWebAppFactory factory) : I
             new { full = int.MaxValue - 4, productId });
         await AssertRefusedAsync(await client.PostAsJsonAsync($"{BasePath}/{id}/receive", delivery), HttpStatusCode.Conflict, "Inventory.StockCapacityExceeded");
 
-        Assert.True((await scope.ServiceProvider.GetRequiredService<MarkStockDiscontinuedCommandHandler>().Handle(
-            new MarkStockDiscontinuedCommand(productId))).IsSuccess);
+        await scope.ServiceProvider.GetRequiredService<MarkStockDiscontinuedCommandHandler>().Handle(
+            new MarkStockDiscontinuedCommand(productId));
         await AssertRefusedAsync(await client.PostAsJsonAsync($"{BasePath}/{id}/receive", delivery), HttpStatusCode.Conflict, "Inventory.ProductDiscontinued");
         await AssertRefusedAsync(await client.PostAsJsonAsync(BasePath, five), HttpStatusCode.Conflict, "Inventory.ProductDiscontinued");
 

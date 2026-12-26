@@ -40,10 +40,6 @@ public final class TrustedProxies {
         this.networks = List.copyOf(networks);
     }
 
-    public static TrustedProxies loopbackOnly() {
-        return new TrustedProxies(LOOPBACK);
-    }
-
     /** Reads comma-separated IPs or CIDR ranges; loopback is always trusted. */
     public static TrustedProxies parse(String value) {
         List<Network> networks = new ArrayList<>(LOOPBACK);

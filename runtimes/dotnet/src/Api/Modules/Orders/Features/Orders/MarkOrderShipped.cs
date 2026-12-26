@@ -1,39 +1,19 @@
-using ModularMonolith.Common;
-using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
 using ModularMonolith.Modules.Orders.Database;
 using ModularMonolith.Modules.Shipments.Contracts;
 
 namespace ModularMonolith.Modules.Orders.Features.Orders;
 
-public sealed record MarkOrderShippedCommand(Guid OrderId, string Carrier, string TrackingCode);
-
-internal sealed class MarkOrderShippedCommandHandler(
+internal sealed class ShipmentDispatchedIntegrationEventHandler(
     TimeProvider timeProvider,
     OrdersDb db)
-{
-    public Task<Result> Handle(MarkOrderShippedCommand command, CancellationToken cancellationToken = default) =>
-        db.ApplySagaChangeAsync(command.OrderId, order => order.MarkShipped(command.Carrier, command.TrackingCode, timeProvider.GetUtcNow().UtcDateTime), cancellationToken);
-}
-
-internal sealed class ShipmentDispatchedIntegrationEventHandler(
-    MarkOrderShippedCommandHandler handler)
     : IntegrationEventHandler<ShipmentDispatchedIntegrationEvent>
 {
-    public override async Task Handle(
+    public override Task Handle(
         ShipmentDispatchedIntegrationEvent integrationEvent,
-        CancellationToken cancellationToken = default)
-    {
-        Result result = await handler.Handle(
-            new MarkOrderShippedCommand(
-                integrationEvent.OrderId,
-                integrationEvent.Carrier,
-                integrationEvent.TrackingCode),
+        CancellationToken cancellationToken = default) =>
+        db.ApplySagaChangeAsync(
+            integrationEvent.OrderId,
+            order => order.MarkShipped(integrationEvent.Carrier, integrationEvent.TrackingCode, timeProvider.GetUtcNow().UtcDateTime),
             cancellationToken);
-
-        if (result.IsFailure)
-        {
-            throw new AppException(nameof(MarkOrderShippedCommand), result.Error);
-        }
-    }
 }

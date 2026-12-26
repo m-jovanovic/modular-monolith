@@ -7,7 +7,6 @@ import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -15,24 +14,6 @@ import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 public final class ShipmentsReadQueries {
-    private record HeadRow(
-            UUID id,
-            String shipmentNumber,
-            UUID orderId,
-            String orderNumber,
-            String recipientName,
-            String street,
-            String city,
-            String country,
-            String postal,
-            String status,
-            String carrier,
-            String trackingCode,
-            Instant createdAtUtc,
-            Instant dispatchedAtUtc,
-            Instant deliveredAtUtc) {
-    }
-
     private final JdbcTemplate jdbc;
 
     public ShipmentsReadQueries(JdbcTemplate jdbc) {
@@ -55,7 +36,7 @@ public final class ShipmentsReadQueries {
 
     private static final String HEAD_COLUMNS = "s.id, s.shipment_number, s.order_id, s.order_number, s.recipient_name, s.shipping_street, s.shipping_city, s.shipping_country, s.shipping_postal_code, s.status, s.carrier, s.tracking_code, s.created_at_utc, s.dispatched_at_utc, s.delivered_at_utc";
 
-    public PagedList<ShipmentRow> findShipments(String status, UUID customerId, String search, int page, int pageSize) {
+    public PagedList<ShipmentResponse> findShipments(String status, UUID customerId, String search, int page, int pageSize) {
         SqlFilters filters = new SqlFilters();
         if (customerId != null) {
             filters.and("customer_id = ?", customerId);
@@ -71,13 +52,7 @@ public final class ShipmentsReadQueries {
         // The count, the page and its lines in one statement: one pooled connection, one round trip and one
         // snapshot. A page past the end still returns the count row, with NULL shipment columns.
         int[] totalCount = {0};
-        List<ShipmentRow> shipments = new ArrayList<>();
-        Object[] whereArgs = filters.args();
-        Object[] args = new Object[whereArgs.length * 2 + 2];
-        System.arraycopy(whereArgs, 0, args, 0, whereArgs.length);
-        System.arraycopy(whereArgs, 0, args, whereArgs.length, whereArgs.length);
-        args[args.length - 2] = pageSize;
-        args[args.length - 1] = (long) (page - 1) * pageSize;
+        List<ShipmentResponse> shipments = new ArrayList<>();
         String sql = "SELECT t.total_count, " + HEAD_COLUMNS + ", i.* "
                 + "FROM (SELECT COUNT(*)::int AS total_count FROM shipments.shipments" + where + ") t "
                 + "LEFT JOIN (SELECT * FROM shipments.shipments" + where
@@ -95,17 +70,18 @@ public final class ShipmentsReadQueries {
                     LEFT JOIN LATERAL (
                         SELECT * FROM shipments.shipments WHERE id = ANY(ARRAY(SELECT unnest(t.ids) LIMIT ? OFFSET ?))
                     ) s ON true""".formatted(HEAD_COLUMNS, where);
-            args = filters.args(pageSize, (long) (page - 1) * pageSize);
         }
         String statement = sql + ITEMS_LATERAL
                 + " ORDER BY s.created_at_utc DESC, s.id DESC";
-        Object[] values = args;
+        Object[] values = search == null
+                ? filters.countAndPageArgs(page, pageSize)
+                : filters.args(pageSize, (long) (page - 1) * pageSize);
         Runnable read = () -> jdbc.query(
                 statement,
                 (ResultSet rs) -> {
                     totalCount[0] = rs.getInt("total_count");
                     if (rs.getObject("id") != null) {
-                        shipments.add(toRow(mapHead(rs), mapItems(rs)));
+                        shipments.add(mapShipment(rs));
                     }
                 },
                 values);
@@ -116,20 +92,20 @@ public final class ShipmentsReadQueries {
         }
         return PagedList.of(shipments, page, pageSize, totalCount[0]);
     }
-    public Optional<ShipmentRow> findShipmentById(UUID shipmentId, UUID customerId) {
+    public Optional<ShipmentResponse> findShipmentById(UUID shipmentId, UUID customerId) {
         SqlFilters filters = new SqlFilters().and("s.id = ?", shipmentId);
         if (customerId != null) {
             filters.and("s.customer_id = ?", customerId);
         }
-        List<ShipmentRow> rows = jdbc.query(
+        List<ShipmentResponse> rows = jdbc.query(
                 "SELECT " + HEAD_COLUMNS + ", i.* FROM shipments.shipments s" + ITEMS_LATERAL + filters.where(),
-                (rs, n) -> toRow(mapHead(rs), mapItems(rs)),
+                (rs, n) -> mapShipment(rs),
                 filters.args());
         return rows.stream().findFirst();
     }
 
     /** The lines {@link #ITEMS_LATERAL} aggregated onto the current row. */
-    private static List<ShipmentItemRow> mapItems(ResultSet rs) throws SQLException {
+    private static List<ShipmentItemResponse> mapItems(ResultSet rs) throws SQLException {
         Array ids = rs.getArray("item_ids");
         if (ids == null) {
             return List.of();
@@ -139,17 +115,17 @@ public final class ShipmentsReadQueries {
         String[] skus = (String[]) rs.getArray("item_skus").getArray();
         String[] productNames = (String[]) rs.getArray("item_product_names").getArray();
         Integer[] quantities = (Integer[]) rs.getArray("item_quantities").getArray();
-        List<ShipmentItemRow> items = new ArrayList<>(itemIds.length);
+        List<ShipmentItemResponse> items = new ArrayList<>(itemIds.length);
         for (int k = 0; k < itemIds.length; k++) {
-            items.add(new ShipmentItemRow(itemIds[k], productIds[k], skus[k], productNames[k], quantities[k]));
+            items.add(new ShipmentItemResponse(itemIds[k], productIds[k], skus[k], productNames[k], quantities[k]));
         }
-        return items;
+        return List.copyOf(items);
     }
 
-    private static HeadRow mapHead(ResultSet rs) throws SQLException {
+    private static ShipmentResponse mapShipment(ResultSet rs) throws SQLException {
         Timestamp disp = rs.getTimestamp("dispatched_at_utc");
         Timestamp deliv = rs.getTimestamp("delivered_at_utc");
-        return new HeadRow(
+        return new ShipmentResponse(
                 rs.getObject("id", UUID.class),
                 rs.getString("shipment_number"),
                 rs.getObject("order_id", UUID.class),
@@ -164,13 +140,7 @@ public final class ShipmentsReadQueries {
                 rs.getString("tracking_code"),
                 rs.getTimestamp("created_at_utc").toInstant(),
                 disp != null ? disp.toInstant() : null,
-                deliv != null ? deliv.toInstant() : null);
-    }
-
-    private static ShipmentRow toRow(HeadRow h, List<ShipmentItemRow> items) {
-        return new ShipmentRow(
-                h.id(), h.shipmentNumber(), h.orderId(), h.orderNumber(), h.recipientName(),
-                h.street(), h.city(), h.country(), h.postal(), h.status(), h.carrier(), h.trackingCode(),
-                h.createdAtUtc(), h.dispatchedAtUtc(), h.deliveredAtUtc(), items);
+                deliv != null ? deliv.toInstant() : null,
+                mapItems(rs));
     }
 }

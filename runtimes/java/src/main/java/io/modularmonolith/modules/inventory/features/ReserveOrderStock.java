@@ -124,9 +124,9 @@ public final class ReserveOrderStock {
                     return Result.success();
                 }
                 Instant now = clock.utcNow();
-                List<UUID> sortedIds = cmd.lines().stream()
-                        .map(ReserveOrderStockLine::productId).distinct().sorted().toList();
-                Map<UUID, StockItem> locked = uow.getByProductIdsForUpdate(sortedIds);
+                List<UUID> productIds = cmd.lines().stream()
+                        .map(ReserveOrderStockLine::productId).toList();
+                Map<UUID, StockItem> locked = uow.getByProductIdsForUpdate(productIds);
 
                 List<String> shortages = new ArrayList<>();
                 for (ReserveOrderStockLine line : cmd.lines()) {

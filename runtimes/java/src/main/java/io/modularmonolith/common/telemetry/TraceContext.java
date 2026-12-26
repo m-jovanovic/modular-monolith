@@ -94,11 +94,6 @@ public final class TraceContext {
         return ctx != null ? ctx.toTraceParent() : null;
     }
 
-    public static TraceContext parseOrNew(String traceParentHeader) {
-        TraceContext parsed = tryParse(traceParentHeader);
-        return parsed != null ? parsed : newRoot();
-    }
-
     public static TraceContext tryParse(String traceParentHeader) {
         if (traceParentHeader == null || traceParentHeader.isBlank()) {
             return null;
@@ -122,10 +117,6 @@ public final class TraceContext {
             }
         }
         return true;
-    }
-
-    public static TraceContext newRoot() {
-        return new TraceContext(randomHex(16), randomHex(8));
     }
 
     public static SpanScope startSpan(

@@ -49,10 +49,6 @@ public record OutboxOptions(
                 : new NextAttempt(attempts + 1, retryDelaySeconds);
     }
 
-    public static OutboxOptions defaults() {
-        return new OutboxOptions(10, 30, 7);
-    }
-
     public OutboxOptions withWorkers(int effectiveWorkers) {
         return new OutboxOptions(maxAttempts, retryDelaySeconds, retentionDays, effectiveWorkers, dispatchConcurrency);
     }

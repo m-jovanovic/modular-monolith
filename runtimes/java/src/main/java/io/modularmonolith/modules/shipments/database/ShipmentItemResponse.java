@@ -2,7 +2,7 @@ package io.modularmonolith.modules.shipments.database;
 
 import java.util.UUID;
 
-public record ShipmentItemRow(
+public record ShipmentItemResponse(
         UUID id,
         UUID productId,
         String sku,

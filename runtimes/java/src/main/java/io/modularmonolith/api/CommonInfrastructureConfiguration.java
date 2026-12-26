@@ -176,7 +176,7 @@ public class CommonInfrastructureConfiguration {
             OutboxSerializer serializer) {
         OtlpHttpExporter exporter = new OtlpHttpExporter(
                 config.otelServiceName(),
-                config.otlpHttpTracesUrl(),
+                config.otlpHttpEndpoint(),
                 serializer.objectMapper(),
                 Metrics.global(),
                 config.otelMetricExportIntervalMillis());

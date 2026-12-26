@@ -1,7 +1,6 @@
 package io.modularmonolith.modules.users;
 
 import io.modularmonolith.common.Clock;
-import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.auth.AppJwtCodec;
 import io.modularmonolith.common.auth.Argon2idPasswordHasher;
 import io.modularmonolith.common.auth.IPermissionService;
@@ -12,17 +11,13 @@ import io.modularmonolith.common.eventbus.IEventBus;
 import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.modules.users.database.UsersDb;
 import io.modularmonolith.modules.users.domain.users.Role;
-import io.modularmonolith.modules.users.features.ChangeUserRole.ChangeUserRoleCommand;
 import io.modularmonolith.modules.users.features.ChangeUserRole.ChangeUserRoleCommandHandler;
 import io.modularmonolith.modules.users.features.ChangeUserStatus.ChangeUserStatusCommandHandler;
 import io.modularmonolith.modules.users.features.CreateFirstAdmin.CreateFirstAdminCommand;
 import io.modularmonolith.modules.users.features.CreateFirstAdmin.CreateFirstAdminCommandHandler;
-import io.modularmonolith.modules.users.features.GetUser.GetUserQuery;
 import io.modularmonolith.modules.users.features.GetUser.GetUserQueryHandler;
-import io.modularmonolith.modules.users.features.GetUser.UserResponse;
 import io.modularmonolith.modules.users.features.GetUserPermissions.GetUserPermissionsQuery;
 import io.modularmonolith.modules.users.features.GetUserPermissions.GetUserPermissionsQueryHandler;
-import io.modularmonolith.modules.users.features.GetUsers.GetUsersQuery;
 import io.modularmonolith.modules.users.features.GetUsers.GetUsersQueryHandler;
 import io.modularmonolith.modules.users.features.LoginUser.AuthTokenResponse;
 import io.modularmonolith.modules.users.features.LoginUser.LoginUserCommand;
@@ -32,7 +27,6 @@ import io.modularmonolith.modules.users.features.ProvisionExternalUser.Provision
 import io.modularmonolith.modules.users.features.RegisterUser.RegisterUserCommand;
 import io.modularmonolith.modules.users.features.RegisterUser.RegisterUserCommandHandler;
 import io.modularmonolith.modules.users.features.RegisterUser.UserRegisteredDomainEventHandler;
-import io.modularmonolith.modules.users.features.UpdateUserProfile.UpdateUserProfileCommand;
 import io.modularmonolith.modules.users.features.UpdateUserProfile.UpdateUserProfileCommandHandler;
 import io.modularmonolith.modules.users.features.UpdateUserProfile.UserProfileUpdatedDomainEventHandler;
 import java.util.List;
@@ -79,36 +73,12 @@ public final class UsersModule implements IPermissionService {
                 new UserProfileUpdatedDomainEventHandler(eventBus));
     }
 
-    public boolean isOidcAuthMode() {
-        return uow.isOidcAuthMode();
-    }
-
-    public Result<UUID> register(RegisterUserCommand cmd) {
-        return registerHandler.handle(cmd);
-    }
-
     public Result<UUID> provisionExternal(ProvisionExternalUserCommand cmd) {
         return provisionExternalHandler.handle(cmd);
     }
 
     public Result<AuthTokenResponse> authenticateLocal(LoginUserCommand cmd) {
         return loginHandler.handle(cmd);
-    }
-
-    public Result<Void> updateProfile(UpdateUserProfileCommand cmd) {
-        return updateProfileHandler.handle(cmd);
-    }
-
-    public Result<Void> changeRole(ChangeUserRoleCommand cmd) {
-        return changeRoleHandler.handle(cmd);
-    }
-
-    public Result<UserResponse> getUserById(UUID userId) {
-        return getUserHandler.handle(new GetUserQuery(userId));
-    }
-
-    public Result<PagedList<UserResponse>> getUsers(Integer page, Integer pageSize) {
-        return getUsersHandler.handle(new GetUsersQuery(null, null, null, page, pageSize));
     }
 
     @Override
@@ -157,10 +127,6 @@ public final class UsersModule implements IPermissionService {
 
     public LoginUserCommandHandler loginHandler() {
         return loginHandler;
-    }
-
-    public UsersDb readQueries() {
-        return uow;
     }
 
     public RegisterUserCommandHandler registerHandler() {

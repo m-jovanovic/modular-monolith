@@ -106,12 +106,12 @@ public final class InventoryDb {
         if (productIds == null || productIds.isEmpty()) {
             return Map.of();
         }
-        UUID[] ordered = productIds.stream().distinct().sorted().toArray(UUID[]::new);
+        UUID[] ids = productIds.stream().distinct().toArray(UUID[]::new);
         Map<UUID, StockItem> locked = new LinkedHashMap<>();
         jdbc.query(
                 "SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued, updated_at_utc "
                         + "FROM inventory.stock_items WHERE product_id = ANY(?) ORDER BY product_id FOR UPDATE",
-                ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", ordered)),
+                ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", ids)),
                 (ResultSet rs) -> {
                     StockItem item = mapStockItem(rs);
                     locked.put(item.productId(), item);

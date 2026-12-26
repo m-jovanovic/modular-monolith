@@ -5,11 +5,9 @@ import io.modularmonolith.common.auth.IPermissionService;
 import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.web.ApiResults;
-import io.modularmonolith.modules.orders.database.OrdersOverviewRow;
+import io.modularmonolith.modules.orders.database.OrdersOverviewResponse;
 import io.modularmonolith.modules.orders.database.OrdersReadQueries;
 import jakarta.servlet.http.HttpServletRequest;
-import java.math.BigDecimal;
-import java.util.List;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -29,37 +27,11 @@ public final class GetOrdersOverview {
             this.readQueries = readQueries;
         }
         public Result<OrdersOverviewResponse> handle(GetOrdersOverviewQuery query) {
-            return Result.success(OrdersOverviewResponse.fromRow(readQueries.computeOverview(query.customerId())));
-        }
-    }
-
-    public static record OrdersOverviewResponse(
-            int totalOrders,
-            int pendingStockCount,
-            int confirmedCount,
-            int shippedCount,
-            int deliveredCount,
-            int rejectedOrCancelledCount,
-            List<CurrencyAmountResponse> confirmedRevenueByCurrency) {
-
-        public static OrdersOverviewResponse fromRow(OrdersOverviewRow row) {
-            return new OrdersOverviewResponse(
-                    row.totalOrders(),
-                    row.pendingStockCount(),
-                    row.confirmedCount(),
-                    row.shippedCount(),
-                    row.deliveredCount(),
-                    row.rejectedOrCancelledCount(),
-                    row.confirmedRevenueByCurrency().stream()
-                            .map(r -> new CurrencyAmountResponse(r.currency(), r.amount()))
-                            .toList());
+            return Result.success(readQueries.computeOverview(query.customerId()));
         }
     }
 
     /** Revenue in one currency: amounts in different currencies are never added together. */
-    public static record CurrencyAmountResponse(String currency, BigDecimal amount) {
-    }
-
     @RestController
     public static final class GetOrdersOverviewEndpoint {
         private final GetOrdersOverviewQueryHandler getOverviewHandler;

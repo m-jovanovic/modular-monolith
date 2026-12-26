@@ -6,18 +6,15 @@ import io.modularmonolith.common.auth.IPermissionService;
 import io.modularmonolith.common.auth.RequirePermission;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.web.ApiResults;
-import io.modularmonolith.modules.orders.database.OrderRow;
+import io.modularmonolith.modules.orders.database.OrderResponse;
 import io.modularmonolith.modules.orders.database.OrdersReadQueries;
-import io.modularmonolith.modules.orders.features.GetOrderById.OrderResponse;
 import jakarta.servlet.http.HttpServletRequest;
-import java.util.List;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The GetOrders use case: its request types, handler, endpoint and event handlers. */
 public final class GetOrders {
     private GetOrders() {
     }
@@ -41,9 +38,7 @@ public final class GetOrders {
             int pageSize = Math.clamp(q.pageSize(), 1, 100);
             String status = (q.status() == null || q.status().isBlank()) ? null : q.status().trim();
             String search = (q.search() == null || q.search().isBlank()) ? null : q.search().trim();
-            PagedList<OrderRow> rows = readQueries.findOrders(q.customerId(), status, search, page, pageSize);
-            List<OrderResponse> items = rows.items().stream().map(OrderResponse::fromRow).toList();
-            return Result.success(PagedList.of(items, rows.page(), rows.pageSize(), rows.totalCount()));
+            return Result.success(readQueries.findOrders(q.customerId(), status, search, page, pageSize));
         }
     }
 

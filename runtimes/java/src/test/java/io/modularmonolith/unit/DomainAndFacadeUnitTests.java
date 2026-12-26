@@ -14,11 +14,9 @@ import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.eventbus.EventBusDiagnostics;
 import io.modularmonolith.common.outbox.OutboxDiagnostics;
 import io.modularmonolith.common.eventbus.IEventBus;
-import io.modularmonolith.modules.catalog.contracts.ProductDiscontinuedIntegrationEvent;
 import io.modularmonolith.modules.catalog.contracts.ProductPublishedIntegrationEvent;
 import io.modularmonolith.modules.catalog.domain.categories.Category;
 import io.modularmonolith.modules.catalog.domain.products.Product;
-import io.modularmonolith.modules.inventory.contracts.OrderStockRejectedIntegrationEvent;
 import io.modularmonolith.modules.inventory.contracts.OrderStockReservedIntegrationEvent;
 import io.modularmonolith.modules.inventory.contracts.ReservedOrderLineContract;
 import io.modularmonolith.modules.inventory.domain.reservations.ReservationStatus;
@@ -26,13 +24,9 @@ import io.modularmonolith.modules.inventory.domain.reservations.ReservedLineSnap
 import io.modularmonolith.modules.inventory.domain.reservations.StockReservation;
 import io.modularmonolith.modules.inventory.domain.stock.StockItem;
 import io.modularmonolith.modules.inventory.domain.stock.StockMovement;
-import io.modularmonolith.modules.inventory.features.CommitDispatchedStock.ShipmentDispatchedIntegrationEventHandler;
-import io.modularmonolith.modules.inventory.features.MarkStockDiscontinued.ProductDiscontinuedIntegrationEventHandler;
 import io.modularmonolith.modules.inventory.features.DemoOpeningStock;
 import io.modularmonolith.modules.inventory.features.ProvisionStockItem.ProductPublishedIntegrationEventHandler;
-import io.modularmonolith.modules.inventory.features.ReleaseOrderStock.OrderCancellationAcceptedIntegrationEventHandler;
 import io.modularmonolith.modules.inventory.features.ReserveOrderStock.OrderPlacedIntegrationEventHandler;
-import io.modularmonolith.modules.orders.contracts.OrderCancelledIntegrationEvent;
 import io.modularmonolith.modules.orders.contracts.OrderLineItemContract;
 import io.modularmonolith.modules.orders.contracts.OrderPlacedIntegrationEvent;
 import io.modularmonolith.modules.orders.domain.customers.Customer;
@@ -40,16 +34,9 @@ import io.modularmonolith.modules.orders.domain.orders.Order;
 import io.modularmonolith.modules.orders.domain.orders.OrderLineSnapshot;
 import io.modularmonolith.modules.orders.domain.orders.OrderStatus;
 import io.modularmonolith.modules.orders.features.ConfirmOrderStock.OrderStockReservedIntegrationEventHandler;
-import io.modularmonolith.modules.orders.features.MarkOrderDelivered.ShipmentDeliveredIntegrationEventHandler;
-import io.modularmonolith.modules.orders.features.MarkOrderShipped;
-import io.modularmonolith.modules.orders.features.RejectOrderStock.OrderStockRejectedIntegrationEventHandler;
-import io.modularmonolith.modules.orders.features.UpdateCustomerProfile.UserProfileUpdatedIntegrationEventHandler;
 import io.modularmonolith.modules.orders.features.UpsertCustomer.UserRegisteredIntegrationEventHandler;
-import io.modularmonolith.modules.shipments.contracts.ShipmentDeliveredIntegrationEvent;
-import io.modularmonolith.modules.shipments.contracts.ShipmentDispatchedIntegrationEvent;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentItemInput;
-import io.modularmonolith.modules.shipments.features.CancelShipmentByOrder;
 import io.modularmonolith.modules.shipments.features.CreateShipmentForOrder;
 import io.modularmonolith.modules.users.UsersModule;
 import io.modularmonolith.modules.users.contracts.UserProfileUpdatedIntegrationEvent;
@@ -111,8 +98,8 @@ class DomainAndFacadeUnitTests {
         User ext = User.createFromExternalIdentity("sub-1", "ext@example.com", "Jane", "Doe", Role.CUSTOMER, NOW).value();
         assertEquals("sub-1", ext.identityId());
         assertNull(ext.passwordHash());
-        assertTrue(ext.updateProfile("Jane", "Doe", NOW).isSuccess()); // no-op branch
-        assertTrue(ext.updateProfile("Janet", "Smith", NOW).isSuccess());
+        assertFalse(ext.updateProfile("Jane", "Doe", NOW));
+        assertTrue(ext.updateProfile("Janet", "Smith", NOW));
         ext.setSingleRole(Role.ADMIN);
         assertEquals(List.of(Role.ADMIN), ext.roles());
 
@@ -240,11 +227,12 @@ class DomainAndFacadeUnitTests {
         when(users.inTransaction(any())).thenAnswer(inv -> inv.<Supplier<?>>getArgument(0).get());
         IEventBus bus = mock(IEventBus.class);
 
-        when(users.isOidcAuthMode()).thenReturn(true);
+        AppEnvironmentConfig config = mock(AppEnvironmentConfig.class);
+        when(config.isOidcMode()).thenReturn(true);
         UsersModule facade = new UsersModule(hasher, jwtProvider, cache, clock, users, bus);
 
-        RegisterUserEndpoint registerEndpoint = new RegisterUserEndpoint(facade.readQueries(), facade.registerHandler());
-        LoginUserEndpoint loginEndpoint = new LoginUserEndpoint(facade.readQueries(), facade.loginHandler());
+        RegisterUserEndpoint registerEndpoint = new RegisterUserEndpoint(config, facade.registerHandler());
+        LoginUserEndpoint loginEndpoint = new LoginUserEndpoint(config, facade.loginHandler());
         ResponseEntity<Object> regResp = registerEndpoint.register(
                 new RegisterUserEndpoint.RegisterPayload("a@b.io", "Password!1", "A", "B"));
         assertEquals(HttpStatus.BAD_REQUEST, regResp.getStatusCode());
@@ -275,7 +263,7 @@ class DomainAndFacadeUnitTests {
     void profileUpdatedEventsCarryTheUsersEmailAndTheTimeOfTheUpdate() {
         User user = User.create(" Buyer@Example.com ", "Liam", "Buyer", "hash", Role.CUSTOMER, NOW).value();
         Instant updatedAt = NOW.plusSeconds(60);
-        assertTrue(user.updateProfile("Liam", "Seller", updatedAt).isSuccess());
+        assertTrue(user.updateProfile("Liam", "Seller", updatedAt));
         UserProfileUpdatedDomainEvent raised = user.domainEvents().stream()
                 .filter(UserProfileUpdatedDomainEvent.class::isInstance)
                 .map(UserProfileUpdatedDomainEvent.class::cast)

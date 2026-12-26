@@ -13,12 +13,10 @@ public sealed class InventoryDomainTests
     [Fact]
     public void StockItem_ProvisionRestockAdjustReserveDiscontinue_CoverAllInvariants()
     {
-        // Zero initial quantity returns null initial movement
         (StockItem emptyItem, StockMovement? noMovement) = StockItem.Provision(Guid.NewGuid(), "sku-0", "Zero Stock", 0, 2, Now);
         Assert.Null(noMovement);
         Assert.Equal(0, emptyItem.QuantityOnHand);
 
-        // Restock with non-positive quantity fails
         Assert.Equal(InventoryErrors.InvalidQuantity, emptyItem.Restock(0, "ref", Now).Error);
 
         // Restock with blank reference uses default text
@@ -27,15 +25,12 @@ public sealed class InventoryDomainTests
         Assert.Equal("Manual warehouse restock", restockMove.Reference);
         Assert.Equal(StockMovementType.Restock, restockMove.MovementType);
 
-        // Restock with explicit reference
         StockMovement restockMove2 = emptyItem.Restock(5, "PO-77", Now.AddMinutes(2)).ValueOrThrow;
         Assert.Equal(15, emptyItem.QuantityOnHand);
         Assert.Equal("PO-77", restockMove2.Reference);
 
-        // Reserve invalid quantity fails
         Assert.Equal(InventoryErrors.InvalidQuantity, emptyItem.Reserve(0, "ORD-1", Now).Error);
 
-        // Reserve 5 units
         Assert.True(emptyItem.Reserve(5, "ORD-1", Now.AddMinutes(3)).IsSuccess);
         Assert.Equal(10, emptyItem.AvailableQuantity);
 
@@ -116,7 +111,6 @@ public sealed class InventoryDomainTests
         Assert.Single(reserved.Lines);
         Assert.Single(reserved.DomainEvents.OfType<OrderStockReservedDomainEvent>());
 
-        // MarkReleased transitions once, second call returns false
         Assert.True(reserved.MarkReleased(Now.AddMinutes(1)));
         Assert.Equal(ReservationStatus.Released, reserved.Status);
         Assert.False(reserved.MarkReleased(Now.AddMinutes(2)));

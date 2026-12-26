@@ -21,8 +21,6 @@ import io.modularmonolith.modules.orders.features.PlaceOrder.PlaceOrderCommand;
 import io.modularmonolith.modules.orders.features.PlaceOrder.PlaceOrderCommandHandler;
 import io.modularmonolith.modules.orders.features.RejectOrderStock.RejectOrderStockCommand;
 import io.modularmonolith.modules.orders.features.RejectOrderStock.RejectOrderStockCommandHandler;
-import io.modularmonolith.modules.orders.features.UpdateCustomerProfile.UpdateCustomerProfileCommand;
-import io.modularmonolith.modules.orders.features.UpdateCustomerProfile.UpdateCustomerProfileCommandHandler;
 import io.modularmonolith.modules.orders.features.UpsertCustomer.UpsertCustomerCommand;
 import io.modularmonolith.modules.orders.features.UpsertCustomer.UpsertCustomerCommandHandler;
 import java.util.List;
@@ -30,7 +28,6 @@ import java.util.UUID;
 
 public final class OrdersModule {
     private final UpsertCustomerCommandHandler upsertCustomerHandler;
-    private final UpdateCustomerProfileCommandHandler updateCustomerProfileHandler;
     private final PlaceOrderCommandHandler placeOrderHandler;
     private final ConfirmOrderStockCommandHandler confirmStockHandler;
     private final RejectOrderStockCommandHandler rejectStockHandler;
@@ -44,7 +41,6 @@ public final class OrdersModule {
             Clock clock,
             OrdersDb uow) {
         this.upsertCustomerHandler = new UpsertCustomerCommandHandler(clock, uow);
-        this.updateCustomerProfileHandler = new UpdateCustomerProfileCommandHandler(clock, uow);
         this.placeOrderHandler = placeOrderHandler;
         this.confirmStockHandler = new ConfirmOrderStockCommandHandler(clock, uow);
         this.rejectStockHandler = new RejectOrderStockCommandHandler(clock, uow);
@@ -56,10 +52,6 @@ public final class OrdersModule {
 
     public Result<Void> upsertCustomer(UpsertCustomerCommand cmd) {
         return upsertCustomerHandler.handle(cmd);
-    }
-
-    public Result<Void> updateCustomerProfile(UpdateCustomerProfileCommand cmd) {
-        return updateCustomerProfileHandler.handle(cmd);
     }
 
     public Result<UUID> placeOrder(PlaceOrderCommand cmd) {

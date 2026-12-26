@@ -42,7 +42,7 @@ public final class InventoryReadQueries {
      * One page of stock items and the count of all that match, in one statement: one pooled connection, one round
      * trip and one snapshot. A page past the end still returns the count row, with NULL item columns.
      */
-    public PagedList<StockItemRow> findStockItems(
+    public PagedList<StockItemResponse> findStockItems(
             boolean lowStockOnly, String status, String search, boolean lowStockFirst, PagedList.Paging paging) {
         SqlFilters filters = stockItemFilters(lowStockOnly, status, search);
         String orderBy = " ORDER BY " + (lowStockFirst ? IS_LOW_STOCK + " DESC, product_name ASC, " : "") + "sku ASC";
@@ -50,7 +50,7 @@ public final class InventoryReadQueries {
         List<Object> args = new ArrayList<>(List.of(filters.args()));
         args.addAll(List.of(filters.args(paging.pageSize(), paging.offset())));
         int[] totalCount = {0};
-        List<StockItemRow> items = new ArrayList<>();
+        List<StockItemResponse> items = new ArrayList<>();
         jdbc.query(
                 "SELECT t.total_count, s.* "
                         + "FROM (SELECT COUNT(*)::int AS total_count FROM inventory.stock_items" + where + ") t "
@@ -66,15 +66,15 @@ public final class InventoryReadQueries {
                 args.toArray());
         return PagedList.of(items, paging, totalCount[0]);
     }
-    public Optional<StockItemRow> findStockByProductId(UUID productId) {
-        List<StockItemRow> rows = jdbc.query(
+    public Optional<StockItemResponse> findStockByProductId(UUID productId) {
+        List<StockItemResponse> rows = jdbc.query(
                 "SELECT id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued, updated_at_utc "
                         + "FROM inventory.stock_items WHERE product_id = ?",
                 (rs, n) -> mapStockItemRow(rs),
                 productId);
         return rows.stream().findFirst();
     }
-    public List<StockMovementRow> findMovements(UUID productId, int limit) {
+    public List<StockMovementResponse> findMovements(UUID productId, int limit) {
         SqlFilters filters = new SqlFilters();
         if (productId != null) {
             filters.and("product_id = ?", productId);
@@ -83,7 +83,7 @@ public final class InventoryReadQueries {
         return jdbc.query(
                 "SELECT id, product_id, sku, movement_type, quantity_delta, reference, occurred_at_utc FROM inventory.stock_movements"
                         + filters.where() + " ORDER BY occurred_at_utc DESC, sku ASC, movement_type ASC LIMIT ?",
-                (rs, n) -> new StockMovementRow(
+                (rs, n) -> new StockMovementResponse(
                         rs.getObject("id", UUID.class),
                         rs.getObject("product_id", UUID.class),
                         rs.getString("sku"),
@@ -157,13 +157,13 @@ public final class InventoryReadQueries {
                 filters.args(limit, offset));
     }
 
-    private static StockItemRow mapStockItemRow(ResultSet rs) throws SQLException {
+    private static StockItemResponse mapStockItemRow(ResultSet rs) throws SQLException {
         int onHand = rs.getInt("quantity_on_hand");
         int reserved = rs.getInt("quantity_reserved");
         int available = onHand - reserved;
         int reorder = rs.getInt("reorder_threshold");
         boolean disc = rs.getBoolean("is_discontinued");
-        return new StockItemRow(
+        return new StockItemResponse(
                 rs.getObject("id", UUID.class),
                 rs.getObject("product_id", UUID.class),
                 rs.getString("sku"),

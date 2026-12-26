@@ -47,10 +47,6 @@ public final class OutboxSerializer {
         }
     }
 
-    public IDomainEvent deserializeDomainEvent(String typeName, String json) {
-        return deserializeDomainEvent(typeName, json, null, null);
-    }
-
     public IDomainEvent deserializeDomainEvent(String typeName, String json, UUID rowId, Instant rowTime) {
         Class<? extends IDomainEvent> target = domainEventTypes.get(typeName);
         if (target == null) {

@@ -1,6 +1,7 @@
 package io.modularmonolith.modules.catalog.features;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import io.modularmonolith.common.SqlErrors;
 import io.modularmonolith.common.Clock;
 import io.modularmonolith.common.ValidationSupport;
 import io.modularmonolith.common.auth.RequirePermission;
@@ -70,7 +71,7 @@ public final class CreateProduct {
             try {
                 return create(cmd, normalizedSku, curr);
             } catch (DataIntegrityViolationException e) {
-                if (!CatalogDb.isUniqueViolation(e, CatalogDb.SKU_INDEX)) {
+                if (!SqlErrors.isUniqueViolation(e, CatalogDb.SKU_INDEX)) {
                     throw e;
                 }
                 // A concurrent request created a product with this SKU first.

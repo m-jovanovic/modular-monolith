@@ -1,4 +1,3 @@
-using System.IdentityModel.Tokens.Jwt;
 using Dapper;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -126,8 +125,6 @@ public static class InfrastructureConfiguration
         string serviceName,
         bool isDevelopment)
     {
-        JwtSecurityTokenHandler.DefaultInboundClaimTypeMap.Clear();
-
         DefaultTypeMap.MatchNamesWithUnderscores = true;
 
         // Binding failures throw in every environment so GlobalExceptionHandler answers them with one 400 contract.

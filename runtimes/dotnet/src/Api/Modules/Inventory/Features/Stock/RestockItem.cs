@@ -3,7 +3,6 @@ using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Inventory.Database;
-using ModularMonolith.Modules.Inventory.Domain.Stock;
 
 namespace ModularMonolith.Modules.Inventory.Features.Stock;
 
@@ -21,24 +20,9 @@ internal sealed class RestockItemCommandHandler(
             return validationError;
         }
 
-        return await db.Session.InTransactionAsync(
-            async () =>
-            {
-                StockItem? item = await db.GetStockItemForUpdateAsync(command.ProductId, cancellationToken);
-                if (item is null)
-                {
-                    return Result.Failure(InventoryErrors.StockItemNotFound(command.ProductId));
-                }
-
-                Result<StockMovement> result = item.Restock(command.Quantity, command.Reference, timeProvider.GetUtcNow().UtcDateTime);
-                if (result is not StockMovement movement)
-                {
-                    return result.Error;
-                }
-
-                await db.SaveStockAsync([item], [movement], cancellationToken);
-                return Result.Success();
-            },
+        return await db.ChangeStockAsync(
+            command.ProductId,
+            item => item.Restock(command.Quantity, command.Reference, timeProvider.GetUtcNow().UtcDateTime),
             cancellationToken);
     }
 }
