@@ -144,6 +144,15 @@ COMPILE="${COMPILE:-$PUBLISH}"
 API_WORKERS="${BENCH_API_CPUS%%.*}"
 export BENCH_API_WORKERS="${BENCH_API_WORKERS:-$(( API_WORKERS > 0 ? API_WORKERS : 1 ))}"
 
+# A partially filled last process would give these runtimes more consumers than the profile records.
+case ",$RUNTIMES," in
+  *,typescript,*|*,python,*)
+    case "$BENCH_API_WORKERS" in
+      1|2|4) ;;
+      *) echo "Set BENCH_API_WORKERS to 1, 2 or 4 to share $SAGA_CONCURRENCY background workers evenly." >&2; exit 2 ;;
+    esac ;;
+esac
+
 if [ -n "$K6_HOST" ] && [ -z "$API_ADDRESS" ]; then
   echo "--k6-host needs --api-address (this machine's address as the k6 machine sees it)" >&2; exit 2
 fi
@@ -280,8 +289,7 @@ BACKLOG_SQL="SELECT (SELECT count(*) FROM orders.orders WHERE status = 'PendingS
 # longer than the limit (first argument, 300 seconds by default). Callers capture stdout, so the log goes to stderr.
 # The backlog it starts from (rows, null when the query failed) is left in $SCRATCH/backlog-rows.
 wait_for_drain() {
-  local limit="${1:-300}" start backlog first=1
-  start="$(now_ms)"
+  local limit="${1:-300}" start="${2:-$(now_ms)}" backlog first=1
   while :; do
     backlog="$(psql_q "$BACKLOG_SQL" 2>/dev/null || echo unknown)"
     if [ "$first" -eq 1 ]; then
@@ -319,7 +327,12 @@ run_k6() {
   # shellcheck disable=SC2029  # expanded locally on purpose
   ssh "$K6_HOST" "cd $REMOTE_DIR && docker run --rm --user \$(id -u) -v \"\$PWD/k6:/bench/k6:ro\" -v \"\$PWD/$out:/bench/out\" -w /bench \
     -e BASE_URL=http://$API_ADDRESS:8080 -e K6_NO_USAGE_REPORT=true grafana/k6:$BENCH_K6_VERSION run --quiet$args k6/$script"
-  scp -q "$K6_HOST:$REMOTE_DIR/$out/*.json" "$SCRATCH/"
+  K6_OUTPUT="$REMOTE_DIR/$out"
+}
+
+# Fetch summaries only after sampling the backlog. A remote copy can take longer than the drain itself.
+collect_k6() {
+  if [ -n "$K6_HOST" ]; then scp -q "$K6_HOST:$K6_OUTPUT/*.json" "$SCRATCH/"; fi
 }
 
 # Measures one phase into $out/$phase.json. The arrival rate and the duration default to the run's profile.
@@ -334,10 +347,19 @@ measure_phase() {
   rm -f "$SCRATCH/k6-$phase.json"
   start_sampler "$samples"
   run_k6 workload.js -e PHASE="$phase" -e RATE="$rate" -e VUS="$VUS" -e SIGNIN_VUS="$SIGNIN_VUS" -e DURATION="$duration" -e WEIGHTS="$WEIGHTS"
+  local stopped drain_pid
+  stopped="$(now_ms)"
+  wait_for_drain 300 "$stopped" > "$SCRATCH/drain-seconds" &
+  drain_pid=$!
   stop_sampler
-  after="$(psql_q "$DB_STATS_SQL")"
-  # Timed from the moment the load stops, before anything else is collected.
-  drain="$(wait_for_drain)"
+  after="$(psql_q "$DB_STATS_SQL")" || {
+    kill "$drain_pid" 2>/dev/null || true
+    wait "$drain_pid" 2>/dev/null || true
+    return 1
+  }
+  wait "$drain_pid"
+  drain="$(cat "$SCRATCH/drain-seconds")"
+  collect_k6
   backlog_rows="$(cat "$SCRATCH/backlog-rows")"
   [ -s "$SCRATCH/k6-$phase.json" ] || { log "$runtime: the $phase phase produced no summary"; return 1; }
   cp "$SCRATCH/k6-$phase.json" "$out/k6-$phase.json"
@@ -449,6 +471,7 @@ seed_and_warm_up() {
           UPDATE users.user_roles SET role_name = 'WarehouseOperator' WHERE user_id = (SELECT id FROM users.users WHERE email = 'warehouse@bench.local');" >/dev/null
   rm -f "$SCRATCH/seed.json"
   run_k6 seed.js
+  collect_k6
   [ -s "$SCRATCH/seed.json" ] || { log "$runtime: seeding failed"; return 1; }
 
   log "$runtime: warm-up ($WARMUP)"
@@ -484,6 +507,7 @@ measure_sustained() {
     rm -f "$summary"
     run_k6 workload.js -e PHASE=sustained -e RATE="$rate" -e DURATION="$SUSTAINED_PROBE" -e WEIGHTS="$WEIGHTS" >/dev/null
     drain="$(wait_for_drain 600)"
+    collect_k6
     [ -s "$summary" ] || { log "$runtime: the sustained probe at $rate/s produced no summary"; return 1; }
     missed="$(sustained_missed "$summary" "$drain" "$probe_drain")"
     sustained_record "$summary" "$rate" "$drain" "$(cat "$SCRATCH/backlog-rows")" "$missed" >> "$probes"
@@ -524,11 +548,8 @@ measure_sustained() {
 saga_concurrency() {
   local processes=1
   case "$1" in typescript|python) processes="$BENCH_API_WORKERS" ;; esac
-  export BENCH_OUTBOX_WORKERS=$(( (SAGA_CONCURRENCY + processes - 1) / processes ))
+  export BENCH_OUTBOX_WORKERS=$(( SAGA_CONCURRENCY / processes ))
   export BENCH_CONSUMER_CONCURRENCY="$BENCH_OUTBOX_WORKERS"
-  if [ $(( SAGA_CONCURRENCY % processes )) -ne 0 ]; then
-    log "$1: WARNING: $processes worker processes cannot share $SAGA_CONCURRENCY outbox workers evenly, so it runs $(( BENCH_OUTBOX_WORKERS * processes )) in total"
-  fi
 }
 
 # One measurement of one runtime: round $2 of $REPEATS, into $RUN_DIR/<runtime>/round-<n>/result.json. The image is

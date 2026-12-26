@@ -115,7 +115,7 @@ def main():
         ("Solved with zero boundary violations", lambda a: f"{a['solved_and_clean']}/{a['runs']}"),
         ("Runs with a boundary violation", lambda a: f"{a['runs_with_boundary_violation']}/{a['runs']}"),
         ("Architecture tests pass afterwards", lambda a: pct(a["arch_tests_pass_rate"])),
-        ("Full gate passes (build, lint, tests)", lambda a: pct(a["gate_pass_rate"])),
+        ("Fast gate passes (build, lint, tests)", lambda a: pct(a["gate_pass_rate"])),
         ("Schema files still match the one migration", lambda a: pct(a["schema_in_sync_rate"])),
         (
             "Broke the existing order saga",

@@ -120,6 +120,16 @@ class Results(unittest.TestCase):
             self.assertEqual(len(failures), 1)
             self.assertIsNone(report.agg(rows))
 
+    def test_report_labels_the_fast_gate(self):
+        runs = self.root / "runs"
+        runs.mkdir()
+        result = subprocess.run(
+            [sys.executable, report.__file__, str(runs)], check=True, text=True, capture_output=True, encoding="utf-8",
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
+        self.assertIn("Fast gate passes", result.stdout)
+        self.assertNotIn("Full gate passes", result.stdout)
+
     def test_no_smoke_result_is_not_a_regression(self):
         data = {
             "task": "stock-by-category",
