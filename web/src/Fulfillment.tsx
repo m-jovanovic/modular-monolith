@@ -1,38 +1,44 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import { api, type Order, type Shipment } from './api';
+import { api, type Order, type Product, type Shipment } from './api';
 import {
   ActionForm,
   Badge,
   date,
-  Empty,
   field,
   Filter,
+  Listing,
   matches,
   Modal,
   money,
+  ProductPicker,
   RowLink,
   SearchBox,
   Title,
   type ScreenProps
 } from './ui';
+import { useSearch } from './scan';
+import { latest, useList } from './workspace';
 
-function NewOrder({ data, token, done }: ScreenProps) {
-  const [lines, setLines] = useState([{ key: 0, productId: '', quantity: '1' }]);
+interface Line {
+  key: number;
+  product?: Product;
+  quantity: string;
+}
+
+function NewOrder({ token, done }: ScreenProps) {
+  const [lines, setLines] = useState<Line[]>([{ key: 0, quantity: '1' }]);
   // One key per order form: resubmitting after a lost response returns the order already placed.
   const [checkoutKey] = useState(() => crypto.randomUUID());
-  const products = data.products.filter((p) => p.status === 'Active');
-  const prices = new Map(products.map((product) => [product.id, product]));
   const totals = new Map<string, number>();
-  for (const line of lines) {
-    const product = prices.get(line.productId);
+  for (const { product, quantity } of lines) {
     if (product)
       totals.set(
         product.currency,
-        (totals.get(product.currency) ?? 0) + product.unitPrice * Number(line.quantity)
+        (totals.get(product.currency) ?? 0) + product.unitPrice * Number(quantity)
       );
   }
-  function updateLine(key: number, change: { productId?: string; quantity?: string }) {
+  function updateLine(key: number, change: Partial<Line>) {
     setLines((current) =>
       current.map((line) => (line.key === key ? { ...line, ...change } : line))
     );
@@ -51,7 +57,8 @@ function NewOrder({ data, token, done }: ScreenProps) {
             shippingCountry: field(f, 'country'),
             shippingPostalCode: field(f, 'postal'),
             items: lines.map((line) => ({
-              productId: line.productId,
+              // The picker is a required field, so every submitted line has a product.
+              productId: line.product!.id,
               quantity: Number(line.quantity)
             }))
           },
@@ -100,23 +107,7 @@ function NewOrder({ data, token, done }: ScreenProps) {
       <h3>Order lines</h3>
       {lines.map((line) => (
         <div className="order-line" key={line.key}>
-          <label>
-            Product
-            <select
-              value={line.productId}
-              required
-              onChange={(e) => updateLine(line.key, { productId: e.target.value })}
-            >
-              <option disabled value="">
-                Select product
-              </option>
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} · {p.sku} · {money(p.unitPrice, p.currency)}
-                </option>
-              ))}
-            </select>
-          </label>
+          <ProductPicker change={(product) => updateLine(line.key, { product })} />
           <label>
             Quantity
             <input
@@ -143,10 +134,7 @@ function NewOrder({ data, token, done }: ScreenProps) {
         type="button"
         className="secondary"
         onClick={() =>
-          setLines([
-            ...lines,
-            { key: lines[lines.length - 1].key + 1, productId: '', quantity: '1' }
-          ])
+          setLines([...lines, { key: lines[lines.length - 1].key + 1, quantity: '1' }])
         }
       >
         <Plus size={14} />
@@ -307,22 +295,39 @@ function ShipmentDetail({ shipment: s, token, can, done }: ScreenProps & { shipm
 export default function Fulfillment({ shipping, ...props }: ScreenProps & { shipping: boolean }) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState(props.filter);
-  const [active, setActive] = useState('');
-  const { data, can } = props;
-  const orders = data.orders.filter(
+  const [active, setActive] = useState<Order | Shipment | 'new' | null>(null);
+  const { version, token, can } = props;
+  const orderList = useList(
+    'sales orders',
+    version,
+    (page, signal) => api.getOrders(token, status, page, signal),
+    { key: status, enabled: !shipping }
+  );
+  const shipmentList = useList(
+    'shipments',
+    version,
+    (page, signal) => api.getShipments(token, status, page, signal),
+    { key: status, enabled: shipping }
+  );
+  const orders = useSearch(
+    orderList,
+    query.trim(),
     (o) =>
       matches(query, o.orderNumber, o.customerName, o.customerEmail) &&
       (!status || o.status === status)
   );
-  const shipments = data.shipments.filter(
+  const shipments = useSearch(
+    shipmentList,
+    query.trim(),
     (s) =>
       matches(query, s.orderNumber, s.shipmentNumber, s.recipientName) &&
       (!status || s.status === status)
   );
-  const order = data.orders.find((o) => o.id === active);
-  const shipment = data.shipments.find((s) => s.id === active);
+  const open = active === 'new' ? null : active;
+  const shipment = open && 'shipmentNumber' in open ? latest(shipmentList, open) : null;
+  const order = open && !('shipmentNumber' in open) ? latest(orderList, open) : null;
   const finish = (message: string) => {
-    setActive('');
+    setActive(null);
     props.done(message);
   };
   return (
@@ -368,68 +373,66 @@ export default function Fulfillment({ shipping, ...props }: ScreenProps & { ship
             }
           />
         </div>
-        {(shipping ? shipments : orders).length ? (
-          <div className="scroll-table">
-            <table>
-              <thead>
-                <tr>
-                  <th>{shipping ? 'Shipment' : 'Sales order'}</th>
-                  <th>{shipping ? 'Recipient' : 'Customer'}</th>
-                  <th>{shipping ? 'Destination' : 'Total'}</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {shipping
-                  ? shipments.map((s) => (
-                      <tr key={s.id}>
-                        <td>
-                          <RowLink onClick={() => setActive(s.id)}>{s.shipmentNumber}</RowLink>
-                          <small>{s.orderNumber}</small>
-                        </td>
-                        <td>{s.recipientName}</td>
-                        <td>
-                          {s.shippingCity}, {s.shippingCountry}
-                        </td>
-                        <td>
-                          <Badge status={s.status} />
-                        </td>
-                      </tr>
-                    ))
-                  : orders.map((o) => (
-                      <tr key={o.id}>
-                        <td>
-                          <RowLink onClick={() => setActive(o.id)}>{o.orderNumber}</RowLink>
-                          <small>{date(o.createdAtUtc)}</small>
-                        </td>
-                        <td>{o.customerName}</td>
-                        <td>{money(o.totalAmount, o.currency)}</td>
-                        <td>
-                          <Badge status={o.status} />
-                        </td>
-                      </tr>
-                    ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <Empty>
-            {shipping ? 'No shipments match this view.' : 'No sales orders match this view.'}
-          </Empty>
-        )}
+        <Listing<Order | Shipment>
+          list={shipping ? shipmentList : orderList}
+          search={shipping ? shipments : orders}
+          empty={shipping ? 'No shipments match this view.' : 'No sales orders match this view.'}
+        >
+          <table>
+            <thead>
+              <tr>
+                <th>{shipping ? 'Shipment' : 'Sales order'}</th>
+                <th>{shipping ? 'Recipient' : 'Customer'}</th>
+                <th>{shipping ? 'Destination' : 'Total'}</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shipping
+                ? shipments.rows.map((s) => (
+                    <tr key={s.id}>
+                      <td>
+                        <RowLink onClick={() => setActive(s)}>{s.shipmentNumber}</RowLink>
+                        <small>{s.orderNumber}</small>
+                      </td>
+                      <td>{s.recipientName}</td>
+                      <td>
+                        {s.shippingCity}, {s.shippingCountry}
+                      </td>
+                      <td>
+                        <Badge status={s.status} />
+                      </td>
+                    </tr>
+                  ))
+                : orders.rows.map((o) => (
+                    <tr key={o.id}>
+                      <td>
+                        <RowLink onClick={() => setActive(o)}>{o.orderNumber}</RowLink>
+                        <small>{date(o.createdAtUtc)}</small>
+                      </td>
+                      <td>{o.customerName}</td>
+                      <td>{money(o.totalAmount, o.currency)}</td>
+                      <td>
+                        <Badge status={o.status} />
+                      </td>
+                    </tr>
+                  ))}
+            </tbody>
+          </table>
+        </Listing>
       </section>
       {active === 'new' && (
-        <Modal title="New sales order" close={() => setActive('')}>
+        <Modal title="New sales order" close={() => setActive(null)}>
           <NewOrder {...props} done={finish} />
         </Modal>
       )}
       {order && (
-        <Modal title={order.orderNumber} close={() => setActive('')}>
+        <Modal title={order.orderNumber} close={() => setActive(null)}>
           <OrderDetail {...props} order={order} done={finish} />
         </Modal>
       )}
       {shipment && (
-        <Modal title={shipment.shipmentNumber} close={() => setActive('')}>
+        <Modal title={shipment.shipmentNumber} close={() => setActive(null)}>
           <ShipmentDetail {...props} shipment={shipment} done={finish} />
         </Modal>
       )}

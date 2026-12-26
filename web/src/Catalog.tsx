@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { Plus } from 'lucide-react';
-import { api } from './api';
+import { api, type Product } from './api';
 import {
   ActionForm,
   Badge,
-  Empty,
   field,
   Filter,
+  Listing,
+  LoadError,
   matches,
   Modal,
   money,
@@ -15,17 +16,39 @@ import {
   Title,
   type ScreenProps
 } from './ui';
+import { useSearch } from './scan';
+import { latest, onePage, useList } from './workspace';
 
-export default function Catalog({ data, token, can, done }: ScreenProps) {
-  const [active, setActive] = useState('');
+export default function Catalog({ version, token, can, done }: ScreenProps) {
+  const [active, setActive] = useState<Product | 'category' | 'new' | null>(null);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('');
-  const selected = data.products.find((p) => p.id === active);
-  const rows = data.products.filter(
-    (p) => matches(query, p.name, p.sku, p.categoryName) && (!status || p.status === status)
+  const [category, setCategory] = useState('');
+  const categories = useList('categories', version, () => onePage(api.getCategories()));
+  const categoryRows = categories.loaded?.rows ?? [];
+  const categoryId = categoryRows.find((c) => c.name === category)?.id;
+  const search = query.trim();
+  const list = useList(
+    'products',
+    version,
+    (page, signal) => api.getProducts({ search, status, categoryId, page }, signal),
+    { key: JSON.stringify([search, status, categoryId]), delay: search ? 250 : 0 }
   );
+  const products = useSearch(
+    list,
+    '',
+    (p) =>
+      matches(query, p.name, p.sku) &&
+      (!status || p.status === status) &&
+      (!category || p.categoryName === category)
+  );
+  // The API searches names and SKUs. A term that names a category leads to its filter.
+  const named = search
+    ? categoryRows.filter((c) => c.name !== category && matches(search, c.name)).slice(0, 5)
+    : [];
+  const selected = active && typeof active === 'object' ? latest(list, active) : null;
   const finish = (message: string) => {
-    setActive('');
+    setActive(null);
     done(message);
   };
   return (
@@ -46,6 +69,7 @@ export default function Catalog({ data, token, can, done }: ScreenProps) {
           </div>
         )}
       </Title>
+      <LoadError lists={[categories]} />
       <section className="panel">
         <div className="toolbar">
           <SearchBox value={query} change={setQuery} label="Search the catalog" />
@@ -55,46 +79,65 @@ export default function Catalog({ data, token, can, done }: ScreenProps) {
             change={setStatus}
             options={['Active', 'Draft', 'Discontinued']}
           />
+          <Filter
+            label="All categories"
+            value={category}
+            change={setCategory}
+            options={categoryRows.map((c) => c.name)}
+          />
         </div>
-        {rows.length ? (
-          <div className="scroll-table">
-            <table>
-              <thead>
-                <tr>
-                  <th>Product / SKU</th>
-                  <th>Category</th>
-                  <th className="numeric">Unit price</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((p) => (
-                  <tr key={p.id}>
-                    <td>
-                      <button className="product-cell" onClick={() => setActive(p.id)}>
-                        <ProductMark sku={p.sku} />
-                        <span>
-                          <strong>{p.name}</strong>
-                          <small className="mono">{p.sku}</small>
-                        </span>
-                      </button>
-                    </td>
-                    <td>{p.categoryName}</td>
-                    <td className="numeric">{money(p.unitPrice, p.currency)}</td>
-                    <td>
-                      <Badge status={p.status} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        {named.length > 0 && (
+          <div className="toolbar suggestions">
+            Categories
+            {named.map((c) => (
+              <button
+                key={c.id}
+                className="secondary"
+                onClick={() => {
+                  setCategory(c.name);
+                  setQuery('');
+                }}
+              >
+                {c.name}
+              </button>
+            ))}
           </div>
-        ) : (
-          <Empty>No products match this view.</Empty>
         )}
+        <Listing list={list} search={products} empty="No products match this view.">
+          <table>
+            <thead>
+              <tr>
+                <th>Product / SKU</th>
+                <th>Category</th>
+                <th className="numeric">Unit price</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {products.rows.map((p) => (
+                <tr key={p.id}>
+                  <td>
+                    <button className="product-cell" onClick={() => setActive(p)}>
+                      <ProductMark sku={p.sku} />
+                      <span>
+                        <strong>{p.name}</strong>
+                        <small className="mono">{p.sku}</small>
+                      </span>
+                    </button>
+                  </td>
+                  <td>{p.categoryName}</td>
+                  <td className="numeric">{money(p.unitPrice, p.currency)}</td>
+                  <td>
+                    <Badge status={p.status} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Listing>
       </section>
       {active === 'category' && (
-        <Modal title="New category" close={() => setActive('')}>
+        <Modal title="New category" close={() => setActive(null)}>
           <ActionForm
             done={finish}
             submit="Create category"
@@ -131,7 +174,7 @@ export default function Catalog({ data, token, can, done }: ScreenProps) {
         </Modal>
       )}
       {active === 'new' && (
-        <Modal title="New product" close={() => setActive('')}>
+        <Modal title="New product" close={() => setActive(null)}>
           <ActionForm
             done={finish}
             submit="Create product"
@@ -164,7 +207,7 @@ export default function Catalog({ data, token, can, done }: ScreenProps) {
               <label>
                 Category
                 <select name="categoryId" required>
-                  {data.categories.map((c) => (
+                  {categoryRows.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
                     </option>
@@ -198,7 +241,7 @@ export default function Catalog({ data, token, can, done }: ScreenProps) {
         </Modal>
       )}
       {selected && (
-        <Modal title={selected.name} close={() => setActive('')}>
+        <Modal title={selected.name} close={() => setActive(null)}>
           <div className="detail">
             <div className="record-id">
               {selected.sku}

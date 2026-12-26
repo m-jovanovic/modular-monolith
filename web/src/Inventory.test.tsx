@@ -1,11 +1,18 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Inventory, Purchasing } from './Inventory';
-import { type PurchaseOrder, type StockItem } from './api';
-import { ADMIN_SESSION, installFetchMock, jsonResponse } from './test/workspace';
+import { Inventory, Overview, Purchasing } from './Inventory';
+import type { PurchaseOrder, StockItem, StockMovement } from './api';
+import {
+  ADMIN_SESSION,
+  installFetchMock,
+  jsonResponse,
+  pagedResponse,
+  PRODUCTS,
+  productsResponse,
+  stockResponse
+} from './test/workspace';
 import type { ScreenProps } from './ui';
-import type { WorkspaceData } from './workspace';
 
 const date = '2026-12-02T10:30:00Z';
 const cable: StockItem = {
@@ -33,7 +40,7 @@ const active: PurchaseOrder = {
   createdAtUtc: date,
   updatedAtUtc: date
 };
-const data: WorkspaceData = {
+const data: { stock: StockItem[]; movements: StockMovement[]; purchases: PurchaseOrder[] } = {
   stock: [
     {
       ...cable,
@@ -58,6 +65,7 @@ const data: WorkspaceData = {
       productId: '4',
       sku: 'GPU-02',
       productName: 'Legacy card',
+      isLowStock: false,
       isDiscontinued: true
     }
   ],
@@ -85,15 +93,10 @@ const data: WorkspaceData = {
     active,
     { ...active, id: 'b0000002-002', status: 'Cancelled', supplier: 'City Supply' },
     { ...active, id: 'c0000003-003', status: 'Received', supplier: 'Depot', receivedQuantity: 12 }
-  ],
-  orders: [],
-  products: [],
-  categories: [],
-  shipments: [],
-  users: []
+  ]
 };
 const props = (overrides: Partial<ScreenProps> = {}): ScreenProps => ({
-  data,
+  version: 0,
   filter: '',
   can: (perm) => ADMIN_SESSION.permissions.includes(perm),
   done: vi.fn(),
@@ -101,29 +104,43 @@ const props = (overrides: Partial<ScreenProps> = {}): ScreenProps => ({
   ...overrides
 });
 
-function movementResponse(url: string) {
+function warehouse(url: string) {
+  if (url.startsWith('/api/inventory/stock?')) return stockResponse(url, data.stock);
+  if (url.startsWith('/api/inventory/purchase-orders?')) return pagedResponse(url, data.purchases);
+  if (url.startsWith('/api/shipments?')) return pagedResponse(url, []);
+  if (url.startsWith('/api/catalog/products?'))
+    return productsResponse(
+      url,
+      data.stock.map((s) => ({
+        ...PRODUCTS[0],
+        id: s.productId,
+        sku: s.sku,
+        name: s.productName,
+        status: s.isDiscontinued ? 'Discontinued' : 'Active'
+      }))
+    );
   if (!url.startsWith('/api/inventory/movements')) return undefined;
   const id = new URL(url, 'http://localhost').searchParams.get('productId');
   return jsonResponse(data.movements.filter((m) => !id || m.productId === id));
 }
 
 beforeEach(() => {
-  installFetchMock(movementResponse);
+  installFetchMock(warehouse);
 });
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Inventory and supplier receiving', () => {
-  it('links the work queue to the matching filters and shows outstanding units only to warehouse staff', () => {
-    const { rerender } = render(<Inventory {...props()} overview />);
-    expect(screen.getByRole('link', { name: /Needs replenishment\s*2/ })).toHaveAttribute(
+  it('links the work queue to the matching filters and shows outstanding units only to warehouse staff', async () => {
+    const { rerender } = render(<Overview {...props()} />);
+    expect(await screen.findByRole('link', { name: /Needs replenishment\s*2/ })).toHaveAttribute(
       'href',
       '#inventory/low'
     );
-    expect(screen.getByRole('link', { name: /Awaiting receipt\s*1/ })).toHaveAttribute(
+    expect(await screen.findByRole('link', { name: /Awaiting receipt\s*1/ })).toHaveAttribute(
       'href',
       '#purchasing/outstanding'
     );
-    expect(screen.getByRole('link', { name: /Ready to pick\s*0/ })).toHaveAttribute(
+    expect(await screen.findByRole('link', { name: /Ready to pick\s*0/ })).toHaveAttribute(
       'href',
       '#shipments/Pending'
     );
@@ -133,7 +150,7 @@ describe('Inventory and supplier receiving', () => {
       '#inventory'
     );
 
-    rerender(<Inventory {...props({ can: () => false })} overview />);
+    rerender(<Overview {...props({ can: () => false })} />);
     expect(screen.queryByText('On order')).not.toBeInTheDocument();
     expect(
       screen.queryByRole('link', { name: /Awaiting receipt|Ready to pick/ })
@@ -144,15 +161,15 @@ describe('Inventory and supplier receiving', () => {
   it('filters the ledger and keeps discontinued items and empty movement history read-only', async () => {
     const user = userEvent.setup();
     render(<Inventory {...props({ filter: 'low' })} />);
-    expect(screen.getByText('2 of 4 stock items')).toBeVisible();
+    expect(await screen.findByText('2 of 2 stock items')).toBeVisible();
     const status = screen.getByRole('combobox', { name: 'All stock statuses' });
     await user.selectOptions(status, 'Out of stock');
-    expect(screen.getByText('1 of 4 stock items')).toBeVisible();
+    expect(await screen.findByText('1 of 2 stock items')).toBeVisible();
     await user.type(screen.getByRole('textbox', { name: 'Search products or SKUs' }), 'unknown');
     expect(screen.getByText('No stock items match this view.')).toBeVisible();
     await user.clear(screen.getByRole('textbox', { name: 'Search products or SKUs' }));
     await user.selectOptions(status, 'Discontinued');
-    await user.click(screen.getByRole('button', { name: /Legacy card/ }));
+    await user.click(await screen.findByRole('button', { name: /Legacy card/ }));
     const dialog = within(screen.getByRole('dialog'));
     expect(await dialog.findByText('No recent movements for this SKU.')).toBeVisible();
     expect(dialog.queryByRole('button', { name: 'Order stock' })).not.toBeInTheDocument();
@@ -162,12 +179,13 @@ describe('Inventory and supplier receiving', () => {
 
   it('tells a failed movement history apart from an empty one', async () => {
     installFetchMock((url) =>
-      url.startsWith('/api/inventory/movements') ? jsonResponse({}, 503) : undefined
+      url.startsWith('/api/inventory/movements') ? jsonResponse({}, 503) : warehouse(url)
     );
     const user = userEvent.setup();
-    render(<Inventory {...props({ data: { ...data, movements: [] } })} />);
-    expect(screen.getByText('No stock movements recorded.')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /Legacy card/ }));
+    render(<Inventory {...props()} />);
+    expect(await screen.findByText(/Could not load stock movements/)).toBeInTheDocument();
+    expect(screen.queryByText('No stock movements recorded.')).toBeNull();
+    await user.click(await screen.findByRole('button', { name: /Legacy card/ }));
     const dialog = within(screen.getByRole('dialog'));
     expect(await dialog.findByText('Could not load recent movements.')).toBeVisible();
     expect(dialog.queryByText('No recent movements for this SKU.')).toBeNull();
@@ -178,11 +196,11 @@ describe('Inventory and supplier receiving', () => {
     const fetch = installFetchMock((url, init) =>
       init?.method === 'POST'
         ? jsonResponse({ purchaseOrderId: active.id }, 201)
-        : movementResponse(url)
+        : warehouse(url)
     );
     const screenProps = props();
     render(<Inventory {...screenProps} />);
-    await user.click(screen.getByRole('button', { name: 'View NET-10' }));
+    await user.click(await screen.findByRole('button', { name: 'View NET-10' }));
     const dialog = within(screen.getByRole('dialog'));
     expect(await dialog.findByText('+4')).toBeVisible();
     expect(dialog.getByText('-1')).toBeVisible();
@@ -207,10 +225,10 @@ describe('Inventory and supplier receiving', () => {
 
   it('records a direct stock receipt with a reference and keeps adjustment controls out of the read-only view', async () => {
     const user = userEvent.setup();
-    const fetch = installFetchMock(movementResponse);
+    const fetch = installFetchMock(warehouse);
     const screenProps = props();
     const { rerender } = render(<Inventory {...screenProps} />);
-    await user.click(screen.getByRole('button', { name: 'View NET-10' }));
+    await user.click(await screen.findByRole('button', { name: 'View NET-10' }));
     await user.click(screen.getByRole('button', { name: 'Add stock directly' }));
     await user.type(screen.getByLabelText('Quantity received'), '3');
     await user.type(screen.getByLabelText('Reference'), 'Count 19');
@@ -224,17 +242,17 @@ describe('Inventory and supplier receiving', () => {
     );
 
     rerender(<Inventory {...props({ can: () => false })} />);
-    await user.click(screen.getByRole('button', { name: 'View NET-10' }));
+    await user.click(await screen.findByRole('button', { name: 'View NET-10' }));
     expect(screen.queryByText('Recent movements')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Add stock directly' })).not.toBeInTheDocument();
   });
 
   it('corrects the on-hand count and reorder point with a reason', async () => {
     const user = userEvent.setup();
-    const fetch = installFetchMock(movementResponse);
+    const fetch = installFetchMock(warehouse);
     const screenProps = props();
     render(<Inventory {...screenProps} />);
-    await user.click(screen.getByRole('button', { name: 'View NET-10' }));
+    await user.click(await screen.findByRole('button', { name: 'View NET-10' }));
     await user.click(screen.getByRole('button', { name: 'Correct count' }));
     expect(screen.getByLabelText('Reorder point')).toHaveValue(4);
     await user.clear(screen.getByLabelText('Change on hand by'));
@@ -256,7 +274,7 @@ describe('Inventory and supplier receiving', () => {
   it('filters purchase orders by outstanding balance, supplier and lifecycle status', async () => {
     const user = userEvent.setup();
     render(<Purchasing {...props({ filter: 'outstanding' })} />);
-    expect(screen.getByText('Allied Electric')).toBeVisible();
+    expect(await screen.findByText('Allied Electric')).toBeVisible();
     expect(screen.queryByText('City Supply')).not.toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText('All statuses'), 'Cancelled');
     await user.click(screen.getByRole('button', { name: 'PO-B0000002' }));
@@ -279,7 +297,8 @@ describe('Inventory and supplier receiving', () => {
 
   it('keeps a rejected delivery reference editable so the operator can retry the receipt', async () => {
     const user = userEvent.setup();
-    const fetch = installFetchMock((_url, init) => {
+    const fetch = installFetchMock((url, init) => {
+      if (!init?.method) return warehouse(url);
       const { receiptReference } = JSON.parse(String(init?.body));
       return receiptReference === 'Used'
         ? jsonResponse({ detail: 'Reference already used.' }, 409)
@@ -287,7 +306,7 @@ describe('Inventory and supplier receiving', () => {
     });
     const screenProps = props();
     render(<Purchasing {...screenProps} />);
-    await user.click(screen.getByRole('button', { name: 'PO-A0000001' }));
+    await user.click(await screen.findByRole('button', { name: 'PO-A0000001' }));
     const dialog = within(screen.getByRole('dialog'));
     expect(dialog.getByLabelText('Quantity received')).toHaveAttribute('max', '8');
     await user.type(dialog.getByLabelText('Quantity received'), '5');
@@ -313,13 +332,15 @@ describe('Inventory and supplier receiving', () => {
 
   it('requires confirmation before cancelling only the outstanding balance', async () => {
     const user = userEvent.setup();
-    const fetch = installFetchMock(() => jsonResponse(null, 204));
+    const fetch = installFetchMock((url, init) =>
+      init?.method ? jsonResponse(null, 204) : warehouse(url)
+    );
     const screenProps = props();
     const { rerender } = render(<Purchasing {...screenProps} />);
-    await user.click(screen.getByRole('button', { name: 'PO-A0000001' }));
+    await user.click(await screen.findByRole('button', { name: 'PO-A0000001' }));
     await user.click(screen.getByRole('button', { name: 'Cancel outstanding balance' }));
     expect(screen.getByText(/Cancel the remaining 8 units/)).toBeVisible();
-    expect(fetch).not.toHaveBeenCalled();
+    expect(fetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
     await user.click(screen.getByRole('button', { name: 'Confirm cancellation' }));
     await waitFor(() =>
       expect(screenProps.done).toHaveBeenCalledWith('Outstanding balance cancelled.')
@@ -331,7 +352,7 @@ describe('Inventory and supplier receiving', () => {
 
     rerender(<Purchasing {...props({ can: () => false })} />);
     expect(screen.queryByRole('button', { name: 'Purchase order' })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'PO-A0000001' }));
+    await user.click(await screen.findByRole('button', { name: 'PO-A0000001' }));
     expect(screen.queryByRole('button', { name: 'Record receipt' })).not.toBeInTheDocument();
   });
 });
