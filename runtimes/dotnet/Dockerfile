@@ -10,13 +10,21 @@ COPY runtimes/dotnet/src/Common/ModularMonolith.Common/ModularMonolith.Common.cs
 # Restore and publish for the image's own platform, so the app's assemblies can be compiled ahead of time.
 RUN dotnet restore src/Api/ModularMonolith.Api.csproj --use-current-runtime -p:PublishReadyToRun=true
 
-COPY runtimes/dotnet/src/Common/ src/Common/
-COPY runtimes/dotnet/src/Api/ src/Api/
-ARG RUN_ANALYZERS=true
 # ReadyToRun: the application and its packages start from precompiled code instead of going through the JIT
 # on every cold start; hot methods are still recompiled with profile data while the process runs.
 # CI's conformance job turns it off, because it takes longer than the job's tests.
 ARG READY_TO_RUN=true
+# An empty application is published first, so this layer holds the compiled packages and a source change reuses them.
+RUN if [ "${READY_TO_RUN}" = true ]; then \
+        echo "return;" > src/Api/Program.cs && \
+        dotnet publish src/Api/ModularMonolith.Api.csproj -c Release --no-restore --use-current-runtime --self-contained false \
+            -p:PublishReadyToRun=true -p:RunAnalyzers=false -o /tmp/packages && \
+        rm -rf /tmp/packages; \
+    fi
+
+COPY runtimes/dotnet/src/Common/ src/Common/
+COPY runtimes/dotnet/src/Api/ src/Api/
+ARG RUN_ANALYZERS=true
 RUN dotnet publish src/Api/ModularMonolith.Api.csproj -c Release --no-restore --use-current-runtime --self-contained false \
     -p:PublishReadyToRun=${READY_TO_RUN} -p:RunAnalyzers=${RUN_ANALYZERS} -o /app/publish
 
