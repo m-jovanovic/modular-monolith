@@ -1,7 +1,6 @@
 //! Authentication: Argon2id passwords, HS512 local JWTs, OIDC JWKS verification and the permission cache.
 
 use std::collections::HashMap;
-use std::fmt::Write;
 use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -48,11 +47,7 @@ pub fn external_identity_key(issuer: &str, subject: &str) -> String {
     hash.update(issuer.as_bytes());
     hash.update([0]);
     hash.update(subject.as_bytes());
-    let mut key = String::from("oidc:");
-    for byte in hash.finalize() {
-        write!(key, "{byte:02x}").expect("writing into a String cannot fail");
-    }
-    key
+    format!("oidc:{}", hex::encode(hash.finalize()))
 }
 
 struct CacheEntry {

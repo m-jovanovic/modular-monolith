@@ -293,6 +293,18 @@ pub fn parse_uuid_param(raw: &str, name: &str) -> Result<Uuid, Response> {
     })
 }
 
+pub fn parse_optional_uuid_query(
+    raw: Option<&str>,
+    code: &str,
+    message: &str,
+) -> Result<Option<Uuid>, Response> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(|_| api_problem(AppError::single_validation(code, message)))
+}
+
 struct FixedWindow {
     start: Instant,
     count: u32,

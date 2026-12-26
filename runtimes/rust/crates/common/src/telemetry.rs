@@ -592,11 +592,6 @@ mod tests {
             assert_eq!(sink.recorded()[0].kind, SpanKind::Producer);
 
             assert!(SpanSink::otlp_http("svc".into(), "   ", Duration::from_secs(60)).is_none());
-            let exporter =
-                SpanSink::otlp_http("svc".into(), "http://127.0.0.1:9", Duration::from_secs(60))
-                    .expect("exporter");
-            exporter.record_span(span("dropped", SpanKind::Internal, None));
-            assert!(exporter.recorded().is_empty());
         }
 
         let received: Arc<StdMutex<Vec<(String, serde_json::Value)>>> = Arc::default();
@@ -622,6 +617,7 @@ mod tests {
         .expect("exporter");
         crate::metrics::metrics().add(crate::metrics::OUTBOX_FAILED, 1, &[("context", "test")]);
         sink.record_span(span("GET /health", SpanKind::Server, None));
+        assert!(sink.recorded().is_empty());
 
         let _guard =
             tracing::subscriber::set_default(tracing_subscriber::registry().with(OtlpLogLayer));

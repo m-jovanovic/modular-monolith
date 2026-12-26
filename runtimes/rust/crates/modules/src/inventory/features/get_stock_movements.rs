@@ -13,6 +13,7 @@ use modular_monolith_common::domain::iso_utc;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::parse_optional_uuid_query;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiQuery;
 use modular_monolith_common::web::AuthOutcome;
@@ -100,23 +101,11 @@ pub(crate) async fn get_stock_movements(
     ApiQuery(params): ApiQuery<MovementsQueryParams>,
 ) -> Result<Response, Response> {
     require_permission(auth.as_ref().map(|e| &e.0), PERM_READ_INVENTORY)?;
-    let product_id = match params
-        .product_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(raw) => match Uuid::parse_str(raw) {
-            Ok(id) => Some(id),
-            Err(_) => {
-                return Err(api_problem(AppError::single_validation(
-                    "ProductId.Invalid",
-                    "Invalid productId UUID parameter.",
-                )))
-            }
-        },
-        None => None,
-    };
+    let product_id = parse_optional_uuid_query(
+        params.product_id.as_deref(),
+        "ProductId.Invalid",
+        "Invalid productId UUID parameter.",
+    )?;
 
     let list =
         GetStockMovementsHandler::handle(&module.pool, product_id, params.limit.unwrap_or(50))

@@ -12,6 +12,7 @@ use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::normalize_paging;
 use modular_monolith_common::kernel::PagedList;
 use modular_monolith_common::web::api_problem;
+use modular_monolith_common::web::parse_optional_uuid_query;
 use modular_monolith_common::web::ApiQuery;
 use serde::Deserialize;
 use sqlx::{AssertSqlSafe, PgPool, Row};
@@ -132,23 +133,11 @@ pub(crate) async fn search_products(
     State(module): State<Arc<CatalogModule>>,
     ApiQuery(params): ApiQuery<SearchProductsParams>,
 ) -> Result<Response, Response> {
-    let category_id = match params
-        .category_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(raw) => match Uuid::parse_str(raw) {
-            Ok(id) => Some(id),
-            Err(_) => {
-                return Err(api_problem(AppError::single_validation(
-                    "CategoryId.Invalid",
-                    "Invalid categoryId UUID parameter.",
-                )))
-            }
-        },
-        None => None,
-    };
+    let category_id = parse_optional_uuid_query(
+        params.category_id.as_deref(),
+        "CategoryId.Invalid",
+        "Invalid categoryId UUID parameter.",
+    )?;
 
     let paged = SearchProductsHandler::handle(
         &module.pool,
