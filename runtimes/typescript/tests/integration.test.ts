@@ -11,7 +11,7 @@ import { getSpanExporter, setSpanExporter } from "../src/common/telemetry.js";
 import { Money, newUuid } from "../src/common/domain/index.js";
 import { HmacJwtProvider } from "../src/common/auth/jwt.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
-import { createPgPool, type PgPool, type PgPoolClient, runInSchemaTransaction, setSilenceLimit, verifyZeroPublicSchemaTables } from "../src/common/database.js";
+import { DbQueryExecutor, createPgPool, type PgPool, type PgPoolClient, runInSchemaTransaction, setSilenceLimit, verifyZeroPublicSchemaTables } from "../src/common/database.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
 import type { IDomainEvent } from "../src/common/domain/index.js";
 import { listFailedOutboxMessages, ModuleOutboxProcessor, OutboxActivityTracker, OutboxSerializerRegistry, OutboxWakeupSignal, retryFailedOutboxMessage } from "../src/common/outbox/outbox.js";
@@ -20,6 +20,8 @@ import { loadAppConfig, parseDatabaseConnection } from "../src/common/config.js"
 import { createOrderCancelledIntegrationEvent, createOrderPlacedIntegrationEvent } from "../src/modules/orders/contracts/index.js";
 import { createShipmentDeliveredIntegrationEvent, createShipmentDispatchedIntegrationEvent } from "../src/modules/shipments/contracts/index.js";
 import { createProductDiscontinuedIntegrationEvent, createProductPublishedIntegrationEvent } from "../src/modules/catalog/contracts/index.js";
+import { GetPurchaseOrdersQueryHandler } from "../src/modules/inventory/features/get-purchase-orders.js";
+import { GetUsersQueryHandler } from "../src/modules/users/features/get-users.js";
 import { InventoryDb } from "../src/modules/inventory/database/inventory-db.js";
 import { MarkStockDiscontinuedCommandHandler } from "../src/modules/inventory/features/mark-stock-discontinued.js";
 import { ProvisionStockItemCommandHandler } from "../src/modules/inventory/features/provision-stock-item.js";
@@ -763,6 +765,30 @@ describe(
       assert.deepEqual(await stored(fallback.id), beforeRegistered);
     });
 
+    it("users and supplier orders keep the total on an empty page in a single statement snapshot", async (t) => {
+      const db = new DbQueryExecutor(runtime.pool);
+      const read = t.mock.method(db, "query");
+      const users = new GetUsersQueryHandler(db);
+      const page = await users.handle({ page: 999999, role: "Admin" });
+      assert.ok(page.isSuccess);
+      assert.deepEqual(page.value.items, []);
+      assert.ok(page.value.totalCount > 0);
+      assert.equal(read.mock.callCount(), 1, "a second statement could see a different set of users");
+
+      const productId = await stockedProduct(1);
+      const supplier = `Snapshot-${newUuid()}`;
+      await expectStatus(201, "POST", "/api/inventory/purchase-orders", {
+        token: warehouseToken, body: { productId, supplier, quantity: 1 },
+      });
+      const orders = new GetPurchaseOrdersQueryHandler(db);
+      read.mock.resetCalls();
+      const result = await orders.handle({ page: 2, pageSize: 1, search: supplier });
+      assert.ok(result.isSuccess);
+      assert.deepEqual(result.value.items, []);
+      assert.equal(result.value.totalCount, 1);
+      assert.equal(read.mock.callCount(), 1, "a second statement could see a different set of supplier orders");
+    });
+
     it("supplier deliveries are idempotent and partial receipts survive cancellation", async () => {
       const path = "/api/inventory/purchase-orders";
       const token = warehouseToken;
@@ -817,6 +843,19 @@ describe(
       assert.equal(partial?.receivedQuantity, 3);
       const updated = await reqJson<{ quantityOnHand: number }>(runtime, "GET", `/api/inventory/stock/${item.productId}`);
       assert.equal(updated.data.quantityOnHand, item.quantityOnHand + 5);
+
+      await runtime.pool.query(
+        `UPDATE inventory.purchase_orders
+         SET created_at_utc='2026-02-12T12:30:10.123456Z', updated_at_utc='2026-02-12T12:31:10.456789Z'
+         WHERE id=$1`, [id],
+      );
+      const label = `PO-${id.slice(0, 8)}-${id.slice(-8)}`;
+      const precise = await reqJson<{ items: { id: string; createdAtUtc: string; updatedAtUtc: string }[] }>(
+        runtime, "GET", `${path}?search=${label}`, { token },
+      );
+      assert.deepEqual(precise.data.items.map(row => [row.id, row.createdAtUtc, row.updatedAtUtc]), [
+        [id, "2026-02-12T12:30:10.123456Z", "2026-02-12T12:31:10.456789Z"],
+      ]);
     });
 
     /** Publishes a product through the API and stocks it once Inventory has its stock item. */
@@ -1349,6 +1388,43 @@ describe(
         assert.equal((await list()).status, 403);
       } finally {
         await worker.shutdown();
+      }
+    });
+
+    it("two writers in one clock tick project the last committed profile in either delivery order", async () => {
+      const email = `tie-${newUuid()}@example.com`;
+      const registration = await reqJson<{ userId: string }>(runtime, "POST", "/api/users/register", {
+        body: { email, password: "Demo!User123", firstName: "Grace", lastName: "Hopper" },
+      });
+      const { userId } = registration.data;
+      const instant = new Date();
+      for (const firstName of ["First", "Second"]) {
+        const writer = new UpdateUserProfileCommandHandler({
+          db: new UsersDb(runtime.pool, new OutboxWakeupSignal()), clock: () => instant,
+        });
+        const result = await writer.handle({ userId, firstName, lastName: "Hopper" });
+        assert.ok(result.isSuccess);
+      }
+      await drainAsyncPipeline(runtime);
+      const { rows } = await runtime.pool.query<{ first: string; occurred_on_utc: Date }>(
+        `SELECT content->>'firstName' AS first, occurred_on_utc
+         FROM users.outbox_messages
+         WHERE type='UserProfileUpdatedDomainEvent.v1' AND content->>'userId'=$1
+         ORDER BY first`, [userId],
+      );
+      assert.deepEqual(rows.map(r => r.first), ["First", "Second"]);
+      const handler = createOrdersUserProfileUpdatedIntegrationEventHandler(new UpsertCustomerCommandHandler({
+        db: new OrdersDb(runtime.pool, new OutboxWakeupSignal()), clock: () => instant,
+      }));
+      for (const updates of [rows, rows.toReversed()]) {
+        await runtime.pool.query("DELETE FROM orders.customers WHERE id = $1", [userId]);
+        for (const { first, occurred_on_utc } of updates) {
+          await handler.handle(createUserProfileUpdatedIntegrationEvent({
+            id: newUuid(), userId, email, firstName: first, lastName: "Hopper", occurredOnUtc: occurred_on_utc,
+          }));
+        }
+        const stored = await runtime.pool.query("SELECT first_name FROM orders.customers WHERE id = $1", [userId]);
+        assert.deepEqual(stored.rows, [{ first_name: "Second" }]);
       }
     });
 
@@ -2120,6 +2196,14 @@ describe(
         body: { reason: "Too late" },
       });
 
+      // A different runtime can have recorded these transitions with sub-millisecond precision.
+      await runtime.pool.query(
+        "UPDATE shipments.shipments SET dispatched_at_utc = '2026-01-01T12:00:01.456789Z' WHERE id = $1", [shipment.id],
+      );
+      await runtime.pool.query(
+        "UPDATE orders.orders SET fulfilment_started_at_utc = '2026-01-01T12:00:00.123456Z' WHERE id = $1", [happyOrderId],
+      );
+
       // Confirm delivery -> Orders transitions to Delivered
       await expectStatus(204, "POST", `/api/shipments/${shipment.id}/deliver`, {
         token: warehouseToken,
@@ -2133,6 +2217,14 @@ describe(
         { token: buyerToken },
       );
       assert.equal(deliveredOrder.data.status, "Delivered");
+      const dispatch = await runtime.pool.query(
+        "SELECT dispatched_at_utc = '2026-01-01T12:00:01.456789Z' AS kept FROM shipments.shipments WHERE id = $1", [shipment.id],
+      );
+      const picking = await runtime.pool.query(
+        "SELECT fulfilment_started_at_utc = '2026-01-01T12:00:00.123456Z' AS kept FROM orders.orders WHERE id = $1", [happyOrderId],
+      );
+      assert.deepEqual(dispatch.rows, [{ kept: true }]);
+      assert.deepEqual(picking.rows, [{ kept: true }]);
 
       // 2) STOCK SHORTAGE COMPENSATION SAGA
       const shortageOrderRes = await reqJson<{ orderId: string }>(runtime, "POST", "/api/orders", {

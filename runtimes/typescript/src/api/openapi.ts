@@ -26,7 +26,7 @@ export function buildOpenApiDocument(routes: readonly MappedRoute[]): Record<str
       operationId: route.method.toLowerCase() + segments.map((s) => s.replace(/[{}]/g, "").replace(/(^|-)(\w)/g, (_, __, c: string) => c.toUpperCase())).join(""),
       tags: [tag],
       ...(params.length > 0 ? { parameters: params } : {}),
-      responses: { "200": { description: "Success" } },
+      responses: { "2XX": { description: "Success" } },
     };
   }
 

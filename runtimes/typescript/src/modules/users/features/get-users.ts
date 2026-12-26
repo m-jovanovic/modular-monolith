@@ -41,34 +41,25 @@ export class GetUsersQueryHandler {
       filters.push(`(CASE WHEN is_active THEN 'Active' ELSE 'Deactivated' END) = $${params.length}`);
     }
     const where = filters.length > 0 ? `WHERE ${filters.join(" AND ")}` : "";
-    const countRows = await this.db.query<{ total: number | string }>(
-      `SELECT COUNT(*)::int AS total FROM users.users ${where}`,
-      params,
-    );
-    const totalCount = Number(countRows[0]?.total ?? 0);
     const sql = `
-      SELECT
-        u.id,
-        u.email,
-        u.first_name,
-        u.last_name,
-        u.is_active,
-        u.created_at_utc,
-        ur.role_name
-      FROM (
+      SELECT t.total_count, u.*, ur.role_name
+      FROM (SELECT COUNT(*)::int AS total_count FROM users.users ${where}) t
+      LEFT JOIN (
         SELECT id, email, first_name, last_name, is_active, created_at_utc
         FROM users.users
         ${where}
         ORDER BY created_at_utc DESC, id DESC
         LIMIT $${params.length + 1} OFFSET $${params.length + 2}
-      ) u
+      ) u ON true
       LEFT JOIN users.user_roles ur ON ur.user_id = u.id
       ORDER BY u.created_at_utc DESC, u.id DESC
     `;
-    const rows = await this.db.query<UserFlatSqlRow>(sql, [...params, pageSize, offset]);
+    const rows = await this.db.query<UserFlatSqlRow & { total_count: number }>(sql, [...params, pageSize, offset]);
+    const totalCount = rows[0]!.total_count;
     const grouped = new Map<string, { head: UserFlatSqlRow; roles: Set<string> }>();
 
     for (const row of rows) {
+      if (row.id === null) continue; // The count row survives an empty page.
       let entry = grouped.get(row.id);
       if (!entry) {
         entry = { head: row, roles: new Set<string>() };
