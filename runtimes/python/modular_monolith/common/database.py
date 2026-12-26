@@ -18,7 +18,20 @@ from modular_monolith.common.telemetry import current_traceparent
 T = TypeVar("T")
 
 
+# A server or network that disappears sends no error, and by default Linux waits 15 minutes for an answer to what was
+# sent, or 2 hours when nothing was. The outbox and the event consumers would wait as long. The kernel asks the server
+# whether it is still there, so these limits do not end a slow query. Where TCP_USER_TIMEOUT does not exist, libpq
+# ignores it.
+_CLOSE_SILENT_CONNECTIONS = {
+    "keepalives_idle": 15,
+    "keepalives_interval": 5,
+    "keepalives_count": 3,
+    "tcp_user_timeout": 30_000,
+}
+
+
 def create_async_pool(dsn: str, max_size: int = 64) -> Any:
+    from psycopg.conninfo import conninfo_to_dict
     from psycopg.rows import dict_row
     from psycopg_pool import AsyncConnectionPool
 
@@ -38,7 +51,8 @@ def create_async_pool(dsn: str, max_size: int = 64) -> Any:
         # psycopg prepares a statement after five runs on a connection, and PostgreSQL's default
         # `plan_cache_mode` then keeps one cached plan for it instead of planning every call. The list
         # queries hold only the filters the caller set (see `where_clause`), so that plan fits every call.
-        kwargs={"autocommit": True, "row_factory": dict_row},
+        # Values in the connection string win.
+        kwargs={**_CLOSE_SILENT_CONNECTIONS, **conninfo_to_dict(dsn), "autocommit": True, "row_factory": dict_row},
         configure=configure,
     )
 

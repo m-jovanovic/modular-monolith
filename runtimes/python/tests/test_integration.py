@@ -7,6 +7,7 @@ import hashlib
 import itertools
 import json
 import os
+import socket
 import time
 import unittest
 from collections.abc import Callable
@@ -2081,6 +2082,26 @@ class FirstAdministratorTests(unittest.TestCase):
                 results = asyncio.run(_start_at_once(email))
                 self.assertEqual([False, False, True], sorted(r.value for r in results))
                 self.assertEqual(1, len(_admin_ids()))
+
+
+@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
+class SilentConnectionTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(hasattr(socket, "TCP_USER_TIMEOUT"), "Linux only")
+    async def test_a_connection_that_goes_silent_is_closed_unless_the_connection_string_says_otherwise(self) -> None:
+        from psycopg.conninfo import make_conninfo
+
+        from modular_monolith.common.database import create_async_pool
+
+        for dsn, idle, user_timeout in (
+            (TEST_DB_URL, 15, 30_000),
+            (make_conninfo(TEST_DB_URL, keepalives_idle=77, tcp_user_timeout=88_000), 77, 88_000),
+        ):
+            async with create_async_pool(dsn, 1) as pool, pool.connection() as conn:
+                with socket.socket(fileno=os.dup(conn.fileno())) as sock:
+                    self.assertEqual(idle, sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE))
+                    self.assertEqual(user_timeout, sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT))
+                # The application's own settings are not lost in the merge.
+                self.assertTrue(conn.autocommit)
 
 
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)

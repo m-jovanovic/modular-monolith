@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import type { PgPool, PgPoolClient } from "./database.js";
+import { type PgPool, type PgPoolClient, setSilenceLimit } from "./database.js";
 
 export interface ModuleSchemaRegistration {
   readonly moduleName: string;
@@ -87,6 +87,8 @@ async function applyMigration(
   nextNumber: number,
 ): Promise<void> {
   const client = await pool.connect();
+  // An index on a large table, or the wait for another instance's migration, can take minutes.
+  setSilenceLimit(client, 0);
   try {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [MIGRATION_LOCK_KEY]);
@@ -96,6 +98,7 @@ async function applyMigration(
     await client.query("ROLLBACK");
     throw err;
   } finally {
+    setSilenceLimit(client);
     client.release();
   }
 }
