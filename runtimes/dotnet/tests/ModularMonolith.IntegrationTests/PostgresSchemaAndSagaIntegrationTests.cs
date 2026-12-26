@@ -17,7 +17,6 @@ using ModularMonolith.Modules.Shipments.Contracts;
 using ModularMonolith.Modules.Shipments.Features.Shipments;
 using ModularMonolith.Modules.Users.Features.Authentication;
 using Npgsql;
-using Testcontainers.PostgreSql;
 using Testcontainers.RabbitMq;
 using Xunit;
 
@@ -25,12 +24,7 @@ namespace ModularMonolith.IntegrationTests;
 
 public sealed class ModularMonolithWebAppFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
-    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:18-alpine")
-        .WithDatabase("modular_monolith_integration_tests")
-        .WithUsername("modular_monolith_test")
-        .WithPassword("modular_monolith_test_pw")
-        .WithCommand("-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off")
-        .Build();
+    private readonly IsolatedPostgres _postgres = new(webFixture: true);
 
     // APP_TEST_EVENT_BUS=RabbitMq runs the whole suite over a real broker instead of in-memory channels.
     private readonly RabbitMqContainer? _rabbitMq = string.Equals(

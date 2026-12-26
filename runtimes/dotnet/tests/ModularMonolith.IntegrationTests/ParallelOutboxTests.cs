@@ -13,7 +13,6 @@ using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Inbox;
 using ModularMonolith.Common.Outbox;
 using Npgsql;
-using Testcontainers.PostgreSql;
 using Xunit;
 
 namespace ModularMonolith.IntegrationTests;
@@ -23,13 +22,11 @@ namespace ModularMonolith.IntegrationTests;
 /// PostgreSQL: several workers dispatch every message exactly once, and one worker with one consumer keeps the
 /// outbox order. A message that uses up its attempts is parked until an operator retries it.
 /// </summary>
-public sealed class ParallelOutboxTests : IAsyncLifetime
+public sealed class ParallelOutboxTests : IAsyncLifetime, IAsyncDisposable
 {
     private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(60);
 
-    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:18-alpine")
-        .WithCommand("-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off")
-        .Build();
+    private readonly IsolatedPostgres _postgres = new();
 
     public sealed class RelayDbContext(DbContextOptions<RelayDbContext> options) : DbContext(options)
     {
@@ -202,6 +199,8 @@ public sealed class ParallelOutboxTests : IAsyncLifetime
             return Task.CompletedTask;
         }
     }
+
+    ValueTask IAsyncDisposable.DisposeAsync() => new(DisposeAsync());
 
     public Task InitializeAsync() => _postgres.StartAsync();
 

@@ -10,7 +10,6 @@ using ModularMonolith.Common.EventBus;
 using ModularMonolith.Common.Inbox;
 using ModularMonolith.Common.Outbox;
 using Npgsql;
-using Testcontainers.PostgreSql;
 using Xunit;
 
 namespace ModularMonolith.IntegrationTests;
@@ -19,13 +18,11 @@ namespace ModularMonolith.IntegrationTests;
 /// Events that wait for a busy consumer are handled in one transaction, and that changes nothing else: each is
 /// still handled exactly once, in order, and one that fails takes no other event with it.
 /// </summary>
-public sealed class GroupedDeliveryTests : IAsyncLifetime
+public sealed class GroupedDeliveryTests : IAsyncLifetime, IAsyncDisposable
 {
     private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(60);
 
-    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:18-alpine")
-        .WithCommand("-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off")
-        .Build();
+    private readonly IsolatedPostgres _postgres = new();
 
     public sealed class LedgerDbContext(DbContextOptions<LedgerDbContext> options) : DbContext(options)
     {
@@ -71,6 +68,8 @@ public sealed class GroupedDeliveryTests : IAsyncLifetime
             }
         }
     }
+
+    ValueTask IAsyncDisposable.DisposeAsync() => new(DisposeAsync());
 
     public Task InitializeAsync() => _postgres.StartAsync();
 
