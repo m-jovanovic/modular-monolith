@@ -458,11 +458,8 @@ impl OutboxProcessor {
                 &[("context", self.context_name)],
             );
             let age = (Utc::now() - message.occurred_on_utc).as_seconds_f64();
-            let (attempts, retry_in_seconds) = next_attempt(
-                message.attempt_count,
-                age,
-                self.options.retry_delay_seconds,
-            );
+            let (attempts, retry_in_seconds) =
+                next_attempt(message.attempt_count, age, self.options.retry_delay_seconds);
             if attempts >= self.options.max_attempts {
                 crate::metrics::metrics().add(
                     crate::metrics::OUTBOX_PARKED,
