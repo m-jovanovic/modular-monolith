@@ -163,6 +163,58 @@ pub fn parse_pg_connect_options(raw: &str) -> Result<PgConnectOptions, String> {
     Ok(opts)
 }
 
+/// Makes the kernel close a database connection after about 30 s without a sign of life from the server, and returns
+/// how many connections it changed. A server or network that disappears sends no error, and by default Linux waits 15
+/// minutes for an answer to what was sent, or forever when nothing was. The outbox and the event consumers would wait
+/// as long. The kernel asks the server whether it is still there, so this does not end a slow query.
+///
+/// sqlx has no option for this and does not hand out its socket, so this looks for the sockets of this process that are
+/// connected to the database's port.
+#[cfg(target_os = "linux")]
+fn close_silent_connections(database_port: u16) -> std::io::Result<usize> {
+    use socket2::{SockRef, TcpKeepalive};
+    use std::os::fd::{BorrowedFd, RawFd};
+
+    let keepalive = TcpKeepalive::new()
+        .with_time(Duration::from_secs(15))
+        .with_interval(Duration::from_secs(5))
+        .with_retries(3);
+    let mut changed = 0;
+    let mut failure = None;
+    for entry in std::fs::read_dir("/proc/self/fd")?.flatten() {
+        let Some(fd) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<RawFd>().ok())
+        else {
+            continue;
+        };
+        // SAFETY: the descriptor is only asked for socket options and given some, never read, written, closed or
+        // kept. If its owner closes it meanwhile, the kernel answers with an error.
+        let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+        let socket = SockRef::from(&fd);
+        let peer = socket.peer_addr().ok().and_then(|peer| peer.as_socket());
+        if peer.is_some_and(|peer| peer.port() == database_port)
+            && matches!(socket.tcp_user_timeout(), Ok(None))
+        {
+            // Another connection that closes at this moment must not keep the new one from getting its limits.
+            match socket
+                .set_tcp_keepalive(&keepalive)
+                .and_then(|()| socket.set_tcp_user_timeout(Some(Duration::from_secs(30))))
+            {
+                Ok(()) => changed += 1,
+                Err(error) => failure = Some(error),
+            }
+        }
+    }
+    failure.map_or(Ok(changed), Err)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn close_silent_connections(_database_port: u16) -> std::io::Result<usize> {
+    Ok(0)
+}
+
 pub async fn create_pg_pool(connection_string: &str) -> Result<PgPool, String> {
     // Plans are left to PostgreSQL's default (`plan_cache_mode = auto`): after five runs a prepared
     // statement keeps one cached plan, unless plans made for each call's values are estimated to run
@@ -175,6 +227,7 @@ pub async fn create_pg_pool(connection_string: &str) -> Result<PgPool, String> {
         // one beyond this capacity (100 by default). The modules issue more statements than that, and a
         // closed statement costs a parse and an extra round trip the next time it runs.
         .statement_cache_capacity(256);
+    let database_port = options.get_port();
     PgPoolOptions::new()
         // All six runtimes cap their pool at 64 connections, so they offer PostgreSQL the same concurrency.
         .max_connections(64)
@@ -182,6 +235,12 @@ pub async fn create_pg_pool(connection_string: &str) -> Result<PgPool, String> {
         // a broken connection surfaces as an error on the first query instead.
         .test_before_acquire(false)
         .acquire_timeout(Duration::from_secs(15))
+        .after_connect(move |_, _| {
+            if let Err(error) = close_silent_connections(database_port) {
+                tracing::warn!(%error, "Could not limit how long a silent database connection stays open");
+            }
+            Box::pin(std::future::ready(Ok(())))
+        })
         .connect_with(options)
         .await
         .map_err(|e| format!("Failed to connect to PostgreSQL: {e}"))
@@ -430,6 +489,43 @@ mod tests {
             assert_eq!(opts.get_host(), "db.local");
         }
     }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn every_connection_of_the_pool_is_closed_when_the_server_goes_silent() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port();
+        let accepted = tokio::spawn(async move {
+            // Just enough of PostgreSQL to open a connection: no password, ready for a query.
+            let (mut client, _) = server.accept().await.unwrap();
+            let _startup = client.read(&mut [0; 1024]).await.unwrap();
+            client
+                .write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I")
+                .await
+                .unwrap();
+            (server, client)
+        });
+        let pool = create_pg_pool(&format!("postgres://u@127.0.0.1:{port}/d?sslmode=disable"))
+            .await
+            .unwrap();
+        let _server = accepted.await.unwrap();
+        assert_eq!(close_silent_connections(port).unwrap(), 0);
+
+        let connected = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let socket = socket2::SockRef::from(&connected);
+        assert_eq!(close_silent_connections(port ^ 1).unwrap(), 0);
+        assert_eq!(socket.tcp_user_timeout().unwrap(), None);
+        assert_eq!(close_silent_connections(port).unwrap(), 1);
+        assert_eq!(
+            socket.tcp_user_timeout().unwrap(),
+            Some(Duration::from_secs(30))
+        );
+        assert!(socket.keepalive().unwrap());
+        pool.close().await;
+    }
+
     #[tokio::test]
     async fn identifiers_wire_names_scope_and_wakeup_behave() {
         assert_eq!(
