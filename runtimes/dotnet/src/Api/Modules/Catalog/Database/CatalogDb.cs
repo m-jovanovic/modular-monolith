@@ -17,18 +17,6 @@ internal sealed class CatalogDb(DbSession session, ModuleOutbox<CatalogDbContext
             new { categoryId },
             cancellationToken);
 
-    public async Task<bool> CategorySlugExistsAsync(string slug, CancellationToken cancellationToken) =>
-        await session.ExecuteScalarAsync<bool>(
-            "SELECT EXISTS (SELECT 1 FROM catalog.categories WHERE slug = @slug)",
-            new { slug },
-            cancellationToken);
-
-    public async Task<bool> SkuExistsAsync(string sku, CancellationToken cancellationToken) =>
-        await session.ExecuteScalarAsync<bool>(
-            "SELECT EXISTS (SELECT 1 FROM catalog.products WHERE sku = @sku)",
-            new { sku },
-            cancellationToken);
-
     public Task InsertCategoryAsync(Category category, CancellationToken cancellationToken) =>
         session.ExecuteAsync(
             """

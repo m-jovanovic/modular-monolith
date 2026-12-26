@@ -28,13 +28,12 @@ func CreateUser(email, firstName, lastName, passwordHash string, initialRole Rol
 		return domain.Failure[*User](domain.NewProblem("Users.InvalidEmail", "Email is required."))
 	}
 	id := uuid.Must(uuid.NewV7())
-	hashCopy := passwordHash
 	u := &User{
 		ID:           id,
 		Email:        strings.ToLower(strings.TrimSpace(email)),
 		FirstName:    strings.TrimSpace(firstName),
 		LastName:     strings.TrimSpace(lastName),
-		PasswordHash: &hashCopy,
+		PasswordHash: &passwordHash,
 		IdentityID:   id.String(),
 		IsActive:     true,
 		CreatedAtUTC: createdAtUTC.UTC(),
@@ -66,22 +65,15 @@ func CreateUserFromExternalIdentity(identityID, email, firstName, lastName strin
 	return domain.Success(u)
 }
 
-func (u *User) LinkExternalIdentity(identityID string) {
-	if strings.TrimSpace(identityID) != "" {
-		u.IdentityID = strings.TrimSpace(identityID)
-	}
-}
-
-func (u *User) UpdateProfile(firstName, lastName string, now time.Time) domain.Result[struct{}] {
+func (u *User) UpdateProfile(firstName, lastName string, now time.Time) {
 	tf := strings.TrimSpace(firstName)
 	tl := strings.TrimSpace(lastName)
 	if u.FirstName == tf && u.LastName == tl {
-		return domain.SuccessUnit()
+		return
 	}
 	u.FirstName = tf
 	u.LastName = tl
 	u.Raise(NewUserProfileUpdatedDomainEvent(u.ID, u.Email, u.FirstName, u.LastName, now))
-	return domain.SuccessUnit()
 }
 
 // IsActiveAdministrator tells whether the user can sign in with the Admin role.

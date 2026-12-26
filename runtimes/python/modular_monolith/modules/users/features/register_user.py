@@ -7,11 +7,10 @@ from uuid import UUID
 
 from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
-from pydantic import ConfigDict
 
 from modular_monolith.common.auth import Argon2idPasswordHasher
 from modular_monolith.common.database import is_unique_violation
-from modular_monolith.common.domain import Error, Result
+from modular_monolith.common.domain import Result
 from modular_monolith.common.event_bus.events import EventBus
 from modular_monolith.common.kernel import AppException, Clock, Validator
 from modular_monolith.common.web import RequestModel, problem_response
@@ -40,14 +39,14 @@ class RegisterUserCommandHandler:
         return await self.handle_with_role(command, Role.CUSTOMER)
 
     async def handle_with_role(self, command: RegisterUserCommand, target_role: Role) -> Result[UUID]:
-        """Registers an account with the given role. Only the demo seeder and the first administrator use this;
-        it is not mapped to HTTP."""
+        """Registers an account with the given role. Only the demo seeder and the first administrator pass a role
+        other than Customer."""
         err = (
             Validator()
             .not_empty("Email", command.email)
-            .email("Email", command.email)
             .max_length("Email", command.email, 256)
             .max_length("Email", command.email.strip().lower(), 256)
+            .email("Email", command.email)
             .not_empty("Password", command.password)
             .min_length("Password", command.password, 8)
             .max_length("Password", command.password, 128)
@@ -112,7 +111,6 @@ class UserRegisteredDomainEventHandler:
 
 
 class RegisterUserRequest(RequestModel):
-    model_config = ConfigDict(populate_by_name=True)
     email: str = ""
     password: str = ""
     firstName: str = ""
@@ -122,13 +120,12 @@ class RegisterUserRequest(RequestModel):
 def register_register_user_endpoint(
     router: APIRouter,
     is_oidc_mode: bool,
-    local_register_disabled_error: Error,
     handler: Callable[[RegisterUserCommand], Awaitable[Result[UUID]]],
 ) -> None:
     @router.post("/api/users/register", status_code=201)
     async def register_user(body: RegisterUserRequest) -> Response:
         if is_oidc_mode:
-            return problem_response(local_register_disabled_error)
+            return problem_response(UserErrors.LOCAL_AUTH_DISABLED_REGISTER)
 
         res = await handler(
             RegisterUserCommand(

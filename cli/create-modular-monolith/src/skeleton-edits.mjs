@@ -144,7 +144,7 @@ export class Source {
         continue;
       }
       const attached = python ? /^\s*(?:@|#)/ : /^\s*(?:@|#\[|\/\/|\[[A-Z])/;
-      while (out.length > 0 && indentOf(out.at(-1)) === indent && attached.test(out.at(-1)) && out.at(-1).trim() !== "") {
+      while (out.length > 0 && indentOf(out.at(-1)) === indent && attached.test(out.at(-1))) {
         out.pop();
       }
       removed += 1;
@@ -152,7 +152,7 @@ export class Source {
       i = end;
     }
     if (removed < min) fail(this.rel, what);
-    this.text = lines.length === 0 ? "" : out.join("\n");
+    this.text = out.join("\n");
     return this;
   }
 
@@ -328,7 +328,6 @@ export function dropUnusedPythonImports(source) {
 export function createEditor(root) {
   const abs = (rel) => path.join(root, ...rel.split("/"));
   return {
-    exists: (rel) => fs.existsSync(abs(rel)),
     /** File names directly inside a folder, sorted; the folder must exist. */
     list(rel) {
       if (!fs.existsSync(abs(rel))) fail(rel, "the folder");
@@ -337,10 +336,6 @@ export function createEditor(root) {
     remove(rel) {
       if (!fs.existsSync(abs(rel))) fail(rel, "the path");
       fs.rmSync(abs(rel), { recursive: true, force: true });
-    },
-    write(rel, content) {
-      fs.mkdirSync(path.dirname(abs(rel)), { recursive: true });
-      fs.writeFileSync(abs(rel), content, "utf8");
     },
     edit(rel, fn) {
       if (!fs.existsSync(abs(rel))) fail(rel, "the file");

@@ -41,7 +41,7 @@ pub struct Product {
     pub status: ProductStatus,
     pub created_at_utc: DateTime<Utc>,
     pub updated_at_utc: DateTime<Utc>,
-    domain_events: Vec<DomainEventEnvelope>,
+    pub(crate) domain_events: Vec<DomainEventEnvelope>,
 }
 
 impl Product {
@@ -57,11 +57,6 @@ impl Product {
         created_at_utc: DateTime<Utc>,
     ) -> AppResult<Self> {
         let unit_price = round_unit_price(unit_price)?;
-        let resolved_currency = if currency.trim().is_empty() {
-            "USD".to_string()
-        } else {
-            currency.trim().to_ascii_uppercase()
-        };
         Ok(Self {
             id: Uuid::now_v7(),
             category_id,
@@ -69,43 +64,13 @@ impl Product {
             name: name.trim().to_string(),
             description: description.trim().to_string(),
             unit_price,
-            currency: resolved_currency,
-            weight_grams: weight_grams.max(1),
+            currency: currency.trim().to_ascii_uppercase(),
+            weight_grams,
             status: ProductStatus::Draft,
             created_at_utc,
             updated_at_utc: created_at_utc,
             domain_events: Vec::new(),
         })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn rehydrate(
-        id: Uuid,
-        category_id: Uuid,
-        sku: String,
-        name: String,
-        description: String,
-        unit_price: Decimal,
-        currency: String,
-        weight_grams: i32,
-        status: ProductStatus,
-        created_at_utc: DateTime<Utc>,
-        updated_at_utc: DateTime<Utc>,
-    ) -> Self {
-        Self {
-            id,
-            category_id,
-            sku,
-            name,
-            description,
-            unit_price,
-            currency,
-            weight_grams,
-            status,
-            created_at_utc,
-            updated_at_utc,
-            domain_events: Vec::new(),
-        }
     }
 
     pub fn publish(&mut self, utc_now: DateTime<Utc>) -> AppResult<()> {
@@ -114,9 +79,6 @@ impl Product {
         }
         if self.status == ProductStatus::Active {
             return Err(CatalogErrors::already_published());
-        }
-        if self.unit_price <= Decimal::ZERO {
-            return Err(CatalogErrors::non_positive_price());
         }
 
         self.status = ProductStatus::Active;
@@ -147,7 +109,7 @@ impl Product {
         }
         self.name = name.trim().to_string();
         self.description = description.trim().to_string();
-        self.weight_grams = weight_grams.max(1);
+        self.weight_grams = weight_grams;
         self.updated_at_utc = utc_now;
         Ok(())
     }
@@ -276,8 +238,7 @@ mod tests {
         );
         assert_eq!(ProductStatus::parse("Draft"), ProductStatus::Draft);
 
-        assert!(Category::create(" ", "Valid", "Desc", now).is_err());
-        let cat = Category::create(" Edge ", " Edge ", " Desc ", now).expect("category");
+        let cat = Category::create(" Edge ", " Edge ", " Desc ", now);
         assert_eq!(cat.slug, "edge");
 
         assert!(
@@ -291,13 +252,11 @@ mod tests {
             "Draft Item",
             "desc",
             Decimal::new(1000, 2),
-            "  ",
-            0,
+            "USD",
+            200,
             now,
         )
         .expect("draft");
-        assert_eq!(draft.currency, "USD");
-        assert_eq!(draft.weight_grams, 1);
 
         draft
             .update_details("Renamed", "Updated", 250, now)
@@ -316,25 +275,5 @@ mod tests {
         // Discontinuing a draft emits no event
         draft.discontinue(now).expect("discontinue draft");
         assert!(draft.take_domain_events().is_empty());
-
-        let mut rehydrated_zero = Product::rehydrate(
-            Uuid::now_v7(),
-            cat.id,
-            "ZERO".into(),
-            "Zero".into(),
-            "".into(),
-            Decimal::ZERO,
-            "USD".into(),
-            10,
-            ProductStatus::Draft,
-            now,
-            now,
-        );
-        assert!(rehydrated_zero.publish(now).is_err());
-
-        let _ = CatalogErrors::category_not_found(cat.id);
-        let _ = CatalogErrors::category_slug_exists();
-        let _ = CatalogErrors::product_not_found(draft.id);
-        let _ = CatalogErrors::duplicate_sku("SKU-1");
     }
 }

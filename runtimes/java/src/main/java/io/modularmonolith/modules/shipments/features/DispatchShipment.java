@@ -20,7 +20,6 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The DispatchShipment use case: its request types, handler, endpoint and event handlers. */
 public final class DispatchShipment {
     private DispatchShipment() {
     }
@@ -32,7 +31,7 @@ public final class DispatchShipment {
     }
 
     public static final class DispatchShipmentCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final ShipmentsDb uow;
 
         public DispatchShipmentCommandHandler(Clock clock, ShipmentsDb uow) {

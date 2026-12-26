@@ -15,7 +15,8 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 public final class ValidationSupport {
-    private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
+    /** One {@code @} that is neither first nor last, as .NET checks it. */
+    private static final Pattern EMAIL_PATTERN = Pattern.compile("[^@]+@[^@]+");
 
     private final List<DomainError> errors = new ArrayList<>();
     private final Set<String> failedFields = new HashSet<>();
@@ -55,30 +56,23 @@ public final class ValidationSupport {
         return this;
     }
 
+    /** Lengths count characters (code points), as PostgreSQL does. */
     public ValidationSupport maxLength(String field, String value, int max) {
-        return value == null ? this : checkLength(field, value.length(), max);
-    }
-
-    public ValidationSupport maxCodePoints(String field, String value, int max) {
-        return value == null ? this : checkLength(field, value.codePointCount(0, value.length()), max);
-    }
-
-    private ValidationSupport checkLength(String field, int length, int max) {
-        if (length > max) {
+        if (value != null && length(value) > max) {
             addError(field + ".MaxLength", "The length of '" + field + "' must be " + max + " characters or fewer.");
         }
         return this;
     }
 
     public ValidationSupport minLength(String field, String value, int min) {
-        if (value != null && value.length() < min) {
+        if (value != null && length(value) < min) {
             addError(field + ".MinLength", "The length of '" + field + "' must be at least " + min + " characters.");
         }
         return this;
     }
 
     public ValidationSupport exactLength(String field, String value, int length) {
-        if (value != null && value.length() != length) {
+        if (value != null && length(value) != length) {
             addError(field + ".Length", "'" + field + "' must be " + length + " characters in length.");
         }
         return this;
@@ -162,5 +156,9 @@ public final class ValidationSupport {
         return errors.isEmpty()
                 ? Optional.empty()
                 : Optional.of(new ValidationDomainError(errors));
+    }
+
+    private static int length(String value) {
+        return value.codePointCount(0, value.length());
     }
 }

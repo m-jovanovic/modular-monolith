@@ -119,10 +119,10 @@ class InventoryDb(ModuleDatabase):
             product_id=row["product_id"],
             sku=row["sku"],
             product_name=row["product_name"],
-            quantity_on_hand=int(row["quantity_on_hand"]),
-            quantity_reserved=int(row["quantity_reserved"]),
-            reorder_threshold=int(row["reorder_threshold"]),
-            is_discontinued=bool(row["is_discontinued"]),
+            quantity_on_hand=row["quantity_on_hand"],
+            quantity_reserved=row["quantity_reserved"],
+            reorder_threshold=row["reorder_threshold"],
+            is_discontinued=row["is_discontinued"],
             updated_at_utc=row["updated_at_utc"],
             row_version=str(row["row_version"]) if row.get("row_version") is not None else None,
         )
@@ -189,10 +189,9 @@ class InventoryDb(ModuleDatabase):
     async def get_by_product_ids_for_update(self, product_ids: Sequence[UUID]) -> dict[UUID, StockItem]:
         if not product_ids:
             return {}
-        ordered = sorted(product_ids)
         scope = self.require_scope()
         async with scope.conn.cursor() as cur:
-            await cur.execute(self._STOCK_SELECT_FOR_UPDATE, (ordered,))
+            await cur.execute(self._STOCK_SELECT_FOR_UPDATE, (list(product_ids),))
             rows = await cur.fetchall()
         result: dict[UUID, StockItem] = {}
         for row in rows:
@@ -217,7 +216,7 @@ class InventoryDb(ModuleDatabase):
                 product_id=lr["product_id"],
                 sku=lr["sku"],
                 product_name=lr["product_name"],
-                quantity=int(lr["quantity"]),
+                quantity=lr["quantity"],
             )
             for lr in line_rows
         ]
@@ -240,27 +239,21 @@ class InventoryDb(ModuleDatabase):
         return res
 
     def insert_stock_item(self, item: StockItem) -> None:
-        scope = self.require_scope()
-        scope.track(item)
-
-        async def _op(conn: Any) -> None:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    self._STOCK_INSERT_STOCK,
-                    (
-                        item.id,
-                        item.product_id,
-                        item.sku,
-                        item.product_name,
-                        item.quantity_on_hand,
-                        item.quantity_reserved,
-                        item.reorder_threshold,
-                        item.is_discontinued,
-                        item.updated_at_utc,
-                    ),
-                )
-
-        scope.stage(_op)
+        self.write(
+            self._STOCK_INSERT_STOCK,
+            (
+                item.id,
+                item.product_id,
+                item.sku,
+                item.product_name,
+                item.quantity_on_hand,
+                item.quantity_reserved,
+                item.reorder_threshold,
+                item.is_discontinued,
+                item.updated_at_utc,
+            ),
+            item,
+        )
 
     def update_stock_item(self, item: StockItem) -> None:
         scope = self.require_scope()
@@ -304,25 +297,19 @@ class InventoryDb(ModuleDatabase):
         scope.stage(_op)
 
     def insert_movement(self, movement: StockMovement) -> None:
-        scope = self.require_scope()
-
-        async def _op(conn: Any) -> None:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    self._STOCK_INSERT_MOVEMENT,
-                    (
-                        movement.id,
-                        movement.stock_item_id,
-                        movement.product_id,
-                        movement.sku,
-                        str(movement.movement_type),
-                        movement.quantity_delta,
-                        movement.reference,
-                        movement.occurred_at_utc,
-                    ),
-                )
-
-        scope.stage(_op)
+        self.write(
+            self._STOCK_INSERT_MOVEMENT,
+            (
+                movement.id,
+                movement.stock_item_id,
+                movement.product_id,
+                movement.sku,
+                str(movement.movement_type),
+                movement.quantity_delta,
+                movement.reference,
+                movement.occurred_at_utc,
+            ),
+        )
 
     def insert_reservation(self, reservation: StockReservation) -> None:
         scope = self.require_scope()
@@ -363,22 +350,16 @@ class InventoryDb(ModuleDatabase):
         scope.stage(_op)
 
     def update_reservation(self, reservation: StockReservation) -> None:
-        scope = self.require_scope()
-        scope.track(reservation)
-
-        async def _op(conn: Any) -> None:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    self._STOCK_UPDATE_RESERVATION,
-                    (
-                        str(reservation.status),
-                        reservation.rejection_reason,
-                        reservation.updated_at_utc,
-                        reservation.id,
-                    ),
-                )
-
-        scope.stage(_op)
+        self.write(
+            self._STOCK_UPDATE_RESERVATION,
+            (
+                str(reservation.status),
+                reservation.rejection_reason,
+                reservation.updated_at_utc,
+                reservation.id,
+            ),
+            reservation,
+        )
 
     async def insert_purchase_order(self, order: PurchaseOrder) -> None:
         async with self.require_scope().conn.cursor() as cur:

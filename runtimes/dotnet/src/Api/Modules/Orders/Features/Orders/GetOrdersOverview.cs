@@ -1,9 +1,6 @@
 using System.Data.Common;
 using System.Security.Claims;
 using Dapper;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;

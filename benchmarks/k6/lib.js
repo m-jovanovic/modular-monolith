@@ -11,14 +11,6 @@ export function headers(token, extra) {
   return h;
 }
 
-export function uuid() {
-  // RFC 4122 v4 from Math.random; only used for idempotency keys and unique emails.
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0;
-    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
-  });
-}
-
 export function pick(list) {
   return list[Math.floor(Math.random() * list.length)];
 }
@@ -39,8 +31,8 @@ export function mulberry32(seed) {
   };
 }
 
-export function login(email, password, params) {
-  const res = http.post(`${BASE_URL}/api/users/login`, JSON.stringify({ email, password }), Object.assign({ headers: headers() }, params || {}));
+export function login(email, password) {
+  const res = http.post(`${BASE_URL}/api/users/login`, JSON.stringify({ email, password }), { headers: headers() });
   if (res.status !== 200) {
     throw new Error(`login ${email} failed: ${res.status} ${res.body}`);
   }
@@ -48,8 +40,7 @@ export function login(email, password, params) {
 }
 
 export function mustStatus(res, expected, what) {
-  const ok = Array.isArray(expected) ? expected.includes(res.status) : res.status === expected;
-  if (!ok) {
+  if (res.status !== expected) {
     throw new Error(`${what} returned ${res.status}: ${String(res.body).slice(0, 300)}`);
   }
   return res;

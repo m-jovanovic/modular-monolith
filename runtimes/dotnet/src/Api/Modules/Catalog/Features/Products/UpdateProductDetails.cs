@@ -1,7 +1,4 @@
 using FluentValidation;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
@@ -46,8 +43,8 @@ internal sealed class UpdateProductDetailsCommandValidator : AbstractValidator<U
     public UpdateProductDetailsCommandValidator()
     {
         RuleFor(c => c.ProductId).NotEmpty();
-        RuleFor(c => c.Name).NotEmpty().MaximumLength(200);
-        RuleFor(c => c.Description).MaximumLength(2000);
+        RuleFor(c => c.Name).NotEmpty().MaxCodePoints(200);
+        RuleFor(c => c.Description).MaxCodePoints(2000);
         RuleFor(c => c.WeightGrams).GreaterThan(0);
     }
 }

@@ -36,7 +36,7 @@ func TestMoneyJSONReadsNumbersExactlyAndRejectsOtherTypes(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"price": -0.5}`), &body); err != nil || body.Price.String() != "-0.50" {
 		t.Fatalf("negative number: %v %s", err, body.Price)
 	}
-	for _, bad := range []string{`{"price": "12.34"}`, `{"price": true}`, `{"price": {}}`, `{"price": 1e}`} {
+	for _, bad := range []string{`{"price": "ten"}`, `{"price": ""}`, `{"price": true}`, `{"price": {}}`, `{"price": 1e}`} {
 		if err := json.Unmarshal([]byte(bad), &body); err == nil {
 			t.Fatalf("%s should be rejected", bad)
 		}
@@ -48,6 +48,9 @@ func TestMoneyJSONReadsNumbersExactlyAndRejectsOtherTypes(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(`{"price": 1.5e2}`), &body); err != nil || body.Price.String() != "150.00" {
 		t.Fatalf("1.5e2 = %s, %v", body.Price, err)
+	}
+	if err := json.Unmarshal([]byte(`{"price": "4999.00"}`), &body); err != nil || body.Price.String() != "4999.00" {
+		t.Fatalf("an event amount written as text = %s, %v", body.Price, err)
 	}
 	var direct domain.Money
 	if err := direct.UnmarshalJSON([]byte("-")); err == nil {

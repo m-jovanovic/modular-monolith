@@ -230,7 +230,7 @@ public final class RabbitMqEventBus implements IEventBus {
             byte[] body = mapper.writeValueAsString(event).getBytes(StandardCharsets.UTF_8);
             Channel channel = borrowPublishChannel();
             try {
-                channel.basicPublish(options.exchange(), topic, true, properties, body);
+                channel.basicPublish(options.exchange(), topic, properties, body);
                 channel.waitForConfirmsOrDie(CONNECT_WAIT_MS);
                 idlePublishChannels.offer(channel);
             } catch (IOException | TimeoutException | InterruptedException | RuntimeException ex) {

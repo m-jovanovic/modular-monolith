@@ -18,7 +18,6 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 
-/** The ReleaseOrderStock use case: its request types, handler, endpoint and event handlers. */
 public final class ReleaseOrderStock {
     private ReleaseOrderStock() {
     }
@@ -49,7 +48,7 @@ public final class ReleaseOrderStock {
     }
 
     public static final class ReleaseOrderStockCommandHandler {
-                private final Clock clock;
+        private final Clock clock;
         private final InventoryDb uow;
 
         public ReleaseOrderStockCommandHandler(Clock clock, InventoryDb uow) {
@@ -68,9 +67,7 @@ public final class ReleaseOrderStock {
                 Instant now = clock.utcNow();
                 List<UUID> ids = resv.lines().stream().map(StockReservation.ReservationLine::productId).distinct().sorted().toList();
                 Map<UUID, StockItem> locked = uow.getByProductIdsForUpdate(ids);
-                if (!resv.markReleased(now)) {
-                    return Result.success();
-                }
+                resv.markReleased(now);
                 List<StockMovement> movements = new ArrayList<>(resv.lines().size());
                 for (StockReservation.ReservationLine line : resv.lines()) {
                     StockItem item = locked.get(line.productId());

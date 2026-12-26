@@ -40,8 +40,7 @@ public final class CancelShipmentByOrder {
 
         public Result<Void> handle(CancelShipmentByOrderCommand cmd) {
             return uow.inTransaction(() -> {
-                uow.lockOrder(cmd.orderId());
-                if (uow.isCancelled(cmd.orderId())) {
+                if (uow.lockOrderAndGetState(cmd.orderId()).cancelled()) {
                     return Result.success();
                 }
                 Optional<Shipment> shipment = uow.getByOrderForUpdate(cmd.orderId());

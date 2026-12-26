@@ -24,15 +24,11 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The CancelOrder use case: its request types, handler, endpoint and event handlers. */
 public final class CancelOrder {
     private CancelOrder() {
     }
 
     public static record CancelOrderCommand(UUID orderId, String reason, UUID customerId) {
-        public CancelOrderCommand(UUID orderId, String reason) {
-            this(orderId, reason, null);
-        }
     }
 
     public static final class CancelOrderCommandHandler {
@@ -44,10 +40,9 @@ public final class CancelOrder {
             this.uow = uow;
         }
         public Result<Void> handle(CancelOrderCommand cmd) {
-            String reason = cmd.reason() != null ? cmd.reason() : "Cancelled via API";
             Optional<ValidationDomainError> err = ValidationSupport.create()
                     .notEmptyUuid("OrderId", cmd.orderId())
-                    .maxLength("Reason", reason, 500)
+                    .maxLength("Reason", cmd.reason(), 500)
                     .build();
             if (err.isPresent()) {
                 return Result.failure(err.get());
@@ -58,7 +53,7 @@ public final class CancelOrder {
                     return Result.failure(OrderErrors.notFound(cmd.orderId()));
                 }
                 Order order = opt.get();
-                Result<Void> res = order.cancel(reason, clock.utcNow());
+                Result<Void> res = order.cancel(cmd.reason(), clock.utcNow());
                 if (res.isFailure()) {
                     return res;
                 }
@@ -102,7 +97,7 @@ public final class CancelOrder {
         @RequirePermission("orders:create")
         public ResponseEntity<Object> cancel(
                 HttpServletRequest req, @PathVariable UUID id, @RequestBody(required = false) CancelPayload payload) {
-        IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
+            IPermissionService.AuthenticatedUser caller = AppAuthContext.currentUser(req);
             String reason = payload != null && payload.reason() != null ? payload.reason() : "Cancelled via API";
             return ApiResults.noContent(cancelOrderHandler.handle(new CancelOrderCommand(
                     id, reason, caller.permissions().contains("orders:manage") ? null : caller.userId())));

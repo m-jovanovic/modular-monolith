@@ -74,14 +74,7 @@ foreach (string reportPath in coberturaFiles)
 
                 long hits = long.TryParse(line.Attribute("hits")?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long h) ? h : 0;
                 var key = (filename, lineNumber);
-                if (lineMap.TryGetValue(key, out bool alreadyCovered))
-                {
-                    lineMap[key] = alreadyCovered || hits > 0;
-                }
-                else
-                {
-                    lineMap[key] = hits > 0;
-                }
+                lineMap[key] = lineMap.GetValueOrDefault(key) || hits > 0;
             }
         }
     }

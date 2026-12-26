@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from decimal import Decimal
 from uuid import UUID
 
 from modular_monolith.common.database import PostgresQueryExecutor
@@ -25,11 +24,11 @@ class CatalogPublicApiService:
         return {
             r["id"]: ProductSnapshot(
                 product_id=r["id"],
-                sku=str(r["sku"]),
-                name=str(r["name"]),
-                unit_price=Decimal(str(r["unit_price"])),
-                currency=str(r["currency"]),
-                weight_grams=int(r["weight_grams"]),
+                sku=r["sku"],
+                name=r["name"],
+                unit_price=r["unit_price"],
+                currency=r["currency"],
+                weight_grams=r["weight_grams"],
             )
             for r in rows
         }

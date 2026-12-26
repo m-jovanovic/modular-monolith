@@ -91,7 +91,6 @@ func New(
 	}
 }
 
-// MapEndpoints registers the orders HTTP endpoints.
 func (m *Module) MapEndpoints(mux *web.Router, guard *auth.Guard) {
 	mux.Handle("POST /api/orders", guard.RequirePermission(features.PermOrdersCreate, features.PlaceOrderEndpoint(m.placeOrder)))
 	mux.Handle("GET /api/orders", guard.RequirePermission(features.PermOrdersRead, features.GetOrdersEndpoint(m.getOrders)))

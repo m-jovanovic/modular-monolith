@@ -10,7 +10,6 @@ export type PgPool = pg.Pool;
 export type PgPoolClient = pg.PoolClient;
 
 export interface SchemaTransactionContext {
-  readonly schemaName: string;
   readonly client: PgPoolClient;
   onAfterCommit(callback: () => void): void;
 }
@@ -65,7 +64,11 @@ export function createPgPool(
 ): PgPool {
   const shared = { max, idleTimeoutMillis: 30_000, connectionTimeoutMillis: DATABASE_CONNECTION_TIMEOUT_MS };
   const pool = options.connectionString
-    ? new Pool({ connectionString: options.connectionString, ...shared })
+    ? new Pool({
+        connectionString: options.connectionString,
+        ...(options.sslMode && { ssl: pgSslOptions(options.sslMode) }),
+        ...shared,
+      })
     : new Pool({
         host: options.host ?? "localhost",
         port: options.port ?? 5432,
@@ -211,10 +214,6 @@ export class DbQueryExecutor {
   }
 }
 
-export function getActiveSchemaTransaction(schemaName: string): SchemaTransactionContext | undefined {
-  return txStorage.getStore()?.get(schemaName);
-}
-
 export async function runInSchemaTransaction<T>(
   pool: PgPool,
   schemaName: string,
@@ -229,7 +228,6 @@ export async function runInSchemaTransaction<T>(
   const client = await pool.connect();
   const afterCommitCallbacks: Array<() => void> = [];
   const txContext: SchemaTransactionContext = {
-    schemaName,
     client,
     onAfterCommit(callback: () => void): void {
       afterCommitCallbacks.push(callback);

@@ -9,23 +9,6 @@ export interface ShipmentDispatchedIntegrationEvent extends IIntegrationEvent {
   readonly trackingCode: string;
 }
 
-export function createShipmentDispatchedIntegrationEvent(params: {
-  id: string;
-  occurredOnUtc: Date;
-  shipmentId: string;
-  shipmentNumber: string;
-  orderId: string;
-  carrier: string;
-  trackingCode: string;
-}): ShipmentDispatchedIntegrationEvent {
-  return {
-    id: params.id,
-    eventTypeName: "ShipmentDispatchedIntegrationEvent",
-    occurredOnUtc: params.occurredOnUtc,
-    shipmentId: params.shipmentId,
-    shipmentNumber: params.shipmentNumber,
-    orderId: params.orderId,
-    carrier: params.carrier,
-    trackingCode: params.trackingCode,
-  };
+export function createShipmentDispatchedIntegrationEvent(params: Omit<ShipmentDispatchedIntegrationEvent, "eventTypeName">): ShipmentDispatchedIntegrationEvent {
+  return { ...params, eventTypeName: "ShipmentDispatchedIntegrationEvent" };
 }

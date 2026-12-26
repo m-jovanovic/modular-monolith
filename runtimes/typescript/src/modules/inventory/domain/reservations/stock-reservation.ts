@@ -173,10 +173,7 @@ export class StockReservation extends Entity {
   }
 
   public static rehydrate(props: StockReservationProps): StockReservation {
-    return new StockReservation({
-      ...props,
-      lines: [...props.lines],
-    });
+    return new StockReservation(props);
   }
 
   public markReleased(utcNow: Date): boolean {

@@ -74,12 +74,10 @@ export function createSystemRouter(deps: {
   const router = new Hono<AppHttpEnv>();
 
   router.get("/health", (c) => {
-    const start = performance.now();
-    const durationMs = Math.round((performance.now() - start) * 100) / 100;
     return c.json(
       {
         status: "Healthy",
-        totalDurationMs: durationMs,
+        totalDurationMs: 0,
         checks: [],
       },
       200,

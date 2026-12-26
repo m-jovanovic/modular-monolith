@@ -1,11 +1,11 @@
 import { ShipmentsDb } from "../database/shipments-db.js";
-import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
-import { type IEventBus } from "../../../common/event-bus/events.js";
+import { type Clock, type DomainEventHandler, Validator } from "../../../common/kernel.js";
+import { type IEventBus, publishAs } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { type ShipmentDeliveredDomainEvent } from "../domain/index.js";
 import { createShipmentDeliveredIntegrationEvent } from "../contracts/shipment-delivered-integration-event.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, noContent, requirePermission, uuidParam } from "../../../common/web/api-results.js";
 import { SHIPMENTS_MANAGE_PERMISSION } from "./permissions.js";
 
 export interface ConfirmShipmentDeliveryCommand {
@@ -36,25 +36,17 @@ export class ConfirmShipmentDeliveryCommandHandler {
   }
 }
 
-export function createShipmentDeliveredDomainEventHandler(deps: {
-  eventBus: IEventBus;
-}): DomainEventHandler<ShipmentDeliveredDomainEvent> {
-  return {
-    handlerName: "Shipments.ShipmentDeliveredDomainEventHandler",
-    eventType: "Shipments.ShipmentDeliveredDomainEvent",
-    async handle(domainEvent: ShipmentDeliveredDomainEvent): Promise<void> {
-      await deps.eventBus.publish(
-        createShipmentDeliveredIntegrationEvent({
-          id: domainEvent.id,
-          occurredOnUtc: domainEvent.occurredOnUtc,
-          shipmentId: domainEvent.shipmentId,
-          shipmentNumber: domainEvent.shipmentNumber,
-          orderId: domainEvent.orderId,
-          deliveredAtUtc: domainEvent.deliveredAtUtc,
-        }),
-      );
-    },
-  };
+export function createShipmentDeliveredDomainEventHandler(deps: { eventBus: IEventBus }): DomainEventHandler<ShipmentDeliveredDomainEvent> {
+  return publishAs(deps.eventBus, "Shipments.ShipmentDeliveredDomainEvent", (domainEvent) =>
+    createShipmentDeliveredIntegrationEvent({
+      id: domainEvent.id,
+      occurredOnUtc: domainEvent.occurredOnUtc,
+      shipmentId: domainEvent.shipmentId,
+      shipmentNumber: domainEvent.shipmentNumber,
+      orderId: domainEvent.orderId,
+      deliveredAtUtc: domainEvent.deliveredAtUtc,
+    }),
+  );
 }
 
 export function registerConfirmShipmentDeliveryEndpoint(
@@ -66,16 +58,11 @@ export function registerConfirmShipmentDeliveryEndpoint(
   router.post(
     "/api/shipments/:id/deliver",
     requirePermission(SHIPMENTS_MANAGE_PERMISSION),
+    uuidParam("id"),
     async (c) => {
       const id = c.req.param("id");
-      if (!isValidUuid(id)) {
-        return c.body(null, 404);
-      }
       const result = await deps.confirmDeliveryHandler.handle({ shipmentId: id });
-      if (result.isFailure) {
-        return resultProblemResponse(c, result);
-      }
-      return c.body(null, 204);
+      return noContent(c, result);
     },
   );
 }

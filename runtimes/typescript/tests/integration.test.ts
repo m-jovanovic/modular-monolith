@@ -52,6 +52,17 @@ const TEST_TRANSPORT_ENV: Record<string, string> = {
   RateLimiting__AuthPermitLimit: "10000",
 };
 
+/** Counts the due outbox messages, including one a background worker holds locked, which processBatch() skips. */
+async function countDueOutboxMessages(runtime: AppRuntimeInstance): Promise<number> {
+  const { rows } = await runtime.pool.query<{ due: number }>(
+    `SELECT COUNT(*)::int AS due FROM (${["users", "catalog", "inventory", "orders", "shipments"]
+      .map((schema) => `SELECT processed_on_utc, attempt_count, next_attempt_on_utc FROM ${schema}.outbox_messages`)
+      .join(" UNION ALL ")}) AS m
+     WHERE processed_on_utc IS NULL AND attempt_count < 10 AND (next_attempt_on_utc IS NULL OR next_attempt_on_utc <= now())`,
+  );
+  return rows[0]!.due;
+}
+
 async function drainAsyncPipeline(runtime: AppRuntimeInstance, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let consecutiveIdle = 0;
@@ -62,7 +73,7 @@ async function drainAsyncPipeline(runtime: AppRuntimeInstance, timeoutMs = 10_00
       processed += await processor.processBatch();
     }
     const busIdle = await runtime.eventBusDiagnostics.waitForIdle(100);
-    if (processed === 0 && busIdle) {
+    if (processed === 0 && busIdle && (await countDueOutboxMessages(runtime)) === 0) {
       consecutiveIdle += 1;
       if (consecutiveIdle >= 2) {
         return;
@@ -588,6 +599,47 @@ describe(
       assert.equal(restock.status, 400);
     });
 
+    it("answers 404 for a path id with a space before or after it", async () => {
+      const productId = await stockedProduct(1);
+      assert.equal((await reqJson(runtime, "GET", `/api/catalog/products/${productId}`)).status, 200);
+      for (const id of [`%20${productId}`, `${productId}%20`]) {
+        for (const path of [`/api/catalog/products/${id}`, `/api/inventory/stock/${id}`, `/api/orders/${id}`]) {
+          assert.equal((await reqJson(runtime, "GET", path, { token: adminToken })).status, 404, path);
+        }
+      }
+    });
+
+    it("publishes product and order prices exactly, beyond the precision of a double", async (t) => {
+      const publish = t.mock.method(runtime.eventBus, "publish");
+      const suffix = newUuid().slice(-12);
+      const category = await reqJson<{ categoryId: string }>(runtime, "POST", "/api/catalog/categories", {
+        token: catalogToken, body: { slug: `exact-${suffix}`, name: "Exact" },
+      });
+      const product = await reqJson<{ productId: string }>(runtime, "POST", "/api/catalog/products", {
+        token: catalogToken,
+        rawBody: `{"categoryId":"${category.data.categoryId}","sku":"EXC-${suffix.toUpperCase()}","name":"Exact",
+          "unitPrice":90071992547409.93,"currency":"USD","weightGrams":100,"publishImmediately":true}`,
+      });
+      assert.equal(product.status, 201);
+      await drainAsyncPipeline(runtime);
+      await stockProduct(runtime, warehouseToken, product.data.productId, 1, 0);
+      const order = await reqJson<{ orderId: string }>(runtime, "POST", "/api/orders", {
+        token: buyerToken,
+        body: {
+          shippingStreet: "1 Main", shippingCity: "Austin", shippingCountry: "USA", shippingPostalCode: "78701",
+          items: [{ productId: product.data.productId, quantity: 1 }],
+        },
+      });
+      assert.equal(order.status, 201);
+      await drainAsyncPipeline(runtime);
+
+      const published = publish.mock.calls.map((call) => call.arguments[0] as IIntegrationEvent);
+      for (const name of ["ProductPublishedIntegrationEvent", "OrderPlacedIntegrationEvent"]) {
+        const event = published.find((e) => e.eventTypeName === name && JSON.stringify(e).includes(product.data.productId));
+        assert.match(JSON.stringify(event), /"unitPrice":90071992547409\.93[,}]/, name);
+      }
+    });
+
     it("bounds only the fallback profile when a long recipient orders before registration arrives", async () => {
       const customerId = newUuid();
       const productId = newUuid();
@@ -813,8 +865,8 @@ describe(
         token, body: { productId, supplier: "Northline", quantity: 5 },
       });
       const id = (await create()).data.purchaseOrderId;
-      const receive = () => reqJson<{ title: string }>(runtime, "POST", `${path}/${id}/receive`, {
-        token, body: { quantity: 5, receiptReference: "R1" },
+      const receive = (quantity = 5) => reqJson<{ title: string }>(runtime, "POST", `${path}/${id}/receive`, {
+        token, body: { quantity, receiptReference: "R1" },
       });
       const setOnHand = (quantity: number) =>
         runtime.pool.query("UPDATE inventory.stock_items SET quantity_on_hand = $2 WHERE product_id = $1::uuid", [productId, quantity]);
@@ -827,7 +879,7 @@ describe(
 
       assert.equal((await reqJson(runtime, "POST", `/api/catalog/products/${productId}/discontinue`, { token: catalogToken })).status, 204);
       await drainAsyncPipeline(runtime);
-      for (const refused of [await receive(), await create()]) {
+      for (const refused of [await receive(), await receive(6), await create()]) {
         assert.deepEqual([refused.status, refused.data.title], [409, "Inventory.ProductDiscontinued"]);
       }
 
@@ -947,6 +999,18 @@ describe(
       const pick = () => db.changeShipment(id, (shipment) => shipment.startPicking(new Date()));
       const results = await Promise.all([pick(), pick()]);
       assert.deepEqual(results.map((r) => (r.isFailure ? r.error.code : "changed")).sort(), ["Shipments.ChangedConcurrently", "changed"]);
+    });
+
+    it("query text PostgreSQL cannot store is a 400, and a bare percent sign is ordinary text", async () => {
+      for (const [path, token] of [
+        ["/api/catalog/products?search=", undefined], ["/api/orders?status=", buyerToken], ["/api/shipments?status=", buyerToken],
+      ] as const) {
+        for (const text of ["%00", "%FF", "%ED%A0%80"]) {
+          const res = await reqJson<{ title: string; errors: { code: string }[] }>(runtime, "GET", path + text, { token });
+          assert.deepEqual([res.status, res.data.title, res.data.errors?.[0]?.code], [400, "General.Validation", "Request.InvalidJson"], path + text);
+        }
+        assert.equal((await reqJson(runtime, "GET", `${path}100%`, { token })).status, 200);
+      }
     });
 
     it("an unexpected error answers with a 500 problem that says nothing about it", async (t) => {
@@ -1913,7 +1977,17 @@ describe(
       );
       assert.equal(provisioned.data.quantityOnHand, 0);
       assert.equal(provisioned.data.reorderThreshold, 0);
+      const lowStockIds = async (): Promise<string[]> => {
+        const res = await reqJson<{ items: Array<{ productId: string; isLowStock: boolean }> }>(
+          runtime, "GET", "/api/inventory/stock?lowStockOnly=true&pageSize=100",
+        );
+        assert.equal(res.status, 200);
+        assert.ok(res.data.items.every((s) => s.isLowStock));
+        return res.data.items.map((s) => s.productId);
+      };
+      assert.ok((await lowStockIds()).includes(productId));
       await stockProduct(runtime, warehouseToken, productId, 10, 3);
+      assert.ok(!(await lowStockIds()).includes(productId));
 
       const allStock = await reqJson<{ items: Array<{ productId: string }>; totalCount: number }>(
         runtime,
@@ -1922,14 +1996,6 @@ describe(
       );
       assert.equal(allStock.status, 200);
       assert.ok(allStock.data.items.some((s) => s.productId === productId));
-
-      const lowStock = await reqJson<{ items: Array<{ isLowStock: boolean }> }>(
-        runtime,
-        "GET",
-        "/api/inventory/stock?lowStockOnly=true",
-      );
-      assert.equal(lowStock.status, 200);
-      assert.ok(lowStock.data.items.every((s) => s.isLowStock));
 
       assert.equal((await reqJson(runtime, "GET", "/api/inventory/stock/bad-uuid")).status, 404);
       assert.equal((await reqJson(runtime, "GET", `/api/inventory/stock/${newUuid()}`)).status, 404);
@@ -2943,7 +3009,7 @@ describe(
           assert.equal(me.data.id, firstRequests[0]!.data.id);
         }
 
-        // Place an order immediately BEFORE outbox syncs orders.customers -> exercises fallback customer creation!
+        // A new external user can order at once, whether or not the registration has reached orders.customers yet.
         const activeProducts = await reqJson<{ items: Array<{ id: string }> }>(
           oidcRuntime,
           "GET",
@@ -3069,11 +3135,15 @@ describe(
 
         await assert.rejects(
           () =>
-            runInSchemaTransaction(oidcRuntime.pool, "orders", async () => {
+            runInSchemaTransaction(oidcRuntime.pool, "orders", async (tx) => {
+              const deleted = await tx.client.query("DELETE FROM orders.orders WHERE id = $1", [fallbackOrder.data.orderId]);
+              assert.equal(deleted.rowCount, 1);
               throw new Error("force-rollback");
             }),
           /force-rollback/,
         );
+        const kept = await oidcRuntime.pool.query("SELECT 1 FROM orders.orders WHERE id = $1", [fallbackOrder.data.orderId]);
+        assert.equal(kept.rowCount, 1, "A failed transaction must undo its writes");
 
         // Host/port createPgPool path
         const parsedUrl = new URL(TEST_DATABASE_URL);

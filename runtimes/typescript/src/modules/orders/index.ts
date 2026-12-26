@@ -2,13 +2,12 @@ import { Money } from "../../common/domain/index.js";
 import { OrdersDb } from "./database/orders-db.js";
 import { Hono } from "hono";
 import type { Clock, DomainEventHandler } from "../../common/kernel.js";
-import type { DbQueryExecutor } from "../../common/database.js";
+import type { DbQueryExecutor, PgPool } from "../../common/database.js";
 import type { IEventBus } from "../../common/event-bus/events.js";
 import type { EventBusSubscriptions } from "../../common/event-bus/subscriptions.js";
 import { subscribeIdempotent } from "../../common/inbox/inbox.js";
 import { ModuleOutboxProcessor, type OutboxActivityTracker, type OutboxOptions, OutboxSerializerRegistry, OutboxWakeupSignal } from "../../common/outbox/outbox.js";
 import { type ModuleSchemaRegistry } from "../../common/migration.js";
-import { type PgPool } from "../../common/database.js";
 import type { AppHttpEnv } from "../../common/web/api-results.js";
 import type { ICatalogPublicApi } from "../catalog/contracts/index.js";
 import { CancelOrderCommandHandler, createOrderCancelledDomainEventHandler, registerCancelOrderEndpoint } from "./features/cancel-order.js";
@@ -138,13 +137,12 @@ export function registerOrdersModule(deps: {
     confirmOrderCancellationHandler,
   });
 
-  const router = createOrdersRouter({
-    placeOrderHandler,
-    getOrdersHandler,
-    getOrderByIdHandler,
-    getOrdersOverviewHandler,
-    cancelOrderHandler,
-  });
+  const router = new Hono<AppHttpEnv>();
+  registerPlaceOrderEndpoint(router, { placeOrderHandler });
+  registerGetOrdersEndpoint(router, { getOrdersHandler });
+  registerGetOrdersOverviewEndpoint(router, { getOrdersOverviewHandler });
+  registerGetOrderByIdEndpoint(router, { getOrderByIdHandler });
+  registerCancelOrderEndpoint(router, { cancelOrderHandler });
 
   return {
     router,
@@ -174,7 +172,7 @@ export function createOrdersOutboxSerializer(): OutboxSerializerRegistry {
       sku: String(i.sku),
       productName: String(i.productName),
       quantity: Number(i.quantity),
-      unitPrice: Money.of(Number(i.unitPrice)),
+      unitPrice: Money.of(i.unitPrice),
     })),
   }));
   serializer.register("Orders.OrderCancelledDomainEvent", (raw) => ({
@@ -263,24 +261,4 @@ export function registerOrdersInboxSubscriptions(deps: {
     name: "orders.shipment-delivered",
     handler: createOrdersShipmentDeliveredIntegrationEventHandler(deps.markOrderDeliveredHandler),
   });
-}
-
-export interface OrdersEndpointsDeps {
-  readonly placeOrderHandler: PlaceOrderCommandHandler;
-  readonly getOrdersHandler: GetOrdersQueryHandler;
-  readonly getOrderByIdHandler: GetOrderByIdQueryHandler;
-  readonly getOrdersOverviewHandler: GetOrdersOverviewQueryHandler;
-  readonly cancelOrderHandler: CancelOrderCommandHandler;
-}
-
-export function createOrdersRouter(deps: OrdersEndpointsDeps): Hono<AppHttpEnv> {
-  const router = new Hono<AppHttpEnv>();
-
-  registerPlaceOrderEndpoint(router, deps);
-  registerGetOrdersEndpoint(router, deps);
-  registerGetOrdersOverviewEndpoint(router, deps);
-  registerGetOrderByIdEndpoint(router, deps);
-  registerCancelOrderEndpoint(router, deps);
-
-  return router;
 }

@@ -19,7 +19,6 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The LoginUser use case: its request types, handler, endpoint and event handlers. */
 public final class LoginUser {
     private LoginUser() {
     }
@@ -38,7 +37,7 @@ public final class LoginUser {
     }
 
     public static final class LoginUserCommandHandler {
-                private final Argon2idPasswordHasher hasher;
+        private final Argon2idPasswordHasher hasher;
         private final AppJwtCodec jwtProvider;
         private final UsersDb uow;
 
@@ -58,15 +57,11 @@ public final class LoginUser {
 
             String email = cmd.email().trim().toLowerCase(Locale.ROOT);
             Optional<User> found = uow.getByEmail(email);
-            if (found.isEmpty()) {
+            if (found.isEmpty() || found.get().passwordHash() == null || found.get().passwordHash().isBlank()) {
                 hasher.verifyDummy(cmd.password());
                 return Result.failure(UserErrors.INVALID_CREDENTIALS);
             }
             User user = found.get();
-            if (user.passwordHash() == null || user.passwordHash().isBlank()) {
-                hasher.verifyDummy(cmd.password());
-                return Result.failure(UserErrors.INVALID_CREDENTIALS);
-            }
             if (!hasher.verify(cmd.password(), user.passwordHash())) {
                 return Result.failure(UserErrors.INVALID_CREDENTIALS);
             }

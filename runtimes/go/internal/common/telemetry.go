@@ -7,8 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -251,10 +252,27 @@ func (t *Telemetry) RecordSpan(
 	attrs map[string]string,
 	errMsg string,
 ) string {
-	tid, pid, sid, childTP := GenerateChildOrRootTraceParent(parentTraceParent)
+	_, _, _, childTP := GenerateChildOrRootTraceParent(parentTraceParent)
+	t.RecordSpanAs(childTP, name, kind, parentTraceParent, startUTC, endUTC, attrs, errMsg)
+	return childTP
+}
+
+// RecordSpanAs records an OTLP span under the ids in traceParent, for a span whose traceparent was already
+// handed to its children. An empty or invalid parentTraceParent makes it a root span.
+func (t *Telemetry) RecordSpanAs(
+	traceParent string,
+	name string,
+	kind int,
+	parentTraceParent string,
+	startUTC, endUTC time.Time,
+	attrs map[string]string,
+	errMsg string,
+) {
 	if !t.Exporting() {
-		return childTP
+		return
 	}
+	tid, sid, _ := ParseW3CTraceParent(traceParent)
+	_, pid, _ := ParseW3CTraceParent(parentTraceParent)
 
 	status := &otlpSpanStatus{Code: 1}
 	if errMsg != "" {
@@ -280,7 +298,6 @@ func (t *Telemetry) RecordSpan(
 	case t.spans <- span:
 	default:
 	}
-	return childTP
 }
 
 func (t *Telemetry) resource() otlpResource {
@@ -341,13 +358,8 @@ func keyValues(attrs map[string]string) []otlpKeyValue {
 	if len(attrs) == 0 {
 		return nil
 	}
-	keys := make([]string, 0, len(attrs))
-	for k := range attrs {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	kv := make([]otlpKeyValue, 0, len(keys))
-	for _, k := range keys {
+	kv := make([]otlpKeyValue, 0, len(attrs))
+	for _, k := range slices.Sorted(maps.Keys(attrs)) {
 		kv = append(kv, otlpKeyValue{Key: k, Value: otlpAnyValue{StringValue: attrs[k]}})
 	}
 	return kv

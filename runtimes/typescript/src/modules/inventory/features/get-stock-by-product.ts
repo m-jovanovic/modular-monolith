@@ -1,11 +1,10 @@
 import { type DbQueryExecutor } from "../../../common/database.js";
-import { isValidUuid } from "../../../common/kernel.js";
 import { Result } from "../../../common/domain/index.js";
 import { InventoryErrors } from "../domain/index.js";
 import { mapStockRow, type StockSqlRow } from "./stock-row.js";
 import type { StockItemResponse } from "./get-stock-items.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, resultProblemResponse, uuidParam } from "../../../common/web/api-results.js";
 
 export interface GetStockByProductQuery {
   readonly productId: string;
@@ -48,12 +47,8 @@ export function registerGetStockByProductEndpoint(
     readonly getStockByProductHandler: GetStockByProductQueryHandler;
   },
 ): void {
-  router.get("/api/inventory/stock/:productId", async (c) => {
+  router.get("/api/inventory/stock/:productId", uuidParam("productId"), async (c) => {
     const productId = c.req.param("productId");
-    if (!isValidUuid(productId)) {
-      return c.body(null, 404);
-    }
-
     const result = await deps.getStockByProductHandler.handle({ productId });
     if (result.isFailure) {
       return resultProblemResponse(c, result);

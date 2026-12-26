@@ -20,22 +20,12 @@ pub struct CatalogDb {
 }
 
 impl CatalogDb {
-    pub async fn get_category_by_id(&self, id: Uuid) -> AppResult<Option<Category>> {
-        let row_opt = sqlx::query(
-            "SELECT id, slug, name, description, created_at_utc FROM catalog.categories WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| AppError::failure("Catalog.DbError", e.to_string()))?;
-
-        Ok(row_opt.map(|r| Category {
-            id: r.get("id"),
-            slug: r.get("slug"),
-            name: r.get("name"),
-            description: r.get("description"),
-            created_at_utc: r.get("created_at_utc"),
-        }))
+    pub async fn exists_category_by_id(&self, id: Uuid) -> AppResult<bool> {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM catalog.categories WHERE id = $1)")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| AppError::failure("Catalog.DbError", e.to_string()))
     }
 
     pub async fn exists_category_by_slug(&self, slug: &str) -> AppResult<bool> {
@@ -95,19 +85,20 @@ impl CatalogDb {
 
         Ok(row_opt.map(|r| {
             let status_raw: String = r.get("status");
-            Product::rehydrate(
-                r.get("id"),
-                r.get("category_id"),
-                r.get("sku"),
-                r.get("name"),
-                r.get("description"),
-                r.get("unit_price"),
-                r.get("currency"),
-                r.get("weight_grams"),
-                ProductStatus::parse(&status_raw),
-                r.get("created_at_utc"),
-                r.get("updated_at_utc"),
-            )
+            Product {
+                id: r.get("id"),
+                category_id: r.get("category_id"),
+                sku: r.get("sku"),
+                name: r.get("name"),
+                description: r.get("description"),
+                unit_price: r.get("unit_price"),
+                currency: r.get("currency"),
+                weight_grams: r.get("weight_grams"),
+                status: ProductStatus::parse(&status_raw),
+                created_at_utc: r.get("created_at_utc"),
+                updated_at_utc: r.get("updated_at_utc"),
+                domain_events: Vec::new(),
+            }
         }))
     }
 
@@ -150,7 +141,9 @@ impl CatalogDb {
         product: &Product,
         events: &[DomainEventEnvelope],
     ) -> AppResult<()> {
-        if let Some(shared) = try_active_module_tx("catalog") {
+        self.in_tx(async {
+            let shared = try_active_module_tx(SCHEMA)
+                .ok_or_else(|| AppError::failure("Catalog.TxClosed", "Active tx missing"))?;
             let mut guard = shared.tx.lock().await;
             let tx = guard
                 .as_mut()
@@ -159,23 +152,9 @@ impl CatalogDb {
             if insert_outbox_events(tx, SCHEMA, events).await? {
                 shared.wrote_outbox.store(true, Ordering::SeqCst);
             }
-            return Ok(());
-        }
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| AppError::failure("Catalog.BeginTx", e.to_string()))?;
-        write_product_insert(&mut tx, product).await?;
-        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::failure("Catalog.CommitTx", e.to_string()))?;
-        if wrote {
-            self.wakeup.pulse();
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     pub async fn update_product(
@@ -183,30 +162,15 @@ impl CatalogDb {
         product: &Product,
         events: &[DomainEventEnvelope],
     ) -> AppResult<()> {
-        if let Some(shared) = try_active_module_tx("catalog") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Catalog.TxClosed", "Active tx missing"))?;
-            write_product_update(tx, product).await?;
-            if insert_outbox_events(tx, SCHEMA, events).await? {
-                shared.wrote_outbox.store(true, Ordering::SeqCst);
-            }
-            return Ok(());
-        }
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| AppError::failure("Catalog.BeginTx", e.to_string()))?;
-        write_product_update(&mut tx, product).await?;
-        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::failure("Catalog.CommitTx", e.to_string()))?;
-        if wrote {
-            self.wakeup.pulse();
+        let shared = try_active_module_tx(SCHEMA)
+            .ok_or_else(|| AppError::failure("Catalog.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Catalog.TxClosed", "Active tx missing"))?;
+        write_product_update(tx, product).await?;
+        if insert_outbox_events(tx, SCHEMA, events).await? {
+            shared.wrote_outbox.store(true, Ordering::SeqCst);
         }
         Ok(())
     }

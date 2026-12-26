@@ -1,13 +1,12 @@
 import { ShipmentsDb } from "./database/shipments-db.js";
 import { Hono } from "hono";
 import type { Clock, DomainEventHandler } from "../../common/kernel.js";
-import type { DbQueryExecutor } from "../../common/database.js";
+import type { DbQueryExecutor, PgPool } from "../../common/database.js";
 import type { IEventBus } from "../../common/event-bus/events.js";
 import type { EventBusSubscriptions } from "../../common/event-bus/subscriptions.js";
 import { subscribeIdempotent } from "../../common/inbox/inbox.js";
 import { ModuleOutboxProcessor, type OutboxActivityTracker, type OutboxOptions, OutboxSerializerRegistry, OutboxWakeupSignal } from "../../common/outbox/outbox.js";
 import { type ModuleSchemaRegistry } from "../../common/migration.js";
-import { type PgPool } from "../../common/database.js";
 import type { AppHttpEnv } from "../../common/web/api-results.js";
 import { CancelShipmentByOrderCommandHandler, createOrderCancellationAcceptedDomainEventHandler, createShipmentsOrderCancelledIntegrationEventHandler } from "./features/cancel-shipment-by-order.js";
 import { ConfirmShipmentDeliveryCommandHandler, createShipmentDeliveredDomainEventHandler, registerConfirmShipmentDeliveryEndpoint } from "./features/confirm-shipment-delivery.js";
@@ -114,14 +113,13 @@ export function registerShipmentsModule(deps: {
     cancelShipmentByOrderHandler,
   });
 
-  const router = createShipmentsRouter({
-    getShipmentsHandler,
-    getShipmentByIdHandler,
-    startPickingHandler,
-    markPackedHandler,
-    dispatchHandler,
-    confirmDeliveryHandler,
-  });
+  const router = new Hono<AppHttpEnv>();
+  registerGetShipmentsEndpoint(router, { getShipmentsHandler });
+  registerGetShipmentByIdEndpoint(router, { getShipmentByIdHandler });
+  registerStartShipmentPickingEndpoint(router, { startPickingHandler });
+  registerMarkShipmentPackedEndpoint(router, { markPackedHandler });
+  registerDispatchShipmentEndpoint(router, { dispatchHandler });
+  registerConfirmShipmentDeliveryEndpoint(router, { confirmDeliveryHandler });
 
   return {
     router,
@@ -190,26 +188,4 @@ export function registerShipmentsInboxSubscriptions(deps: {
     name: "shipments.order-cancelled",
     handler: createShipmentsOrderCancelledIntegrationEventHandler(deps.cancelShipmentByOrderHandler),
   });
-}
-
-export interface ShipmentsEndpointsDeps {
-  readonly getShipmentsHandler: GetShipmentsQueryHandler;
-  readonly getShipmentByIdHandler: GetShipmentByIdQueryHandler;
-  readonly startPickingHandler: StartShipmentPickingCommandHandler;
-  readonly markPackedHandler: MarkShipmentPackedCommandHandler;
-  readonly dispatchHandler: DispatchShipmentCommandHandler;
-  readonly confirmDeliveryHandler: ConfirmShipmentDeliveryCommandHandler;
-}
-
-export function createShipmentsRouter(deps: ShipmentsEndpointsDeps): Hono<AppHttpEnv> {
-  const router = new Hono<AppHttpEnv>();
-
-  registerGetShipmentsEndpoint(router, deps);
-  registerGetShipmentByIdEndpoint(router, deps);
-  registerStartShipmentPickingEndpoint(router, deps);
-  registerMarkShipmentPackedEndpoint(router, deps);
-  registerDispatchShipmentEndpoint(router, deps);
-  registerConfirmShipmentDeliveryEndpoint(router, deps);
-
-  return router;
 }

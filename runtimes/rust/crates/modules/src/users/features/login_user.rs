@@ -80,11 +80,10 @@ impl LoginUserHandler {
 
         let token = issue_hs512_jwt(auth_config, user.id, &user.identity_id, &user.email, &roles)?;
 
-        let mut permissions = query_get_permissions_by_identity_id(pool, &user.identity_id)
+        let permissions = query_get_permissions_by_identity_id(pool, &user.identity_id)
             .await?
             .map(|p| p.permissions)
             .unwrap_or_default();
-        permissions.sort();
 
         Ok(AuthTokenResponse {
             access_token: token,
@@ -110,11 +109,11 @@ pub(crate) struct LoginUserRequest {
 pub(crate) async fn login_user(
     State(module): State<Arc<UsersModule>>,
     ApiJson(req): ApiJson<LoginUserRequest>,
-) -> Response {
+) -> Result<Response, Response> {
     if module.is_oidc_mode() {
-        return api_problem(UserErrors::local_auth_disabled_login());
+        return Err(api_problem(UserErrors::local_auth_disabled_login()));
     }
-    match LoginUserHandler::handle(
+    let resp = LoginUserHandler::handle(
         &module.db,
         &module.pool,
         &module.auth_config,
@@ -124,8 +123,6 @@ pub(crate) async fn login_user(
         },
     )
     .await
-    {
-        Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
-        Err(err) => api_problem(err),
-    }
+    .map_err(api_problem)?;
+    Ok((StatusCode::OK, Json(resp)).into_response())
 }

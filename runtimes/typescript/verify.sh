@@ -22,6 +22,10 @@ RMQ_CONTAINER_NAME=""
 PG_START_PID=""
 RMQ_START_PID=""
 cleanup() {
+  # A container that is still starting cannot be removed yet.
+  for pid in ${PG_START_PID} ${RMQ_START_PID}; do
+    wait "${pid}" 2>/dev/null || true
+  done
   if [ -n "${CONTAINER_NAME}" ]; then
     echo "==> [TypeScript] Cleaning up ephemeral PostgreSQL container..."
     docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
@@ -50,8 +54,8 @@ fi
 # The RabbitMQ transport tests run against an ephemeral broker unless APP_TEST_RABBITMQ_URL is set.
 if [ "${FAST}" != true ] && [ -z "${APP_TEST_RABBITMQ_URL:-}" ]; then
   RMQ_CONTAINER_NAME="modular-monolith-ts-rmq-$(date +%s)-$$"
-  echo "==> [TypeScript] Starting ephemeral rabbitmq:4.2-alpine container (${RMQ_CONTAINER_NAME}) in background..."
-  docker run -d --name "${RMQ_CONTAINER_NAME}" -p 127.0.0.1::5672 rabbitmq:4.2-alpine >/dev/null &
+  echo "==> [TypeScript] Starting ephemeral rabbitmq:4.4-alpine container (${RMQ_CONTAINER_NAME}) in background..."
+  docker run -d --name "${RMQ_CONTAINER_NAME}" -p 127.0.0.1::5672 rabbitmq:4.4-alpine >/dev/null &
   RMQ_START_PID=$!
 fi
 

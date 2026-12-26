@@ -102,49 +102,34 @@ type createProductRequest struct {
 	CategoryID         uuid.UUID    `json:"categoryId"`
 	SKU                string       `json:"sku"`
 	Name               string       `json:"name"`
-	Description        *string      `json:"description"`
+	Description        string       `json:"description"`
 	UnitPrice          domain.Money `json:"unitPrice"`
-	Currency           *string      `json:"currency"`
+	Currency           string       `json:"currency"`
 	WeightGrams        int32        `json:"weightGrams"`
 	PublishImmediately bool         `json:"publishImmediately"`
 }
 
 func CreateProductEndpoint(h *CreateProductHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		req := createProductRequest{PublishImmediately: true}
+		req := createProductRequest{Currency: "USD", PublishImmediately: true}
 		if verr, ok := web.DecodeJSON(r, &req); !ok {
 			web.WriteProblem(w, verr)
 			return
-		}
-
-		desc := ""
-		if req.Description != nil {
-			desc = *req.Description
-		}
-		currency := "USD"
-		if req.Currency != nil {
-			currency = *req.Currency
 		}
 
 		res, err := h.Handle(r.Context(), CreateProductCommand{
 			CategoryID:         req.CategoryID,
 			SKU:                req.SKU,
 			Name:               req.Name,
-			Description:        desc,
+			Description:        req.Description,
 			UnitPrice:          req.UnitPrice,
-			Currency:           currency,
+			Currency:           req.Currency,
 			WeightGrams:        int(req.WeightGrams),
 			PublishImmediately: req.PublishImmediately,
 		})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
+		if web.WriteFailure(w, res, err) {
 			return
 		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-
 		idStr := res.Value().String()
 		w.Header().Set("Location", "/api/catalog/products/"+idStr)
 		web.WriteJSON(w, http.StatusCreated, map[string]string{"productId": idStr})

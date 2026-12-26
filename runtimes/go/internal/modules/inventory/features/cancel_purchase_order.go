@@ -36,9 +36,6 @@ func (h *CancelPurchaseOrderHandler) Handle(ctx context.Context, cmd CancelPurch
 			out = domain.FailureUnit(invdomain.ErrPurchaseOrderNotFound)
 			return nil
 		}
-		if order.Status == invdomain.PurchaseOrderCancelled {
-			return nil
-		}
 		out = order.Cancel(h.clock.NowUTC())
 		if out.IsFailure() {
 			return nil
@@ -56,14 +53,6 @@ func CancelPurchaseOrderEndpoint(h *CancelPurchaseOrderHandler) http.HandlerFunc
 		}
 
 		result, err := h.Handle(r.Context(), CancelPurchaseOrderCommand{ID: id})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if result.IsFailure() {
-			web.WriteProblem(w, result.Error())
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+		web.WriteNoContent(w, result, err)
 	}
 }

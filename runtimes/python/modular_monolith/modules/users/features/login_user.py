@@ -7,10 +7,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
-from pydantic import ConfigDict
 
 from modular_monolith.common.auth import Argon2idPasswordHasher, Hs512JwtProvider
-from modular_monolith.common.domain import Error, Result
+from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import Validator
 from modular_monolith.common.web import RequestModel, problem_response
 from modular_monolith.modules.users.database.users_db import UsersDb
@@ -96,7 +95,6 @@ class LoginUserCommandHandler:
 
 
 class LoginUserRequest(RequestModel):
-    model_config = ConfigDict(populate_by_name=True)
     email: str = ""
     password: str = ""
 
@@ -104,13 +102,12 @@ class LoginUserRequest(RequestModel):
 def register_login_user_endpoint(
     router: APIRouter,
     is_oidc_mode: bool,
-    local_login_disabled_error: Error,
     handler: Callable[[LoginUserCommand], Awaitable[Result[AuthTokenResponse]]],
 ) -> None:
     @router.post("/api/users/login")
     async def login_user(body: LoginUserRequest) -> Response:
         if is_oidc_mode:
-            return problem_response(local_login_disabled_error)
+            return problem_response(UserErrors.LOCAL_AUTH_DISABLED_LOGIN)
 
         res = await handler(LoginUserCommand(email=body.email, password=body.password))
         if res.is_failure:

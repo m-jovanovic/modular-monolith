@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import ConfigDict, StrictInt
+from pydantic import StrictInt
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
@@ -83,7 +83,6 @@ class LowStockDetectedDomainEventHandler:
 
 
 class AdjustStockRequest(RequestModel):
-    model_config = ConfigDict(populate_by_name=True)
     quantityDelta: StrictInt = 0
     reorderThreshold: StrictInt | None = None
     reason: str = ""

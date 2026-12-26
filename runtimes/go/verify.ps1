@@ -49,7 +49,7 @@ $PrevRabbitUrl = $env:APP_TEST_RABBITMQ_URL
 function Wait-ForPostgresReady([string]$ContainerName) {
     Write-Host "==> Waiting for PostgreSQL container '$ContainerName' to become ready..."
     for ($i = 0; $i -lt 60; $i++) {
-        docker exec $ContainerName pg_isready -U modular_monolith -d modular_monolith_test *> $null
+        docker exec $ContainerName pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith_test *> $null
         if ($LASTEXITCODE -eq 0) {
             return
         }
@@ -83,7 +83,7 @@ try {
     if ($StartRabbit) {
         $RabbitContainer = "modular-monolith-go-rmq-$RunId"
         $Binding = if ($HasLocalGo) { "-p", "127.0.0.1::5672" } else { "--network", $DockerNet }
-        docker run -d --name $RabbitContainer @Binding rabbitmq:4.2-alpine *> $null
+        docker run -d --name $RabbitContainer @Binding rabbitmq:4.4-alpine *> $null
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
     if ($StartPostgres) {
@@ -136,7 +136,10 @@ try {
         }
     } else {
         Write-Host "==> Local 'go' toolchain not found; running full verification with coverage inside golang:1.27-alpine..."
-        $DockerArgs = @("run", "--rm")
+        # A database or broker on this machine is reached as host.docker.internal; the ephemeral ones share a network.
+        $DockerArgs = @("run", "--rm", "--add-host=host.docker.internal:host-gateway")
+        $env:APP_TEST_DATABASE_URL = $env:APP_TEST_DATABASE_URL -replace "127\.0\.0\.1|localhost", "host.docker.internal"
+        $env:APP_TEST_RABBITMQ_URL = $env:APP_TEST_RABBITMQ_URL -replace "127\.0\.0\.1|localhost", "host.docker.internal"
         if ($DockerNet) {
             $DockerArgs += @("--network", $DockerNet)
         }
@@ -157,6 +160,7 @@ awk -v t="$TOTAL" -v min="$MIN_COVERAGE" 'BEGIN { exit (t + 0 < min + 0) ? 1 : 0
         $DockerArgs += @(
             "-e", "APP_TEST_DATABASE_URL",
             "-e", "APP_TEST_RABBITMQ_URL",
+            "-e", "APP_TEST_EVENT_BUS",
             "-e", "MIN_COVERAGE=$MinCoverage",
             "-v", "${GoRoot}:/workspace/runtimes/go",
             "-v", "modular-monolith-go-cache:/go/pkg/mod",

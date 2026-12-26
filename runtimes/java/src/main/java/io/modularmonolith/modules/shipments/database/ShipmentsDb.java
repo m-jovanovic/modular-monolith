@@ -47,15 +47,12 @@ public final class ShipmentsDb {
     private static final String LOCK_ORDER =
             "SELECT pg_advisory_xact_lock(hashtextextended(CAST(? AS text), 0))";
 
-    public void lockOrder(UUID orderId) {
-        jdbc.query(LOCK_ORDER, rs -> { }, orderId);
-    }
     /** What Shipments already decided for an order: whether it was cancelled, and the shipment it already has. */
     public record OrderState(boolean cancelled, UUID shipmentId) {
     }
 
     /**
-     * Takes the lock of {@link #lockOrder} and reads the order's state. Both statements travel in one round trip.
+     * Serialises the handlers of one order and reads the order's state. Both statements travel in one round trip.
      * They stay two statements because a statement sees only what was committed when it started, which for the
      * locking one is before the lock was granted.
      */
@@ -74,10 +71,6 @@ public final class ShipmentsDb {
                         return new OrderState(rs.getBoolean(1), rs.getObject(2, UUID.class));
                     }
                 });
-    }
-    public boolean isCancelled(UUID orderId) {
-        return Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT EXISTS(SELECT 1 FROM shipments.cancelled_orders WHERE order_id = ?)", Boolean.class, orderId));
     }
     /**
      * Stores the accepted cancellation's tombstone (so a late stock reservation never creates a shipment) and its
@@ -180,7 +173,6 @@ public final class ShipmentsDb {
                 rs.getTimestamp("created_at_utc").toInstant(),
                 rs.getTimestamp("updated_at_utc").toInstant(),
                 disp != null ? disp.toInstant() : null,
-                deliv != null ? deliv.toInstant() : null,
-                List.of());
+                deliv != null ? deliv.toInstant() : null);
     }
 }

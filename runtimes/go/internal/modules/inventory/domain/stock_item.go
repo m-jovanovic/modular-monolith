@@ -29,12 +29,8 @@ func (s *StockItem) AvailableQuantity() int {
 }
 
 func ProvisionStockItem(productID uuid.UUID, sku, productName string, initialQty, reorderThreshold int, now time.Time) (*StockItem, *StockMovement) {
-	if initialQty < 0 {
-		initialQty = 0
-	}
-	if reorderThreshold < 0 {
-		reorderThreshold = 0
-	}
+	initialQty = max(0, initialQty)
+	reorderThreshold = max(0, reorderThreshold)
 	ts := now.UTC()
 	item := &StockItem{
 		ID:               uuid.Must(uuid.NewV7()),
@@ -49,7 +45,7 @@ func ProvisionStockItem(productID uuid.UUID, sku, productName string, initialQty
 	}
 	var mv *StockMovement
 	if initialQty > 0 {
-		m := newMovement(item.ID, item.ProductID, item.SKU, MovementInitialStock, initialQty, "Opening stock", ts)
+		m := item.movement(MovementInitialStock, initialQty, "Opening stock", ts)
 		mv = &m
 	}
 	return item, mv
@@ -73,7 +69,7 @@ func (s *StockItem) Restock(quantity int, reference string, now time.Time) domai
 	if ref == "" {
 		ref = "Manual warehouse restock"
 	}
-	return domain.Success(newMovement(s.ID, s.ProductID, s.SKU, MovementRestock, quantity, ref, ts))
+	return domain.Success(s.movement(MovementRestock, quantity, ref, ts))
 }
 
 func (s *StockItem) Adjust(quantityDelta int, newReorderThreshold *int, reason string, now time.Time) domain.Result[StockMovement] {
@@ -87,20 +83,12 @@ func (s *StockItem) Adjust(quantityDelta int, newReorderThreshold *int, reason s
 	ts := now.UTC()
 	s.QuantityOnHand = projected
 	if newReorderThreshold != nil {
-		rt := *newReorderThreshold
-		if rt < 0 {
-			rt = 0
-		}
-		s.ReorderThreshold = rt
+		s.ReorderThreshold = max(0, *newReorderThreshold)
 	}
 	s.UpdatedAtUTC = ts
 	s.checkLowStock(ts)
 
-	ref := strings.TrimSpace(reason)
-	if ref == "" {
-		ref = "Inventory cycle count adjustment"
-	}
-	return domain.Success(newMovement(s.ID, s.ProductID, s.SKU, MovementAdjustment, quantityDelta, ref, ts))
+	return domain.Success(s.movement(MovementAdjustment, quantityDelta, strings.TrimSpace(reason), ts))
 }
 
 func (s *StockItem) Reserve(quantity int, orderNumber string, now time.Time) domain.Result[StockMovement] {
@@ -115,38 +103,16 @@ func (s *StockItem) Reserve(quantity int, orderNumber string, now time.Time) dom
 	s.UpdatedAtUTC = ts
 	s.checkLowStock(ts)
 
-	return domain.Success(newMovement(
-		s.ID,
-		s.ProductID,
-		s.SKU,
-		MovementReserved,
-		-quantity,
-		fmt.Sprintf("Reserved for order %s", orderNumber),
-		ts,
-	))
+	return domain.Success(s.movement(MovementReserved, -quantity, fmt.Sprintf("Reserved for order %s", orderNumber), ts))
 }
 
 func (s *StockItem) ReleaseReservation(quantity int, orderNumber string, now time.Time) StockMovement {
-	if quantity < 0 {
-		quantity = 0
-	}
-	released := quantity
-	if released > s.QuantityReserved {
-		released = s.QuantityReserved
-	}
+	released := max(0, min(quantity, s.QuantityReserved))
 	ts := now.UTC()
 	s.QuantityReserved -= released
 	s.UpdatedAtUTC = ts
 
-	return newMovement(
-		s.ID,
-		s.ProductID,
-		s.SKU,
-		MovementReleased,
-		released,
-		fmt.Sprintf("Released from cancelled order %s", orderNumber),
-		ts,
-	)
+	return s.movement(MovementReleased, released, fmt.Sprintf("Released from cancelled order %s", orderNumber), ts)
 }
 
 // DispatchReleased takes shipped units off the shelf when their reservation was already released,
@@ -156,43 +122,17 @@ func (s *StockItem) DispatchReleased(quantity int, shipmentNumber string, now ti
 	ts := now.UTC()
 	s.QuantityOnHand -= dispatched
 	s.UpdatedAtUTC = ts
-	return newMovement(
-		s.ID,
-		s.ProductID,
-		s.SKU,
-		MovementDispatched,
-		-dispatched,
-		"Dispatched in shipment "+shipmentNumber+" after its order was cancelled",
-		ts,
-	)
+	return s.movement(MovementDispatched, -dispatched, "Dispatched in shipment "+shipmentNumber+" after its order was cancelled", ts)
 }
 
 func (s *StockItem) CommitDispatch(quantity int, shipmentNumber string, now time.Time) StockMovement {
-	if quantity < 0 {
-		quantity = 0
-	}
-	committed := quantity
-	if committed > s.QuantityReserved {
-		committed = s.QuantityReserved
-	}
+	committed := max(0, min(quantity, s.QuantityReserved))
 	ts := now.UTC()
 	s.QuantityReserved -= committed
-	if s.QuantityOnHand >= committed {
-		s.QuantityOnHand -= committed
-	} else {
-		s.QuantityOnHand = 0
-	}
+	s.QuantityOnHand = max(0, s.QuantityOnHand-committed)
 	s.UpdatedAtUTC = ts
 
-	return newMovement(
-		s.ID,
-		s.ProductID,
-		s.SKU,
-		MovementDispatched,
-		-committed,
-		fmt.Sprintf("Dispatched in shipment %s", shipmentNumber),
-		ts,
-	)
+	return s.movement(MovementDispatched, -committed, fmt.Sprintf("Dispatched in shipment %s", shipmentNumber), ts)
 }
 
 func (s *StockItem) MarkDiscontinued(now time.Time) {
@@ -203,11 +143,7 @@ func (s *StockItem) MarkDiscontinued(now time.Time) {
 func (s *StockItem) checkLowStock(now time.Time) {
 	if s.AvailableQuantity() <= s.ReorderThreshold && !s.IsDiscontinued {
 		s.Raise(LowStockDetectedDomainEvent{
-			BaseDomainEvent: domain.BaseDomainEvent{
-				ID:            uuid.Must(uuid.NewV7()),
-				OccurredAtUTC: now.UTC(),
-				Type:          EventTypeLowStockDetected,
-			},
+			BaseDomainEvent:   domain.NewBaseDomainEvent(EventTypeLowStockDetected, now),
 			ProductID:         s.ProductID,
 			SKU:               s.SKU,
 			ProductName:       s.ProductName,

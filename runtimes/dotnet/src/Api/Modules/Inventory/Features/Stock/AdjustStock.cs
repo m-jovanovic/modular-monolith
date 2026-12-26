@@ -1,7 +1,4 @@
 using FluentValidation;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -62,7 +59,7 @@ internal sealed class AdjustStockCommandValidator : AbstractValidator<AdjustStoc
     public AdjustStockCommandValidator()
     {
         RuleFor(c => c.ProductId).NotEmpty();
-        RuleFor(c => c.Reason).NotEmpty().MaximumLength(250);
+        RuleFor(c => c.Reason).NotEmpty().MaxCodePoints(250);
     }
 }
 

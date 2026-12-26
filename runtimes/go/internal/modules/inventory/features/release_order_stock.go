@@ -35,32 +35,39 @@ func (h *ReleaseOrderStockHandler) Handle(ctx context.Context, cmd ReleaseOrderS
 			return nil
 		}
 
-		rawIDs := make([]uuid.UUID, 0, len(reservation.Lines))
-		for _, l := range reservation.Lines {
-			rawIDs = append(rawIDs, l.ProductID)
-		}
-		locked, err := h.db.GetStockItemsForUpdate(txCtx, rawIDs)
-		if err != nil {
-			return err
-		}
-
 		now := h.clock.NowUTC()
-		if !reservation.MarkReleased(now) {
-			return nil
-		}
-
-		var mutated []*invdomain.StockItem
-		var movements []invdomain.StockMovement
-		for _, line := range reservation.Lines {
-			if stockItem, ok := locked[line.ProductID]; ok && stockItem != nil {
-				mv := stockItem.ReleaseReservation(line.Quantity, cmd.OrderNumber, now)
-				mutated = append(mutated, stockItem)
-				movements = append(movements, mv)
-			}
-		}
-
-		return h.db.SaveReservationBatch(txCtx, mutated, movements, reservation, false)
+		reservation.MarkReleased(now)
+		return applyToReservedLines(txCtx, h.db, reservation, func(item *invdomain.StockItem, quantity int) invdomain.StockMovement {
+			return item.ReleaseReservation(quantity, cmd.OrderNumber, now)
+		})
 	})
+}
+
+// applyToReservedLines locks the stock items of the reservation, applies change to each line's item and saves
+// the items, their movements and the reservation together.
+func applyToReservedLines(
+	ctx context.Context,
+	db *database.DB,
+	reservation *invdomain.StockReservation,
+	change func(item *invdomain.StockItem, quantity int) invdomain.StockMovement,
+) error {
+	productIDs := make([]uuid.UUID, 0, len(reservation.Lines))
+	for _, line := range reservation.Lines {
+		productIDs = append(productIDs, line.ProductID)
+	}
+	locked, err := db.GetStockItemsForUpdate(ctx, productIDs)
+	if err != nil {
+		return err
+	}
+	var mutated []*invdomain.StockItem
+	var movements []invdomain.StockMovement
+	for _, line := range reservation.Lines {
+		if item, ok := locked[line.ProductID]; ok {
+			movements = append(movements, change(item, line.Quantity))
+			mutated = append(mutated, item)
+		}
+	}
+	return db.SaveReservationBatch(ctx, mutated, movements, reservation, false)
 }
 
 // OrderCancellationAcceptedIntegrationEventHandler releases stock only once Shipments has accepted the cancellation,

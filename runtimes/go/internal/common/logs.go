@@ -3,6 +3,7 @@ package common
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"strconv"
 	"time"
 )
@@ -59,9 +60,7 @@ func (h *otlpLogHandler) Enabled(ctx context.Context, level slog.Level) bool {
 func (h *otlpLogHandler) Handle(ctx context.Context, r slog.Record) error {
 	if h.telemetry.Exporting() {
 		attrs := make(map[string]string, len(h.attrs)+r.NumAttrs())
-		for k, v := range h.attrs {
-			attrs[k] = v
-		}
+		maps.Copy(attrs, h.attrs)
 		r.Attrs(func(a slog.Attr) bool {
 			attrs[h.qualify(a.Key)] = a.Value.Resolve().String()
 			return true
@@ -88,9 +87,7 @@ func (h *otlpLogHandler) Handle(ctx context.Context, r slog.Record) error {
 
 func (h *otlpLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	merged := make(map[string]string, len(h.attrs)+len(attrs))
-	for k, v := range h.attrs {
-		merged[k] = v
-	}
+	maps.Copy(merged, h.attrs)
 	for _, a := range attrs {
 		merged[h.qualify(a.Key)] = a.Value.Resolve().String()
 	}

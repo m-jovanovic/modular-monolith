@@ -192,6 +192,19 @@ describe('workspace account and navigation', () => {
     expect(screen.getByText('Tensor GPU Rack')).toBeVisible();
   });
 
+  it('drops an expired session, shows public data and asks to sign in again', async () => {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(ADMIN_SESSION));
+    installFetchMock((_, init) =>
+      new Headers(init?.headers).has('Authorization') ? jsonResponse({}, 401) : undefined
+    );
+    await boot();
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByRole('alert')).toHaveTextContent('Your session has expired. Sign in again.');
+    expect(localStorage.getItem(SESSION_KEY)).toBeNull();
+    expect(screen.getByRole('button', { name: /Guest/ })).toBeVisible();
+    expect(screen.queryByText(/Could not load/)).toBeNull();
+  });
+
   it('ignores a slow read of a page the user has already left', async () => {
     let release = () => {};
     const slow = new Promise<void>((resolve) => (release = resolve));
@@ -274,11 +287,20 @@ describe('event delivery and recovery', () => {
   });
   it('shows readiness, replays a dead letter and recovers from a failed diagnostics read', async () => {
     let unavailable = false;
+    let unreachable = false;
     let dead = true;
     localStorage.setItem(SESSION_KEY, JSON.stringify(ADMIN_SESSION));
     const requests = installFetchMock((url) => {
       if (url === '/ready' && unavailable)
-        return jsonResponse({ detail: 'Readiness unavailable' }, 503);
+        return jsonResponse(
+          {
+            status: 'Unhealthy',
+            totalDurationMs: 4,
+            checks: [{ name: 'orders-schema', status: 'Unhealthy', durationMs: 4 }]
+          },
+          503
+        );
+      if (url === '/api/system/outbox/failed' && unreachable) return jsonResponse({}, 502);
       if (url === '/api/system/architecture')
         return jsonResponse({
           runtime: 'dotnet',
@@ -321,10 +343,17 @@ describe('event delivery and recovery', () => {
     click('Dismiss notification');
     unavailable = true;
     click('Refresh diagnostics');
-    await screen.findByText('Readiness unavailable');
+    expect(await screen.findByText('orders-schema')).toBeVisible();
+    expect(screen.getByText('Unhealthy')).toBeVisible();
+    expect(screen.getByText('inventory.order-placed')).toBeVisible();
+    expect(screen.queryByRole('alert')).toBeNull();
     unavailable = false;
+    unreachable = true;
     click('Refresh diagnostics');
-    await waitFor(() => expect(screen.queryByText('Readiness unavailable')).toBeNull());
+    expect(await screen.findByRole('alert')).toHaveTextContent('HTTP 502');
+    unreachable = false;
+    click('Refresh diagnostics');
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
 
   it('retries a parked event, moves broker dead letters back and shows why a replay failed again', async () => {

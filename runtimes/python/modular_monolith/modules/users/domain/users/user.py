@@ -95,11 +95,11 @@ class User(Entity):
         if identity_id and identity_id.strip():
             self.identity_id = identity_id.strip()
 
-    def update_profile(self, first_name: str, last_name: str) -> Result[None]:
+    def update_profile(self, first_name: str, last_name: str) -> None:
         trimmed_first = first_name.strip()
         trimmed_last = last_name.strip()
         if self.first_name == trimmed_first and self.last_name == trimmed_last:
-            return Result.success()
+            return
         self.first_name = trimmed_first
         self.last_name = trimmed_last
         self._raise(
@@ -110,7 +110,6 @@ class User(Entity):
                 last_name=self.last_name,
             )
         )
-        return Result.success()
 
     @property
     def is_active_administrator(self) -> bool:

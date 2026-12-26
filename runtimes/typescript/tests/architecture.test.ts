@@ -74,17 +74,11 @@ function normalizeRelPath(root: string, absPath: string): string {
 }
 
 function collectTsFiles(dir: string): string[] {
-  const entries = fs.readdirSync(dir, { withFileTypes: true });
-  const files: string[] = [];
-  for (const entry of entries) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...collectTsFiles(full));
-    } else if (entry.isFile() && /\.[cm]?tsx?$/.test(entry.name)) {
-      files.push(full);
-    }
-  }
-  return files.sort();
+  return fs
+    .readdirSync(dir, { recursive: true, encoding: "utf8" })
+    .filter((name) => /\.[cm]?tsx?$/.test(name))
+    .map((name) => path.join(dir, name))
+    .sort();
 }
 
 interface ParsedSource {

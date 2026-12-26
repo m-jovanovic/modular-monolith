@@ -71,12 +71,7 @@ export function createShipmentsOrderStockReservedIntegrationEventHandler(
         shippingCity: integrationEvent.shippingCity,
         shippingCountry: integrationEvent.shippingCountry,
         shippingPostalCode: integrationEvent.shippingPostalCode,
-        items: integrationEvent.reservedItems.map((i) => ({
-          productId: i.productId,
-          sku: i.sku,
-          productName: i.productName,
-          quantity: i.quantity,
-        })),
+        items: integrationEvent.reservedItems,
       });
       if (res.isFailure) {
         throw new AppError("CreateShipmentForOrderCommand", res.error);

@@ -10,14 +10,13 @@ use modular_monolith_common::domain::iso_utc;
 use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::web::api_problem;
-use serde::Deserialize;
 use serde::Serialize;
 use sqlx::PgPool;
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CategoryResponse {
     pub id: Uuid,
@@ -33,20 +32,8 @@ pub struct GetCategoriesHandler;
 
 impl GetCategoriesHandler {
     pub async fn handle(pool: &PgPool) -> AppResult<Vec<CategoryResponse>> {
-        query_get_categories(pool).await
-    }
-}
-
-pub(crate) async fn get_categories(State(module): State<Arc<CatalogModule>>) -> Response {
-    match GetCategoriesHandler::handle(&module.pool).await {
-        Ok(list) => (StatusCode::OK, Json(list)).into_response(),
-        Err(err) => api_problem(err),
-    }
-}
-
-pub(crate) async fn query_get_categories(pool: &PgPool) -> AppResult<Vec<CategoryResponse>> {
-    let rows = sqlx::query(
-        r#"SELECT
+        let rows = sqlx::query(
+            r#"SELECT
             c.id,
             c.slug,
             c.name,
@@ -60,20 +47,30 @@ pub(crate) async fn query_get_categories(pool: &PgPool) -> AppResult<Vec<Categor
             GROUP BY category_id
         ) p ON p.category_id = c.id
         ORDER BY c.name ASC"#,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|e| AppError::failure("Catalog.QueryError", e.to_string()))?;
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(|e| AppError::failure("Catalog.QueryError", e.to_string()))?;
 
-    Ok(rows
-        .into_iter()
-        .map(|r| CategoryResponse {
-            id: r.get("id"),
-            slug: r.get("slug"),
-            name: r.get("name"),
-            description: r.get("description"),
-            product_count: r.get("product_count"),
-            created_at_utc: r.get("created_at_utc"),
-        })
-        .collect())
+        Ok(rows
+            .into_iter()
+            .map(|r| CategoryResponse {
+                id: r.get("id"),
+                slug: r.get("slug"),
+                name: r.get("name"),
+                description: r.get("description"),
+                product_count: r.get("product_count"),
+                created_at_utc: r.get("created_at_utc"),
+            })
+            .collect())
+    }
+}
+
+pub(crate) async fn get_categories(
+    State(module): State<Arc<CatalogModule>>,
+) -> Result<Response, Response> {
+    let list = GetCategoriesHandler::handle(&module.pool)
+        .await
+        .map_err(api_problem)?;
+    Ok((StatusCode::OK, Json(list)).into_response())
 }

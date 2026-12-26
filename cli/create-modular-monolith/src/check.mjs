@@ -3,18 +3,7 @@
 //
 // The manifest (modular-monolith.json) names the modules, the PostgreSQL schema
 // each one owns, and the folders that hold them. The checker then reads the
-// source of every supported language and reports:
-//
-//   MM001  a module uses another module's internals instead of its public parts
-//   MM002  a module uses a module it does not declare in `dependsOn`
-//   MM003  host code (outside every module) uses a module's internals
-//   MM004  a module folder is missing one of the required parts
-//   MM005  a module in the manifest has no folder under any root
-//   MM006  a folder under a root is not declared in the manifest
-//   MM007  a root in the manifest does not exist
-//   MM010  SQL in a module reads or writes another module's schema
-//   MM011  SQL in a module uses the `public` schema
-//   MM012  SQL in a module names a table without a schema
+// source of every supported language and reports the RULES below.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -185,16 +174,17 @@ export function loadManifest(manifestPath) {
     throw new ManifestError(`Invalid ${path.basename(manifestPath)}:\n  - ${problems.join("\n  - ")}`);
   }
 
-  const publicParts = (raw.publicParts ?? ["contracts"]).map((p) => String(p).split(/[\\/.]/).map(normalizeName));
+  const publicPartNames = raw.publicParts ?? ["contracts"];
+  const partPath = (part) => part.split(/[\\/.]/).map(normalizeName);
   return {
     path: manifestPath,
     rootDir: path.dirname(manifestPath),
     roots: raw.roots,
     requireAllRoots: raw.requireAllRoots ?? false,
     sqlFiles,
-    publicParts,
-    publicPartNames: (raw.publicParts ?? ["contracts"]).map(String),
-    hostParts: (raw.hostParts ?? []).map((p) => String(p).split(/[\\/.]/).map(normalizeName)),
+    publicParts: publicPartNames.map(partPath),
+    publicPartNames,
+    hostParts: (raw.hostParts ?? []).map(partPath),
     requiredParts: raw.requiredParts ?? ["contracts", "domain", "features", "database"],
     anchors: raw.anchors ?? null,
     exclude: (raw.exclude ?? []).map(globToRegExp),
@@ -204,7 +194,7 @@ export function loadManifest(manifestPath) {
       name: m.name,
       key: normalizeName(m.name),
       schema: m.schema ?? null,
-      dependsOn: Array.isArray(m.dependsOn) ? new Set(m.dependsOn.map(normalizeName)) : null,
+      dependsOn: m.dependsOn ? new Set(m.dependsOn.map(normalizeName)) : null,
     })),
   };
 }
@@ -320,7 +310,7 @@ function rel(manifest, abs) {
 
 function* walkSourceFiles(manifest, dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name.startsWith(".") && entry.name !== ".") continue;
+    if (entry.name.startsWith(".")) continue;
     const abs = path.join(dir, entry.name);
     const relPath = rel(manifest, abs);
     if (manifest.exclude.some((re) => re.test(relPath) || re.test(`${relPath}/`))) continue;
@@ -386,14 +376,27 @@ export function looksLikeSql(value) {
 
 // Keep newlines so a multi-statement SQL file points to the offending relation.
 function cleanSql(value) {
-  return value.replace(/\\"/g, '"')
+  const cleaned = value.replace(/\\"/g, '"')
     // An escaped line break ends a comment and separates words, like a real one.
     .replace(/--(?:(?!\\n)[^\n])*/g, (m) => " ".repeat(m.length))
     .replace(/\\[nrt]/g, "  ")
     .replace(/'(?:''|[^'])*'|--[^\n]*|\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
     .replace(/\b(?:for\s+(?:no\s+key\s+)?(?:update|share)|do\s+update|is\s+(?:not\s+)?distinct\s+from)\b/gi,
-      (m) => m.replace(/[^\n]/g, " "))
-    .replace(/\b(?:extract|substring|trim|overlay|position)\s*\([^()]*\)/gi, (m) => m.replace(/[^\n]/g, " "));
+      (m) => m.replace(/[^\n]/g, " "));
+  return blankFunctionFrom(cleaned)
+    // The USING list of a DELETE or MERGE names relations, like FROM.
+    .replace(/\b(?:delete\s+from|merge\s+into)\b[^;]*?\busing(?=\s+[\w"])/gi, (m) => `${m.slice(0, -5)} FROM`);
+}
+
+/** Blanks the FROM that is an argument keyword, as in `EXTRACT(epoch FROM o.created_at - now())`. */
+function blankFunctionFrom(sql) {
+  const calls = []; // One entry per open parenthesis: whether it belongs to such a function.
+  return sql.replace(/\b(?:extract|substring|trim|overlay)\s*\(|"(?:""|[^"])*"|[()]|\bfrom\b/gi, (token) => {
+    if (token === ")") calls.pop();
+    else if (token.endsWith("(")) calls.push(token !== "(");
+    else if (calls.at(-1) && /^from$/i.test(token)) return "    ";
+    return token;
+  });
 }
 
 const IDENTIFIER = /[A-Za-z_]\w*|"(?:""|[^"\n])+"/;
@@ -412,18 +415,18 @@ export function sqlProblems(value, owner, schemas, manifest) {
   const cleaned = cleanSql(value);
   if (!looksLikeSql(cleaned) && !/^\s*(?:from|join)\s+[\w"]+\s*\.\s*[\w"]+(?=\s|$|;)(?!\s+import\b)/i.test(cleaned) &&
       ![...cleaned.matchAll(FRAGMENT_RE)].some((m) => schemas.has(m[1].toLowerCase()))) return [];
-  // Commas in a FROM list introduce another relation. Commas inside functions,
-  // SELECT lists and nested expressions do not.
+  // Commas in a FROM or TRUNCATE list introduce another relation. Commas inside
+  // functions, SELECT lists and nested expressions do not.
   const sources = [false];
-  const sql = cleaned.replace(/"(?:""|[^"])*"|[(),;]|\b(?:from|where|group|order|limit|union|having|returning|offset|window)\b/gi, (token) => {
+  const sql = cleaned.replace(/"(?:""|[^"])*"|[(),;]|\btruncate(?=\s+[\w"])|\b(?:from|where|set|group|order|limit|union|having|returning|offset|window)\b/gi, (token) => {
     if (token === "(") sources.push(false);
     else if (token === ")" && sources.length > 1) sources.pop();
     else if (token === ",") return sources.at(-1) ? " JOIN " : token;
-    else if (!token.startsWith('"')) sources[sources.length - 1] = token.toLowerCase() === "from";
+    else if (!token.startsWith('"')) sources[sources.length - 1] = /^(?:from|truncate)$/i.test(token);
     return token;
   });
   const problems = [];
-  const ctes = new Set([...sql.matchAll(/\b([A-Za-z_]\w*)\s+as\s+(?:not\s+)?(?:materialized\s+)?\(/gi)]
+  const ctes = new Set([...sql.matchAll(/\b([A-Za-z_]\w*)(?:\s*\([^()]*\))?\s+as\s+(?:not\s+)?(?:materialized\s+)?\(/gi)]
     .map((m) => m[1].toLowerCase()));
 
   for (const m of sql.matchAll(RELATION)) {
@@ -599,8 +602,9 @@ export function discoverRoots(rootDir, maxDepth = 8) {
 const toSnake = (name) =>
   name
     .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-    .replace(/[-\s]+/g, "_")
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/^(?=\d)/, "_");
 
 export function initManifest(rootDir) {
   const target = path.join(rootDir, MANIFEST_FILE);

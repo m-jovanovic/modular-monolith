@@ -16,11 +16,7 @@ type UserRegisteredDomainEvent struct {
 
 func NewUserRegisteredDomainEvent(userID uuid.UUID, now time.Time) UserRegisteredDomainEvent {
 	return UserRegisteredDomainEvent{
-		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.Must(uuid.NewV7()),
-			OccurredAtUTC: now.UTC(),
-			Type:          EventTypeUserRegistered,
-		},
-		UserID: userID,
+		BaseDomainEvent: domain.NewBaseDomainEvent(EventTypeUserRegistered, now),
+		UserID:          userID,
 	}
 }

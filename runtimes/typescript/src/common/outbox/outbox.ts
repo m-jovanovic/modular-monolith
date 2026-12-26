@@ -99,14 +99,15 @@ export class OutboxSerializerRegistry {
     this.deserializers.set(outboxWireName(eventType), deserializer);
   }
 
-  public deserialize(wireName: string, rawContent: unknown): IDomainEvent {
+  public deserialize(wireName: string, content: string): IDomainEvent {
     const deserializer = this.deserializers.get(wireName);
     if (!deserializer) {
       throw new Error(`Unsupported outbox event type '${wireName}'.`);
     }
-    const parsed =
-      typeof rawContent === "string" ? (JSON.parse(rawContent) as Record<string, unknown>) : (rawContent as Record<string, unknown>);
-    return deserializer(parsed);
+    // A decimal keeps its exact text, so a price never passes through a binary double.
+    const payload = JSON.parse(content, (_key: string, value: unknown, context?: { source?: string }) =>
+      typeof value === "number" && !Number.isSafeInteger(value) ? (context?.source ?? value) : value) as Record<string, unknown>;
+    return deserializer(payload);
   }
 }
 
@@ -115,21 +116,14 @@ export async function insertOutboxMessages(
   schemaName: string,
   entities: readonly Entity[],
   wakeupSignal: OutboxWakeupSignal,
-): Promise<number> {
+): Promise<void> {
   if (!VALID_SCHEMA_REGEX.test(schemaName)) {
     throw new Error(`Invalid schema name '${schemaName}'.`);
   }
 
-  const events: IDomainEvent[] = [];
-  for (const entity of entities) {
-    const pulled = entity.pullDomainEvents();
-    for (const ev of pulled) {
-      events.push(ev);
-    }
-  }
-
+  const events = entities.flatMap((entity) => entity.pullDomainEvents());
   if (events.length === 0) {
-    return 0;
+    return;
   }
 
   const traceParent = getCurrentTraceParent();
@@ -161,14 +155,12 @@ export async function insertOutboxMessages(
   tx.onAfterCommit(() => {
     wakeupSignal.pulse();
   });
-
-  return events.length;
 }
 
 interface OutboxRow {
   readonly id: string;
   readonly type: string;
-  readonly content: unknown;
+  readonly content: string;
   readonly trace_parent: string | null;
   readonly occurred_on_utc: Date;
   readonly attempt_count: number;
@@ -422,7 +414,7 @@ export class ModuleOutboxProcessor {
       await client.query("BEGIN");
       // Several instances can poll together: SKIP LOCKED hands each one a disjoint batch.
       const res = await client.query<OutboxRow>(
-        `SELECT id, type, content, trace_parent, occurred_on_utc, attempt_count
+        `SELECT id, type, content::text AS content, trace_parent, occurred_on_utc, attempt_count
          FROM ${this.schemaName}.outbox_messages
          WHERE processed_on_utc IS NULL
            AND attempt_count < $2
