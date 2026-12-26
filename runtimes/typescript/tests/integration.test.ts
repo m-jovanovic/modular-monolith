@@ -1397,8 +1397,8 @@ describe(
         body: { email, password: "Demo!User123", firstName: "Grace", lastName: "Hopper" },
       });
       const { userId } = registration.data;
-      const instant = new Date();
-      for (const firstName of ["First", "Second"]) {
+      const instant = new Date(Date.now() + 60_000);
+      for (const firstName of ["First", "Second", "Third"]) {
         const writer = new UpdateUserProfileCommandHandler({
           db: new UsersDb(runtime.pool, new OutboxWakeupSignal()), clock: () => instant,
         });
@@ -1412,7 +1412,7 @@ describe(
          WHERE type='UserProfileUpdatedDomainEvent.v1' AND content->>'userId'=$1
          ORDER BY first`, [userId],
       );
-      assert.deepEqual(rows.map(r => r.first), ["First", "Second"]);
+      assert.deepEqual(rows.map(r => r.first), ["First", "Second", "Third"]);
       const handler = createOrdersUserProfileUpdatedIntegrationEventHandler(new UpsertCustomerCommandHandler({
         db: new OrdersDb(runtime.pool, new OutboxWakeupSignal()), clock: () => instant,
       }));
@@ -1424,7 +1424,7 @@ describe(
           }));
         }
         const stored = await runtime.pool.query("SELECT first_name FROM orders.customers WHERE id = $1", [userId]);
-        assert.deepEqual(stored.rows, [{ first_name: "Second" }]);
+        assert.deepEqual(stored.rows, [{ first_name: "Third" }]);
       }
     });
 
