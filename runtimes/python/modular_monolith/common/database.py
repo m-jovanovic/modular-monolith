@@ -157,8 +157,7 @@ class PostgresQueryExecutor:
     async def fetch_all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
         async with self._connection() as conn, conn.cursor() as cur:
             await cur.execute(sql, params)
-            rows = await cur.fetchall()
-            return list(rows)
+            return await cur.fetchall()
 
     async def fetch_one(self, sql: str, params: Sequence[Any] = ()) -> dict[str, Any] | None:
         async with self._connection() as conn, conn.cursor() as cur:

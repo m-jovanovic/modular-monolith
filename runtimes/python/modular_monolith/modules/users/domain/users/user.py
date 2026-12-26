@@ -91,10 +91,6 @@ class User(Entity):
         user._raise(UserRegisteredDomainEvent(user_id=uid))
         return Result.success(user)
 
-    def link_external_identity(self, identity_id: str) -> None:
-        if identity_id and identity_id.strip():
-            self.identity_id = identity_id.strip()
-
     def update_profile(self, first_name: str, last_name: str) -> None:
         trimmed_first = first_name.strip()
         trimmed_last = last_name.strip()

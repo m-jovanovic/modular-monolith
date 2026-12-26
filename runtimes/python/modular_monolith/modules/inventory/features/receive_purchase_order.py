@@ -50,8 +50,7 @@ class ReceivePurchaseOrderHandler:
         if prior is not None:
             return Result.success() if prior == cmd.quantity else Result.failure(REFERENCE_CONFLICT)
         now = self.clock()
-        items = await self.db.get_by_product_ids_for_update([order.product_id])
-        item = items.get(order.product_id)
+        item = await self.db.get_by_product_id_for_update(order.product_id)
         if item is None:
             return Result.failure(InventoryErrors.stock_item_not_found(order.product_id))
         if item.is_discontinued:

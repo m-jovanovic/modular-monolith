@@ -19,6 +19,16 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
+from modular_monolith.common.domain import DomainEvent
+
+
+@dataclass(frozen=True)
+class _StepDomainEvent(DomainEvent):
+    sequence: int = 0
+
+
+async def _published(_event: Any) -> None:
+    return None
 
 async def pool_stage_event(pool: Any, schema: str, event_type: str, event_id: UUID, payload: dict[str, Any]) -> None:
     assert schema in {"orders", "inventory"}
@@ -356,18 +366,12 @@ class PostgresApiIntegrationTests(unittest.TestCase):
 
         cls.settings = _make_settings(seed_demo_data=True, apply_migrations=True)
         app = create_app(cls.settings)
-        cls.client = TestClient(app)
-        cls.client.__enter__()
+        cls.client = cls.enterClassContext(TestClient(app))
 
         cls.admin_headers = cls._login("admin@example.com", "Demo!Admin123")
         cls.catalog_headers = cls._login("catalog@example.com", "Demo!Catalog123")
         cls.warehouse_headers = cls._login("warehouse@example.com", "Demo!Warehouse123")
         cls.buyer_headers = cls._login("buyer@example.com", "Demo!Buyer123")
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        if hasattr(cls, "client"):
-            cls.client.__exit__(None, None, None)
 
     @classmethod
     def _login(cls, email: str, password: str) -> dict[str, str]:
@@ -376,6 +380,27 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         token = resp.json()["accessToken"]
         return {"Authorization": f"Bearer {token}"}
 
+    def _expect_status(self, expected: int, method: str, path: str, **kwargs: Any) -> None:
+        response = self.client.request(method, path, **kwargs)
+        self.assertEqual(expected, response.status_code, f"{method} {path}: {response.text}")
+
+    def _wait_for_order(self, order_id: str, status: str) -> dict[str, Any]:
+        def matching_order() -> dict[str, Any] | None:
+            order = self.client.get(f"/api/orders/{order_id}", headers=self.buyer_headers).json()
+            return order if order["status"] == status else None
+
+        order = _poll_until(matching_order)
+        self.assertIsNotNone(order, f"Order {order_id} did not reach {status}")
+        return order
+
+    def _wait_for_pending_shipment(self, order_id: str) -> dict[str, Any]:
+        def matching_shipment() -> dict[str, Any] | None:
+            shipments = self.client.get("/api/shipments", headers=self.warehouse_headers).json()["items"]
+            return next((s for s in shipments if s["orderId"] == order_id and s["status"] == "Pending"), None)
+
+        shipment = _poll_until(matching_shipment)
+        self.assertIsNotNone(shipment, f"Missing pending shipment for order {order_id}")
+        return shipment
     def _create_active_product_and_wait_stock(
         self,
         *,
@@ -464,23 +489,6 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual(("Open", 0), (order["status"], order["receivedQuantity"]))
         self.assertEqual(1, self.client.get(f"/api/inventory/stock/{product_id}").json()["quantityOnHand"])
 
-    def test_concurrent_requests_with_one_idempotency_key_place_one_order(self) -> None:
-        product_id, _ = self._create_active_product_and_wait_stock(sku_prefix="IDEM", initial_stock=20)
-        headers = {**self.buyer_headers, "Idempotency-Key": f"race-{uuid4().hex}"}
-        body = {
-            "shippingStreet": "1 Main",
-            "shippingCity": "London",
-            "shippingCountry": "UK",
-            "shippingPostalCode": "N1",
-            "items": [{"productId": product_id, "quantity": 1}],
-        }
-        with ThreadPoolExecutor(max_workers=8) as workers:
-            responses = list(
-                workers.map(lambda _: self.client.post("/api/orders", headers=headers, json=body), range(8))
-            )
-        self.assertEqual({201}, {r.status_code for r in responses}, [r.text for r in responses])
-        self.assertEqual(1, len({r.json()["orderId"] for r in responses}))
-
     def test_sign_in_over_the_limit_is_refused_with_retry_after(self) -> None:
         from fastapi.testclient import TestClient
 
@@ -503,19 +511,16 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         route = "/api/inventory/purchase-orders"
         create = {"productId": product_id, "supplier": "  North Supply  ", "quantity": 9}
         headers = self.warehouse_headers
-        self.assertEqual(401, self.client.get(route).status_code)
-        self.assertEqual(403, self.client.get(route, headers=self.catalog_headers).status_code)
-        self.assertEqual(403, self.client.post(route, headers=self.buyer_headers, json=create).status_code)
-        self.assertEqual(400, self.client.post(route, headers=headers, json={**create, "supplier": " "}).status_code)
-        self.assertEqual(
-            404, self.client.post(route, headers=headers, json={**create, "productId": str(uuid4())}).status_code
-        )
-        self.assertEqual(404, self.client.post(f"{route}/{uuid4()}/cancel", headers=headers).status_code)
-        self.assertEqual(
-            404,
-            self.client.post(
-                f"{route}/{uuid4()}/receive", headers=headers, json={"quantity": 1, "receiptReference": "R1"}
-            ).status_code,
+        self._expect_status(401, "GET", route)
+        self._expect_status(403, "GET", route, headers=self.catalog_headers)
+        self._expect_status(403, "POST", route, headers=self.buyer_headers, json=create)
+        self._expect_status(400, "POST", route, headers=headers, json={**create, "supplier": " "})
+        self._expect_status(404, "POST", route, headers=headers, json={**create, "productId": str(uuid4())})
+        self._expect_status(404, "POST", f"{route}/{uuid4()}/cancel", headers=headers)
+        self._expect_status(
+            404, "POST", f"{route}/{uuid4()}/receive",
+            headers=headers,
+            json={"quantity": 1, "receiptReference": "R1"},
         )
         created = self.client.post(route, headers=headers, json=create)
         self.assertEqual(201, created.status_code, created.text)
@@ -538,8 +543,8 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual(("PartiallyReceived", 4), (row()["status"], row()["receivedQuantity"]))
         self.assertEqual(409, receive("R1", 2))
         self.assertEqual(409, receive("R2", 6))
-        self.assertEqual(204, self.client.post(f"{route}/{order_id}/cancel", headers=headers).status_code)
-        self.assertEqual(204, self.client.post(f"{route}/{order_id}/cancel", headers=headers).status_code)
+        self._expect_status(204, "POST", f"{route}/{order_id}/cancel", headers=headers)
+        self._expect_status(204, "POST", f"{route}/{order_id}/cancel", headers=headers)
         self.assertEqual(("Cancelled", 4), (row()["status"], row()["receivedQuantity"]))
         self.assertEqual(204, receive("R1", 4))
         self.assertEqual(409, receive("R2", 1))
@@ -552,7 +557,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         order_id = self.client.post(route, headers=headers, json=create).json()["purchaseOrderId"]
         self.assertEqual(204, receive("R1", 9))
         self.assertEqual("Received", row()["status"])
-        self.assertEqual(409, self.client.post(f"{route}/{order_id}/cancel", headers=headers).status_code)
+        self._expect_status(409, "POST", f"{route}/{order_id}/cancel", headers=headers)
 
     def test_01_system_health_ready_architecture_personas_openapi_and_w3c_tracing(self) -> None:
         trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
@@ -595,15 +600,11 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual("LocalJwt", arch["authentication"]["mode"])
         self.assertGreaterEqual(len(arch["eventBus"]["subscriptions"]), 10)
 
-        # Dead-letter replay RBAC and 404
         missing_dl = str(uuid4())
-        self.assertEqual(401, self.client.post(f"/api/system/event-bus/dead-letters/{missing_dl}/replay").status_code)
-        self.assertEqual(
-            403,
-            self.client.post(
-                f"/api/system/event-bus/dead-letters/{missing_dl}/replay",
-                headers=self.buyer_headers,
-            ).status_code,
+        self._expect_status(401, "POST", f"/api/system/event-bus/dead-letters/{missing_dl}/replay")
+        self._expect_status(
+            403, "POST", f"/api/system/event-bus/dead-letters/{missing_dl}/replay",
+            headers=self.buyer_headers,
         )
         r_dl_404 = self.client.post(
             f"/api/system/event-bus/dead-letters/{missing_dl}/replay",
@@ -621,10 +622,8 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual("rabbitmq" if TEST_EVENT_BUS == "RabbitMq" else "in-memory", arch["eventBus"]["transport"])
         self.assertNotIn("otlpEndpoint", json.dumps(arch))
         self.assertNotIn("deadLetters", arch["eventBus"])
-        self.assertEqual(401, self.client.get("/api/system/event-bus/dead-letters").status_code)
-        self.assertEqual(
-            403, self.client.get("/api/system/event-bus/dead-letters", headers=self.buyer_headers).status_code
-        )
+        self._expect_status(401, "GET", "/api/system/event-bus/dead-letters")
+        self._expect_status(403, "GET", "/api/system/event-bus/dead-letters", headers=self.buyer_headers)
         r_dead = self.client.get("/api/system/event-bus/dead-letters", headers=self.admin_headers)
         self.assertEqual(200, r_dead.status_code)
         self.assertEqual([], r_dead.json())
@@ -660,12 +659,12 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                 # Listing needs system:read; retrying and redriving need system:manage.
                 retry = f"/api/system/outbox/orders/{parked_id}/retry"
                 redrive = "/api/system/event-bus/subscriptions/unknown/redrive"
-                self.assertEqual(401, self.client.get("/api/system/outbox/failed").status_code)
+                self._expect_status(401, "GET", "/api/system/outbox/failed")
                 forbidden = self.client.get("/api/system/outbox/failed", headers=self.buyer_headers)
                 self.assertEqual(403, forbidden.status_code)
                 for path in (retry, redrive):
-                    self.assertEqual(401, self.client.post(path).status_code)
-                    self.assertEqual(403, self.client.post(path, headers=self.warehouse_headers).status_code)
+                    self._expect_status(401, "POST", path)
+                    self._expect_status(403, "POST", path, headers=self.warehouse_headers)
 
                 for path in (
                     f"/api/system/outbox/catalog/{parked_id}/retry",
@@ -676,26 +675,22 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                     missing = self.client.post(path, headers=self.admin_headers)
                     self.assertEqual(404, missing.status_code, path)
                     self.assertEqual("General.NotFound", missing.json()["title"])
-                self.assertEqual(204, self.client.post(retry, headers=self.admin_headers).status_code)
+                self._expect_status(204, "POST", retry, headers=self.admin_headers)
             finally:
                 conn.execute("DELETE FROM orders.outbox_messages WHERE id = %s", (parked_id,))
 
     def test_02_users_auth_rbac_profile_and_role_management(self) -> None:
-        # Auth edge cases -> 401
-        self.assertEqual(401, self.client.get("/api/users/me").status_code)
-        self.assertEqual(401, self.client.get("/api/users/me", headers={"Authorization": "Basic abc"}).status_code)
-        self.assertEqual(401, self.client.get("/api/users/me", headers={"Authorization": "Bearer   "}).status_code)
-        self.assertEqual(401, self.client.get("/api/users/me", headers={"Authorization": "Bearer invalid"}).status_code)
+        self._expect_status(401, "GET", "/api/users/me")
+        self._expect_status(401, "GET", "/api/users/me", headers={"Authorization": "Basic abc"})
+        self._expect_status(401, "GET", "/api/users/me", headers={"Authorization": "Bearer   "})
+        self._expect_status(401, "GET", "/api/users/me", headers={"Authorization": "Bearer invalid"})
 
         # Token with missing identity/sub
         no_sub_tok = _sign_custom_jwt(
             self.settings.jwt_secret_key,
             {"iss": "modular-monolith-api", "aud": "modular-monolith-web", "exp": int(time.time()) + 600},
         )
-        self.assertEqual(
-            401,
-            self.client.get("/api/users/me", headers={"Authorization": f"Bearer {no_sub_tok}"}).status_code,
-        )
+        self._expect_status(401, "GET", "/api/users/me", headers={"Authorization": f"Bearer {no_sub_tok}"})
 
         # Token for non-existent user
         ghost_tok = _sign_custom_jwt(
@@ -707,12 +702,8 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                 "exp": int(time.time()) + 600,
             },
         )
-        self.assertEqual(
-            401,
-            self.client.get("/api/users/me", headers={"Authorization": f"Bearer {ghost_tok}"}).status_code,
-        )
+        self._expect_status(401, "GET", "/api/users/me", headers={"Authorization": f"Bearer {ghost_tok}"})
 
-        # Login failures
         r_bad_val = self.client.post("/api/users/login", json={"email": "bad", "password": ""})
         self.assertEqual(400, r_bad_val.status_code)
         r_bad_cred = self.client.post(
@@ -755,7 +746,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual(email, r_me.json()["email"])
 
         # Customer cannot list all users, admin can
-        self.assertEqual(403, self.client.get("/api/users", headers=user_headers).status_code)
+        self._expect_status(403, "GET", "/api/users", headers=user_headers)
         r_users = self.client.get("/api/users", headers=self.admin_headers)
         self.assertEqual(200, r_users.status_code)
         users_page = r_users.json()
@@ -771,13 +762,10 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             "/api/users/me/profile", headers=user_headers, json={"firstName": "", "lastName": ""}
         )
         self.assertEqual(400, r_prof_bad.status_code)
-        self.assertEqual(
-            204,
-            self.client.put(
-                "/api/users/me/profile",
-                headers=user_headers,
-                json={"firstName": "Augusta", "lastName": "Lovelace"},
-            ).status_code,
+        self._expect_status(
+            204, "PUT", "/api/users/me/profile",
+            headers=user_headers,
+            json={"firstName": "Augusta", "lastName": "Lovelace"},
         )
         r_me2 = self.client.get("/api/users/me", headers=user_headers)
         self.assertEqual("Augusta", r_me2.json()["firstName"])
@@ -786,32 +774,25 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual((r_me2.json()["email"], "Augusta", "Lovelace"), projected[:3])
         self.assertIsNotNone(projected[3])
 
-        # Role management RBAC + validation + invalid role + 404 + success + cache invalidation
-        self.assertEqual(
-            403,
-            self.client.put(f"/api/users/{user_id}/role", headers=user_headers, json={"roleName": "Admin"}).status_code,
-        )
+        self._expect_status(403, "PUT", f"/api/users/{user_id}/role", headers=user_headers, json={"roleName": "Admin"})
         r_role_empty = self.client.put(f"/api/users/{user_id}/role", headers=self.admin_headers, json={"roleName": ""})
         self.assertEqual(400, r_role_empty.status_code)
         null_role = self.client.put(f"/api/users/{user_id}/role", headers=self.admin_headers, json={"roleName": None})
         self.assertEqual(r_role_empty.json(), null_role.json())
-        self.assertEqual(
-            400,
-            self.client.put(
-                f"/api/users/{user_id}/role", headers=self.admin_headers, json={"roleName": "SuperHero"}
-            ).status_code,
+        self._expect_status(
+            400, "PUT", f"/api/users/{user_id}/role",
+            headers=self.admin_headers,
+            json={"roleName": "SuperHero"},
         )
-        self.assertEqual(
-            404,
-            self.client.put(
-                f"/api/users/{uuid4()}/role", headers=self.admin_headers, json={"roleName": "Admin"}
-            ).status_code,
+        self._expect_status(
+            404, "PUT", f"/api/users/{uuid4()}/role",
+            headers=self.admin_headers,
+            json={"roleName": "Admin"},
         )
-        self.assertEqual(
-            204,
-            self.client.put(
-                f"/api/users/{user_id}/role", headers=self.admin_headers, json={"roleName": "CatalogManager"}
-            ).status_code,
+        self._expect_status(
+            204, "PUT", f"/api/users/{user_id}/role",
+            headers=self.admin_headers,
+            json={"roleName": "CatalogManager"},
         )
         # Immediately authorized as CatalogManager without re-login because cache was invalidated
         r_cat_create = self.client.post(
@@ -837,11 +818,10 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         )
         self.assertEqual((409, "Users.LastAdministrator"), (r_last_admin.status_code, r_last_admin.json()["title"]))
         self.assertEqual(204, set_status(user_id, {"isActive": False}))
-        self.assertEqual(401, self.client.get("/api/users/me", headers=user_headers).status_code)
+        self._expect_status(401, "GET", "/api/users/me", headers=user_headers)
         self.assertEqual(204, set_status(user_id, {"isActive": True}))
-        self.assertEqual(200, self.client.get("/api/users/me", headers=user_headers).status_code)
+        self._expect_status(200, "GET", "/api/users/me", headers=user_headers)
 
-        # Invalid UUID triggers FastAPI RequestValidationError -> 400 ProblemDetails
         r_bad_uuid = self.client.put(
             "/api/users/not-a-uuid/role",
             headers=self.admin_headers,
@@ -865,21 +845,15 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertGreaterEqual(len(r_cats.json()), 3)
 
         # Category errors & creation
-        self.assertEqual(
-            403,
-            self.client.post(
-                "/api/catalog/categories",
-                headers=self.buyer_headers,
-                json={"slug": "nope", "name": "Nope", "description": ""},
-            ).status_code,
+        self._expect_status(
+            403, "POST", "/api/catalog/categories",
+            headers=self.buyer_headers,
+            json={"slug": "nope", "name": "Nope", "description": ""},
         )
-        self.assertEqual(
-            400,
-            self.client.post(
-                "/api/catalog/categories",
-                headers=self.catalog_headers,
-                json={"slug": "bad slug!", "name": "", "description": ""},
-            ).status_code,
+        self._expect_status(
+            400, "POST", "/api/catalog/categories",
+            headers=self.catalog_headers,
+            json={"slug": "bad slug!", "name": "", "description": ""},
         )
         slug = f"optics-{uuid4().hex[:6]}"
         r_cat = self.client.post(
@@ -889,22 +863,17 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(201, r_cat.status_code)
         cat_id = r_cat.json()["categoryId"]
-        self.assertEqual(
-            409,
-            self.client.post(
-                "/api/catalog/categories",
-                headers=self.catalog_headers,
-                json={"slug": slug, "name": "Dup", "description": ""},
-            ).status_code,
+        self._expect_status(
+            409, "POST", "/api/catalog/categories",
+            headers=self.catalog_headers,
+            json={"slug": slug, "name": "Dup", "description": ""},
         )
 
         # Product creation errors (validation + missing category)
-        self.assertEqual(
-            400,
-            self.client.post(
-                "/api/catalog/products",
-                headers=self.catalog_headers,
-                json={
+        self._expect_status(
+            400, "POST", "/api/catalog/products",
+            headers=self.catalog_headers,
+            json={
                     "categoryId": cat_id,
                     "sku": "bad sku!",
                     "name": "",
@@ -912,14 +881,11 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                     "currency": "US",
                     "weightGrams": 0,
                 },
-            ).status_code,
         )
-        self.assertEqual(
-            404,
-            self.client.post(
-                "/api/catalog/products",
-                headers=self.catalog_headers,
-                json={
+        self._expect_status(
+            404, "POST", "/api/catalog/products",
+            headers=self.catalog_headers,
+            json={
                     "categoryId": str(uuid4()),
                     "sku": f"MISS-{uuid4().hex[:5].upper()}",
                     "name": "Missing Cat",
@@ -928,10 +894,8 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                     "weightGrams": 100,
                     "publishImmediately": False,
                 },
-            ).status_code,
         )
 
-        # Create draft product, then duplicate SKU -> 409
         sku = f"OPT-{uuid4().hex[:6].upper()}"
         expanded = self.client.post(
             "/api/catalog/products",
@@ -956,12 +920,10 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual(201, r_prod.status_code)
         prod_id = r_prod.json()["productId"]
 
-        self.assertEqual(
-            409,
-            self.client.post(
-                "/api/catalog/products",
-                headers=self.catalog_headers,
-                json={
+        self._expect_status(
+            409, "POST", "/api/catalog/products",
+            headers=self.catalog_headers,
+            json={
                     "categoryId": cat_id,
                     "sku": sku,
                     "name": "Dup SKU",
@@ -970,7 +932,6 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                     "weightGrams": 150,
                     "publishImmediately": False,
                 },
-            ).status_code,
         )
 
         # Get by id & search with filters
@@ -978,7 +939,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual(200, r_get.status_code)
         self.assertEqual("Draft", r_get.json()["status"])
         self.assertEqual("USD", r_get.json()["currency"])
-        self.assertEqual(404, self.client.get(f"/api/catalog/products/{uuid4()}").status_code)
+        self._expect_status(404, "GET", f"/api/catalog/products/{uuid4()}")
 
         r_search = self.client.get(
             "/api/catalog/products",
@@ -987,45 +948,26 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual(200, r_search.status_code)
         self.assertEqual(1, r_search.json()["totalCount"])
 
-        # Update details (validation, 404, success)
-        self.assertEqual(
-            400,
-            self.client.put(
-                f"/api/catalog/products/{prod_id}",
-                headers=self.catalog_headers,
-                json={"name": "", "description": "", "weightGrams": 0},
-            ).status_code,
+        self._expect_status(
+            400, "PUT", f"/api/catalog/products/{prod_id}",
+            headers=self.catalog_headers,
+            json={"name": "", "description": "", "weightGrams": 0},
         )
-        self.assertEqual(
-            404,
-            self.client.put(
-                f"/api/catalog/products/{uuid4()}",
-                headers=self.catalog_headers,
-                json={"name": "X", "description": "Y", "weightGrams": 100},
-            ).status_code,
+        self._expect_status(
+            404, "PUT", f"/api/catalog/products/{uuid4()}",
+            headers=self.catalog_headers,
+            json={"name": "X", "description": "Y", "weightGrams": 100},
         )
-        self.assertEqual(
-            204,
-            self.client.put(
-                f"/api/catalog/products/{prod_id}",
-                headers=self.catalog_headers,
-                json={"name": "Optical Transceiver Pro", "description": "Updated", "weightGrams": 200},
-            ).status_code,
+        self._expect_status(
+            204, "PUT", f"/api/catalog/products/{prod_id}",
+            headers=self.catalog_headers,
+            json={"name": "Optical Transceiver Pro", "description": "Updated", "weightGrams": 200},
         )
 
         # Publish draft -> active -> provisions stock in Inventory
-        self.assertEqual(
-            404,
-            self.client.post(f"/api/catalog/products/{uuid4()}/publish", headers=self.catalog_headers).status_code,
-        )
-        self.assertEqual(
-            204,
-            self.client.post(f"/api/catalog/products/{prod_id}/publish", headers=self.catalog_headers).status_code,
-        )
-        self.assertEqual(
-            409,
-            self.client.post(f"/api/catalog/products/{prod_id}/publish", headers=self.catalog_headers).status_code,
-        )
+        self._expect_status(404, "POST", f"/api/catalog/products/{uuid4()}/publish", headers=self.catalog_headers)
+        self._expect_status(204, "POST", f"/api/catalog/products/{prod_id}/publish", headers=self.catalog_headers)
+        self._expect_status(409, "POST", f"/api/catalog/products/{prod_id}/publish", headers=self.catalog_headers)
 
         stock = _poll_until(
             lambda: r.json() if (r := self.client.get(f"/api/inventory/stock/{prod_id}")).status_code == 200 else None
@@ -1036,60 +978,36 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual(8, self.client.get(f"/api/inventory/stock/{prod_id}").json()["quantityOnHand"])
 
         # Update price on active product (validation, 404, success -> emits ProductPriceUpdated)
-        self.assertEqual(
-            400,
-            self.client.put(
-                f"/api/catalog/products/{prod_id}/price",
-                headers=self.catalog_headers,
-                json={"unitPrice": 0},
-            ).status_code,
+        self._expect_status(
+            400, "PUT", f"/api/catalog/products/{prod_id}/price",
+            headers=self.catalog_headers,
+            json={"unitPrice": 0},
         )
-        self.assertEqual(
-            404,
-            self.client.put(
-                f"/api/catalog/products/{uuid4()}/price",
-                headers=self.catalog_headers,
-                json={"unitPrice": 300.00},
-            ).status_code,
+        self._expect_status(
+            404, "PUT", f"/api/catalog/products/{uuid4()}/price",
+            headers=self.catalog_headers,
+            json={"unitPrice": 300.00},
         )
-        self.assertEqual(
-            204,
-            self.client.put(
-                f"/api/catalog/products/{prod_id}/price",
-                headers=self.catalog_headers,
-                json={"unitPrice": 299.95},
-            ).status_code,
+        self._expect_status(
+            204, "PUT", f"/api/catalog/products/{prod_id}/price",
+            headers=self.catalog_headers,
+            json={"unitPrice": 299.95},
         )
         self.assertEqual(299.95, self.client.get(f"/api/catalog/products/{prod_id}").json()["unitPrice"])
 
         # Discontinue active product -> Inventory marks stock discontinued -> restock rejected
-        self.assertEqual(
-            404,
-            self.client.post(f"/api/catalog/products/{uuid4()}/discontinue", headers=self.catalog_headers).status_code,
+        self._expect_status(404, "POST", f"/api/catalog/products/{uuid4()}/discontinue", headers=self.catalog_headers)
+        self._expect_status(204, "POST", f"/api/catalog/products/{prod_id}/discontinue", headers=self.catalog_headers)
+        self._expect_status(400, "POST", f"/api/catalog/products/{prod_id}/discontinue", headers=self.catalog_headers)
+        self._expect_status(
+            400, "PUT", f"/api/catalog/products/{prod_id}",
+            headers=self.catalog_headers,
+            json={"name": "Nope", "description": "", "weightGrams": 100},
         )
-        self.assertEqual(
-            204,
-            self.client.post(f"/api/catalog/products/{prod_id}/discontinue", headers=self.catalog_headers).status_code,
-        )
-        self.assertEqual(
-            400,
-            self.client.post(f"/api/catalog/products/{prod_id}/discontinue", headers=self.catalog_headers).status_code,
-        )
-        self.assertEqual(
-            400,
-            self.client.put(
-                f"/api/catalog/products/{prod_id}",
-                headers=self.catalog_headers,
-                json={"name": "Nope", "description": "", "weightGrams": 100},
-            ).status_code,
-        )
-        self.assertEqual(
-            400,
-            self.client.put(
-                f"/api/catalog/products/{prod_id}/price",
-                headers=self.catalog_headers,
-                json={"unitPrice": 100.00},
-            ).status_code,
+        self._expect_status(
+            400, "PUT", f"/api/catalog/products/{prod_id}/price",
+            headers=self.catalog_headers,
+            json={"unitPrice": 100.00},
         )
 
         discontinued_stock = _poll_until(
@@ -1155,81 +1073,56 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                 staff_totals | {"outstandingPurchaseOrderCount": None, "quantityOnOrder": None},
                 self.client.get("/api/inventory/overview", headers=headers).json(),
             )
-        self.assertEqual(404, self.client.get(f"/api/inventory/stock/{uuid4()}").status_code)
+        self._expect_status(404, "GET", f"/api/inventory/stock/{uuid4()}")
 
-        # Restock RBAC + validation + 404 + success
-        self.assertEqual(
-            403,
-            self.client.post(
-                f"/api/inventory/stock/{product_id}/restock",
-                headers=self.buyer_headers,
-                json={"quantity": 5, "reference": "No"},
-            ).status_code,
+        self._expect_status(
+            403, "POST", f"/api/inventory/stock/{product_id}/restock",
+            headers=self.buyer_headers,
+            json={"quantity": 5, "reference": "No"},
         )
-        self.assertEqual(
-            400,
-            self.client.post(
-                f"/api/inventory/stock/{product_id}/restock",
-                headers=self.warehouse_headers,
-                json={"quantity": 0, "reference": "Bad"},
-            ).status_code,
+        self._expect_status(
+            400, "POST", f"/api/inventory/stock/{product_id}/restock",
+            headers=self.warehouse_headers,
+            json={"quantity": 0, "reference": "Bad"},
         )
-        self.assertEqual(
-            404,
-            self.client.post(
-                f"/api/inventory/stock/{uuid4()}/restock",
-                headers=self.warehouse_headers,
-                json={"quantity": 5, "reference": "Missing"},
-            ).status_code,
+        self._expect_status(
+            404, "POST", f"/api/inventory/stock/{uuid4()}/restock",
+            headers=self.warehouse_headers,
+            json={"quantity": 5, "reference": "Missing"},
         )
-        self.assertEqual(
-            204,
-            self.client.post(
-                f"/api/inventory/stock/{product_id}/restock",
-                headers=self.warehouse_headers,
-                json={"quantity": 5, "reference": "PO-2026-01"},
-            ).status_code,
+        self._expect_status(
+            204, "POST", f"/api/inventory/stock/{product_id}/restock",
+            headers=self.warehouse_headers,
+            json={"quantity": 5, "reference": "PO-2026-01"},
         )
 
         # Adjust validation + 404 + negative below zero + low-stock trigger
-        self.assertEqual(
-            400,
-            self.client.put(
-                f"/api/inventory/stock/{product_id}/adjust",
-                headers=self.warehouse_headers,
-                json={"quantityDelta": -1, "reason": ""},
-            ).status_code,
+        self._expect_status(
+            400, "PUT", f"/api/inventory/stock/{product_id}/adjust",
+            headers=self.warehouse_headers,
+            json={"quantityDelta": -1, "reason": ""},
         )
-        self.assertEqual(
-            404,
-            self.client.put(
-                f"/api/inventory/stock/{uuid4()}/adjust",
-                headers=self.warehouse_headers,
-                json={"quantityDelta": 1, "reason": "Missing"},
-            ).status_code,
+        self._expect_status(
+            404, "PUT", f"/api/inventory/stock/{uuid4()}/adjust",
+            headers=self.warehouse_headers,
+            json={"quantityDelta": 1, "reason": "Missing"},
         )
-        self.assertEqual(
-            400,
-            self.client.put(
-                f"/api/inventory/stock/{product_id}/adjust",
-                headers=self.warehouse_headers,
-                json={"quantityDelta": -999, "reason": "Too negative"},
-            ).status_code,
+        self._expect_status(
+            400, "PUT", f"/api/inventory/stock/{product_id}/adjust",
+            headers=self.warehouse_headers,
+            json={"quantityDelta": -999, "reason": "Too negative"},
         )
-        self.assertEqual(
-            204,
-            self.client.put(
-                f"/api/inventory/stock/{product_id}/adjust",
-                headers=self.warehouse_headers,
-                json={"quantityDelta": -12, "reorderThreshold": 5, "reason": "Cycle count variance"},
-            ).status_code,
+        self._expect_status(
+            204, "PUT", f"/api/inventory/stock/{product_id}/adjust",
+            headers=self.warehouse_headers,
+            json={"quantityDelta": -12, "reorderThreshold": 5, "reason": "Cycle count variance"},
         )
         s = self.client.get(f"/api/inventory/stock/{product_id}").json()
         self.assertEqual(3, s["quantityOnHand"])
         self.assertTrue(s["isLowStock"])
 
         # Movements endpoint (auth + filtered)
-        self.assertEqual(401, self.client.get("/api/inventory/movements").status_code)
+        self._expect_status(401, "GET", "/api/inventory/movements")
         r_mov = self.client.get(
             "/api/inventory/movements",
             headers=self.warehouse_headers,
@@ -1281,22 +1174,13 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual(201, r_order.status_code, r_order.text)
         order_id = r_order.json()["orderId"]
 
-        confirmed = _poll_until(
-            lambda: (
-                o
-                if (o := self.client.get(f"/api/orders/{order_id}", headers=self.buyer_headers).json())["status"]
-                == "Confirmed"
-                else None
-            )
-        )
-        self.assertIsNotNone(confirmed)
+        confirmed = self._wait_for_order(order_id, "Confirmed")
         self.assertEqual(1, len(confirmed["items"]))
         self.assertEqual(3, confirmed["items"][0]["quantity"])
         self.assertEqual("Renamed after publication", confirmed["items"][0]["productName"])
         self.assertEqual(375.0, confirmed["totalAmount"])
 
-        # Orders list & overview & 404
-        self.assertEqual(404, self.client.get(f"/api/orders/{uuid4()}", headers=self.buyer_headers).status_code)
+        self._expect_status(404, "GET", f"/api/orders/{uuid4()}", headers=self.buyer_headers)
         r_buyer_orders = self.client.get("/api/orders", headers=self.buyer_headers)
         self.assertEqual(200, r_buyer_orders.status_code)
         self.assertTrue(any(o["id"] == order_id for o in r_buyer_orders.json()["items"]))
@@ -1337,19 +1221,17 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(201, created.status_code)
         other_headers = self._login(other_email, password)
-        self.assertEqual(404, self.client.get(f"/api/orders/{order_id}", headers=other_headers).status_code)
-        self.assertEqual(404, self.client.post(f"/api/orders/{order_id}/cancel", headers=other_headers).status_code)
+        self._expect_status(404, "GET", f"/api/orders/{order_id}", headers=other_headers)
+        self._expect_status(404, "POST", f"/api/orders/{order_id}/cancel", headers=other_headers)
         overview = self.client.get("/api/orders/overview", headers=other_headers).json()
         self.assertEqual(0, overview["totalOrders"])
         self.assertEqual([], overview["confirmedRevenueByCurrency"])
         self.assertEqual([], self.client.get("/api/shipments", headers=other_headers).json()["items"])
-        self.assertEqual(404, self.client.get(f"/api/shipments/{shipment_id}", headers=other_headers).status_code)
-        self.assertEqual(200, self.client.get(f"/api/shipments/{shipment_id}", headers=self.buyer_headers).status_code)
+        self._expect_status(404, "GET", f"/api/shipments/{shipment_id}", headers=other_headers)
+        self._expect_status(200, "GET", f"/api/shipments/{shipment_id}", headers=self.buyer_headers)
 
-        self.assertEqual(
-            200, self.client.get(f"/api/shipments/{shipment_id}", headers=self.warehouse_headers).status_code
-        )
-        self.assertEqual(404, self.client.get(f"/api/shipments/{uuid4()}", headers=self.warehouse_headers).status_code)
+        self._expect_status(200, "GET", f"/api/shipments/{shipment_id}", headers=self.warehouse_headers)
+        self._expect_status(404, "GET", f"/api/shipments/{uuid4()}", headers=self.warehouse_headers)
         self.assertEqual(
             [],
             self.client.get("/api/shipments", headers=self.warehouse_headers, params={"status": "NoSuchStatus"}).json()[
@@ -1358,33 +1240,15 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         )
 
         # RBAC check: customer cannot manage shipment
-        self.assertEqual(
-            403,
-            self.client.post(f"/api/shipments/{shipment_id}/start-picking", headers=self.buyer_headers).status_code,
-        )
+        self._expect_status(403, "POST", f"/api/shipments/{shipment_id}/start-picking", headers=self.buyer_headers)
 
-        # Start picking (404, 204, 409)
-        self.assertEqual(
-            404, self.client.post(f"/api/shipments/{uuid4()}/start-picking", headers=self.warehouse_headers).status_code
-        )
-        self.assertEqual(
-            204,
-            self.client.post(f"/api/shipments/{shipment_id}/start-picking", headers=self.warehouse_headers).status_code,
-        )
-        self.assertEqual(
-            409,
-            self.client.post(f"/api/shipments/{shipment_id}/start-picking", headers=self.warehouse_headers).status_code,
-        )
+        self._expect_status(404, "POST", f"/api/shipments/{uuid4()}/start-picking", headers=self.warehouse_headers)
+        self._expect_status(204, "POST", f"/api/shipments/{shipment_id}/start-picking", headers=self.warehouse_headers)
+        self._expect_status(409, "POST", f"/api/shipments/{shipment_id}/start-picking", headers=self.warehouse_headers)
 
-        # Pack (404, 204)
-        self.assertEqual(
-            404, self.client.post(f"/api/shipments/{uuid4()}/pack", headers=self.warehouse_headers).status_code
-        )
-        self.assertEqual(
-            204, self.client.post(f"/api/shipments/{shipment_id}/pack", headers=self.warehouse_headers).status_code
-        )
+        self._expect_status(404, "POST", f"/api/shipments/{uuid4()}/pack", headers=self.warehouse_headers)
+        self._expect_status(204, "POST", f"/api/shipments/{shipment_id}/pack", headers=self.warehouse_headers)
 
-        # Dispatch (validation 400, 404, 204, 409)
         expanded = self.client.post(
             f"/api/shipments/{shipment_id}/dispatch",
             headers=self.warehouse_headers,
@@ -1392,49 +1256,29 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(400, expanded.status_code)
         self.assertEqual("TrackingCode.MaxLength", expanded.json()["errors"][0]["code"])
-        self.assertEqual(
-            400,
-            self.client.post(
-                f"/api/shipments/{shipment_id}/dispatch",
-                headers=self.warehouse_headers,
-                json={"carrier": "", "trackingCode": None},
-            ).status_code,
+        self._expect_status(
+            400, "POST", f"/api/shipments/{shipment_id}/dispatch",
+            headers=self.warehouse_headers,
+            json={"carrier": "", "trackingCode": None},
         )
-        self.assertEqual(
-            404,
-            self.client.post(
-                f"/api/shipments/{uuid4()}/dispatch",
-                headers=self.warehouse_headers,
-                json={"carrier": "FedEx", "trackingCode": "TRK-404"},
-            ).status_code,
+        self._expect_status(
+            404, "POST", f"/api/shipments/{uuid4()}/dispatch",
+            headers=self.warehouse_headers,
+            json={"carrier": "FedEx", "trackingCode": "TRK-404"},
         )
-        self.assertEqual(
-            204,
-            self.client.post(
-                f"/api/shipments/{shipment_id}/dispatch",
-                headers=self.warehouse_headers,
-                json={"carrier": "FedEx Freight", "trackingCode": "FDX-2026-001"},
-            ).status_code,
+        self._expect_status(
+            204, "POST", f"/api/shipments/{shipment_id}/dispatch",
+            headers=self.warehouse_headers,
+            json={"carrier": "FedEx Freight", "trackingCode": "FDX-2026-001"},
         )
-        self.assertEqual(
-            409,
-            self.client.post(
-                f"/api/shipments/{shipment_id}/dispatch",
-                headers=self.warehouse_headers,
-                json={"carrier": "FedEx", "trackingCode": "DUP"},
-            ).status_code,
+        self._expect_status(
+            409, "POST", f"/api/shipments/{shipment_id}/dispatch",
+            headers=self.warehouse_headers,
+            json={"carrier": "FedEx", "trackingCode": "DUP"},
         )
 
         # Order transitions to Shipped & Inventory commits dispatched stock
-        shipped_order = _poll_until(
-            lambda: (
-                o
-                if (o := self.client.get(f"/api/orders/{order_id}", headers=self.buyer_headers).json())["status"]
-                == "Shipped"
-                else None
-            )
-        )
-        self.assertIsNotNone(shipped_order)
+        shipped_order = self._wait_for_order(order_id, "Shipped")
         self.assertEqual("FedEx Freight", shipped_order["carrier"])
         self.assertEqual("FDX-2026-001", shipped_order["trackingCode"])
 
@@ -1448,36 +1292,17 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         )
         self.assertIsNotNone(committed_stock)
 
-        # Cannot cancel shipped order -> 409
-        self.assertEqual(
-            409,
-            self.client.post(
-                f"/api/orders/{order_id}/cancel",
-                headers=self.buyer_headers,
-                json={"reason": "Too late"},
-            ).status_code,
+        self._expect_status(
+            409, "POST", f"/api/orders/{order_id}/cancel",
+            headers=self.buyer_headers,
+            json={"reason": "Too late"},
         )
 
-        # Deliver (404, 204, 409) -> Order becomes Delivered
-        self.assertEqual(
-            404, self.client.post(f"/api/shipments/{uuid4()}/deliver", headers=self.warehouse_headers).status_code
-        )
-        self.assertEqual(
-            204, self.client.post(f"/api/shipments/{shipment_id}/deliver", headers=self.warehouse_headers).status_code
-        )
-        self.assertEqual(
-            409, self.client.post(f"/api/shipments/{shipment_id}/deliver", headers=self.warehouse_headers).status_code
-        )
+        self._expect_status(404, "POST", f"/api/shipments/{uuid4()}/deliver", headers=self.warehouse_headers)
+        self._expect_status(204, "POST", f"/api/shipments/{shipment_id}/deliver", headers=self.warehouse_headers)
+        self._expect_status(409, "POST", f"/api/shipments/{shipment_id}/deliver", headers=self.warehouse_headers)
 
-        delivered_order = _poll_until(
-            lambda: (
-                o
-                if (o := self.client.get(f"/api/orders/{order_id}", headers=self.buyer_headers).json())["status"]
-                == "Delivered"
-                else None
-            )
-        )
-        self.assertIsNotNone(delivered_order)
+        self._wait_for_order(order_id, "Delivered")
 
     def test_06_orders_stock_shortage_mixed_currency_and_validation(self) -> None:
         usd_prod, _ = self._create_active_product_and_wait_stock(
@@ -1487,31 +1312,29 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             sku_prefix="EURO", initial_stock=5, reorder_threshold=1, currency="EUR"
         )
 
-        # Validation failure
-        self.assertEqual(
-            400,
-            self.client.post(
-                "/api/orders",
-                headers=self.buyer_headers,
-                json={
+        self._expect_status(
+            400, "POST", "/api/orders",
+            headers=self.buyer_headers,
+            json={
                     "shippingStreet": "",
                     "shippingCity": "",
                     "shippingCountry": "",
                     "shippingPostalCode": "",
                     "items": [{"productId": usd_prod, "quantity": 0}],
                 },
-            ).status_code,
         )
 
-        # Unavailable product
+        address = {
+            "shippingStreet": "1 Main",
+            "shippingCity": "Austin",
+            "shippingCountry": "USA",
+            "shippingPostalCode": "78701",
+        }
         r_unavail = self.client.post(
             "/api/orders",
             headers=self.buyer_headers,
             json={
-                "shippingStreet": "1 Main",
-                "shippingCity": "Austin",
-                "shippingCountry": "USA",
-                "shippingPostalCode": "78701",
+                **address,
                 "items": [{"productId": str(uuid4()), "quantity": 1}],
             },
         )
@@ -1523,10 +1346,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             "/api/orders",
             headers=self.buyer_headers,
             json={
-                "shippingStreet": "1 Main",
-                "shippingCity": "Austin",
-                "shippingCountry": "USA",
-                "shippingPostalCode": "78701",
+                **address,
                 "items": [
                     {"productId": usd_prod, "quantity": 1},
                     {"productId": eur_prod, "quantity": 1},
@@ -1541,25 +1361,14 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             "/api/orders",
             headers=self.buyer_headers,
             json={
-                "shippingStreet": "1 Main",
-                "shippingCity": "Austin",
-                "shippingCountry": "USA",
-                "shippingPostalCode": "78701",
+                **address,
                 "items": [{"productId": usd_prod, "quantity": 5}],
             },
         )
         self.assertEqual(201, r_short.status_code)
         short_order_id = r_short.json()["orderId"]
 
-        rejected = _poll_until(
-            lambda: (
-                o
-                if (o := self.client.get(f"/api/orders/{short_order_id}", headers=self.buyer_headers).json())["status"]
-                == "StockRejected"
-                else None
-            )
-        )
-        self.assertIsNotNone(rejected)
+        rejected = self._wait_for_order(short_order_id, "StockRejected")
         self.assertIn("requested 5", rejected["rejectionReason"])
 
     def test_07_order_cancellation_releases_stock_and_cancels_shipment(self) -> None:
@@ -1582,38 +1391,15 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         order_id = r_order.json()["orderId"]
 
         # Wait for confirmation AND pending shipment creation
-        shipment = _poll_until(
-            lambda: next(
-                (
-                    s
-                    for s in self.client.get("/api/shipments", headers=self.warehouse_headers).json()["items"]
-                    if s["orderId"] == order_id and s["status"] == "Pending"
-                ),
-                None,
-            )
-        )
-        self.assertIsNotNone(shipment)
+        shipment = self._wait_for_pending_shipment(order_id)
         shipment_id = shipment["id"]
 
-        # Cancel unknown order -> 404
-        self.assertEqual(404, self.client.post(f"/api/orders/{uuid4()}/cancel", headers=self.buyer_headers).status_code)
+        self._expect_status(404, "POST", f"/api/orders/{uuid4()}/cancel", headers=self.buyer_headers)
 
         # Cancel with no body -> 204; Shipments accepts it, so the order ends Cancelled and a second cancel -> 409
-        self.assertEqual(
-            204, self.client.post(f"/api/orders/{order_id}/cancel", headers=self.buyer_headers).status_code
-        )
-        cancelled_order = _poll_until(
-            lambda: (
-                o
-                if (o := self.client.get(f"/api/orders/{order_id}", headers=self.buyer_headers).json())["status"]
-                == "Cancelled"
-                else None
-            )
-        )
-        self.assertIsNotNone(cancelled_order)
-        self.assertEqual(
-            409, self.client.post(f"/api/orders/{order_id}/cancel", headers=self.buyer_headers).status_code
-        )
+        self._expect_status(204, "POST", f"/api/orders/{order_id}/cancel", headers=self.buyer_headers)
+        self._wait_for_order(order_id, "Cancelled")
+        self._expect_status(409, "POST", f"/api/orders/{order_id}/cancel", headers=self.buyer_headers)
 
         # Stock released and shipment cancelled
         released_stock = _poll_until(
@@ -1688,11 +1474,11 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             "items": [{"productId": product_id, "quantity": 2}],
         }
         key_headers = {**self.buyer_headers, "Idempotency-Key": f"retry-{uuid4().hex}"}
-        with ThreadPoolExecutor(max_workers=3) as workers:
+        with ThreadPoolExecutor(max_workers=8) as workers:
             responses = list(
-                workers.map(lambda _: self.client.post("/api/orders", headers=key_headers, json=body), range(3))
+                workers.map(lambda _: self.client.post("/api/orders", headers=key_headers, json=body), range(8))
             )
-        self.assertEqual([201, 201, 201], [r.status_code for r in responses])
+        self.assertEqual([201] * 8, [r.status_code for r in responses], [r.text for r in responses])
         order_ids = {r.json()["orderId"] for r in responses}
         self.assertEqual(1, len(order_ids), "A retried request with the same key must return the same order.")
         order_id = order_ids.pop()
@@ -1703,22 +1489,10 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual(400, too_long.status_code)
         self.assertIn("IdempotencyKey", json.dumps(too_long.json()))
 
-        shipment = _poll_until(
-            lambda: next(
-                (
-                    s
-                    for s in self.client.get("/api/shipments", headers=self.warehouse_headers).json()["items"]
-                    if s["orderId"] == order_id and s["status"] == "Pending"
-                ),
-                None,
-            )
-        )
-        self.assertIsNotNone(shipment)
-        self.assertEqual(
-            204,
-            self.client.post(
-                f"/api/shipments/{shipment['id']}/start-picking", headers=self.warehouse_headers
-            ).status_code,
+        shipment = self._wait_for_pending_shipment(order_id)
+        self._expect_status(
+            204, "POST", f"/api/shipments/{shipment['id']}/start-picking",
+            headers=self.warehouse_headers,
         )
         # Wait for Orders to record the fulfilment start before cancelling, so the cancel cannot win the race.
         self.assertTrue(_poll_until(lambda: _order_fulfilment_started(order_id)))
@@ -1730,7 +1504,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         )
 
         # Customers see their own orders and shipments, not warehouse stock movements.
-        self.assertEqual(403, self.client.get("/api/inventory/movements", headers=self.buyer_headers).status_code)
+        self._expect_status(403, "GET", "/api/inventory/movements", headers=self.buyer_headers)
 
         # Two operators dispatch the same shipment at once: one wins, the other gets a 409, and the
         # shipment is dispatched (and its stock committed) once.
@@ -1766,15 +1540,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(201, placed.status_code, placed.text)
         order_id = placed.json()["orderId"]
-        order = _poll_until(
-            lambda: (
-                o
-                if (o := self.client.get(f"/api/orders/{order_id}", headers=self.buyer_headers).json())["status"]
-                == "Confirmed"
-                else None
-            )
-        )
-        self.assertIsNotNone(order)
+        order = self._wait_for_order(order_id, "Confirmed")
         buyer_id = order["customerId"]
         shipment_id = _poll_until(
             lambda: next(
@@ -1857,7 +1623,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
 
             self.assertEqual(order_id, get(f"/api/orders/{order_id}", self.admin_headers)["id"])
             self.assertEqual(order_id, get(f"/api/orders/{order_id}", self.buyer_headers)["id"])
-            self.assertEqual(404, self.client.get(f"/api/orders/{order_id}", headers=stranger_headers).status_code)
+            self._expect_status(404, "GET", f"/api/orders/{order_id}", headers=stranger_headers)
 
             # Shipments: the status filter and the owner filter, alone and together.
             for headers in (self.warehouse_headers, self.buyer_headers):
@@ -1869,9 +1635,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                 self.assertEqual(shipment_id, get(f"/api/shipments/{shipment_id}", headers)["id"])
             self.assertEqual(0, get("/api/shipments", stranger_headers)["totalCount"])
             self.assertEqual(0, get("/api/shipments", stranger_headers, status="Pending")["totalCount"])
-            self.assertEqual(
-                404, self.client.get(f"/api/shipments/{shipment_id}", headers=stranger_headers).status_code
-            )
+            self._expect_status(404, "GET", f"/api/shipments/{shipment_id}", headers=stranger_headers)
 
             # Stock movements: with and without the product filter.
             recent = get("/api/inventory/movements", self.warehouse_headers, limit=200)
@@ -2149,9 +1913,6 @@ class FirstAdministratorTests(unittest.TestCase):
         )
         from modular_monolith.modules.users.features.register_user import RegisterUserCommandHandler
 
-        async def _published(_event: Any) -> None:
-            return None
-
         async def _process(command: CreateFirstAdminCommand, all_checked: asyncio.Barrier) -> Any:
             """One worker process: its own pool, and its first check runs before any process has written."""
             async with create_async_pool(TEST_DB_URL, 2) as pool:
@@ -2263,12 +2024,7 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.01)
 
     async def test_several_workers_dispatch_every_message_exactly_once_and_in_parallel(self) -> None:
-        from modular_monolith.common.domain import DomainEvent
         from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
-
-        @dataclass(frozen=True)
-        class _StepDomainEvent(DomainEvent):
-            sequence: int = 0
 
         total, workers = 200, 4
         handled: dict[int, int] = {}
@@ -2305,12 +2061,7 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(outbox.is_busy)
 
     async def test_one_worker_dispatches_several_messages_at_once_and_retries_only_the_failed_one(self) -> None:
-        from modular_monolith.common.domain import DomainEvent
         from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
-
-        @dataclass(frozen=True)
-        class _StepDomainEvent(DomainEvent):
-            sequence: int = 0
 
         total, concurrency, failing = 60, 3, 7
         first: dict[int, int] = {}
@@ -2355,12 +2106,7 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({"processed": total, "attempts": 1, "receipts": 2 * total}, await self._bookkeeping())
 
     async def test_slow_messages_do_not_hold_up_the_outbox_and_finish_on_their_own(self) -> None:
-        from modular_monolith.common.domain import DomainEvent
         from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
-
-        @dataclass(frozen=True)
-        class _StepDomainEvent(DomainEvent):
-            sequence: int = 0
 
         # The slow ones take every slot of the only worker.
         total, slow, failing = 60, 2, 1
@@ -2399,12 +2145,7 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_slow_message_keeps_its_lease_until_it_is_finished(self) -> None:
         from modular_monolith.common import outbox as outbox_module
-        from modular_monolith.common.domain import DomainEvent
         from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
-
-        @dataclass(frozen=True)
-        class _StepDomainEvent(DomainEvent):
-            pass
 
         calls = 0
 
@@ -2432,12 +2173,7 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({"processed": 1, "attempts": 0, "receipts": 1}, await self._bookkeeping())
 
     async def test_stopping_the_outbox_cancels_a_slow_message(self) -> None:
-        from modular_monolith.common.domain import DomainEvent
         from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
-
-        @dataclass(frozen=True)
-        class _StepDomainEvent(DomainEvent):
-            pass
 
         cancelled = asyncio.Event()
 
@@ -2460,7 +2196,6 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({"processed": 0, "attempts": 0, "receipts": 0}, await self._bookkeeping())
 
     async def test_a_parked_message_is_listed_and_a_retry_runs_only_the_failed_handler_again(self) -> None:
-        from modular_monolith.common.domain import DomainEvent
         from modular_monolith.common.metrics import OUTBOX_FAILED, OUTBOX_PARKED, Metrics
         from modular_monolith.common.outbox import (
             OutboxOptions,
@@ -2468,10 +2203,6 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
             list_failed_messages,
             retry_failed_message,
         )
-
-        @dataclass(frozen=True)
-        class _StepDomainEvent(DomainEvent):
-            sequence: int = 0
 
         ran: list[str] = []
 
@@ -2555,14 +2286,9 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("second", ran)
 
     async def test_one_worker_and_one_consumer_handle_events_in_outbox_order(self) -> None:
-        from modular_monolith.common.domain import DomainEvent
         from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, create_event_bus
         from modular_monolith.common.event_bus.events import IntegrationEvent
         from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
-
-        @dataclass(frozen=True)
-        class _StepDomainEvent(DomainEvent):
-            sequence: int = 0
 
         @dataclass(frozen=True)
         class _StepIntegrationEvent(IntegrationEvent):
@@ -2834,6 +2560,13 @@ class InventoryDiscontinuedOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
             "tombstones": tombstones["n"],
         }
 
+    @staticmethod
+    def _discontinued_stock() -> dict[str, Any]:
+        return {
+            "items": [("Rack unit", 7, 0, 2, True)],
+            "movements": [("InitialStock", 7, "Opening stock")],
+            "tombstones": 1,
+        }
     async def test_discontinued_before_published_ends_like_the_in_order_sequence(self) -> None:
         in_order, swapped = uuid4(), uuid4()
         await self._publish_with_opening_stock(in_order)
@@ -2845,9 +2578,7 @@ class InventoryDiscontinuedOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
         await self._publish_with_opening_stock(swapped)
 
         self.assertEqual(expected, await self._state(swapped))
-        self.assertEqual(1, expected["tombstones"])
-        self.assertEqual([("Rack unit", 7, 0, 2, True)], expected["items"])
-        self.assertEqual([("InitialStock", 7, "Opening stock")], expected["movements"])
+        self.assertEqual(self._discontinued_stock(), expected)
 
         # The same through the published event handler: no opening stock, so no movement either.
         empty = uuid4()
@@ -2868,14 +2599,7 @@ class InventoryDiscontinuedOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
         await self._discontinue(product_id)
 
         self.assertEqual(once, await self._state(product_id))
-        self.assertEqual(
-            {
-                "items": [("Rack unit", 7, 0, 2, True)],
-                "movements": [("InitialStock", 7, "Opening stock")],
-                "tombstones": 1,
-            },
-            once,
-        )
+        self.assertEqual(self._discontinued_stock(), once)
 
     async def test_published_waits_for_a_discontinued_that_has_not_committed_yet(self) -> None:
         product_id = uuid4()
@@ -2904,14 +2628,7 @@ class InventoryDiscontinuedOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([], (await self._state(product_id))["items"])
 
         await publish
-        self.assertEqual(
-            {
-                "items": [("Rack unit", 7, 0, 2, True)],
-                "movements": [("InitialStock", 7, "Opening stock")],
-                "tombstones": 1,
-            },
-            await self._state(product_id),
-        )
+        self.assertEqual(self._discontinued_stock(), await self._state(product_id))
 
 
 @unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
@@ -3012,9 +2729,6 @@ class CustomerProjectionOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
             async def get_active_products_by_ids(self, product_ids: Any) -> dict[UUID, ProductSnapshot]:
                 return {pid: ProductSnapshot(pid, "SKU-1", "Item", Decimal("50"), "USD", 100) for pid in product_ids}
 
-        async def _published(_event: Any) -> None:
-            return None
-
         self.db.on(OrderPlacedDomainEvent, "Test", _published)
         place = PlaceOrderCommandHandler(_OneProductCatalog(), system_clock, self.db)
         recipient = "📦" * 200
@@ -3090,9 +2804,6 @@ class UserProfileUpdateLockTests(unittest.IsolatedAsyncioTestCase):
         await apply_users_migrations(pool)
         db = UsersDb(pool)
 
-        async def _published(_event: Any) -> None:
-            return None
-
         db.on(UserProfileUpdatedDomainEvent, "Test", _published)
         user_id = uuid4()
         email = f"{user_id.hex}@example.com"
@@ -3136,17 +2847,7 @@ class UserProfileUpdateLockTests(unittest.IsolatedAsyncioTestCase):
         async with pool.connection() as holder, holder.transaction():
             await holder.execute("SELECT id FROM users.users WHERE id = %s FOR UPDATE", (user_id,))
             update = asyncio.create_task(_update_profile())
-            async with pool.connection() as observer:
-                while True:
-                    cur = await observer.execute(
-                        "SELECT COUNT(*) AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
-                        "WHERE NOT l.granted AND a.query LIKE %s",
-                        ("%users.users%",),
-                    )
-                    if (await cur.fetchone())["n"] > 0:
-                        break
-                    self.assertFalse(update.done(), "The profile update did not wait for the user's row lock.")
-                    await asyncio.sleep(0.01)
+            await _wait_until_blocked_on(self, pool, "users.users", update)
             released_at = utc_now()
 
         with self.assertRaises(_Rollback):
@@ -3231,9 +2932,6 @@ class CommandRowLockAndUniqueRaceTests(unittest.IsolatedAsyncioTestCase):
 
         _, product_id = await self._product()
         db = CatalogDb(self.pool)
-
-        async def _published(_event: Any) -> None:
-            return None
 
         db.on(ProductPriceUpdatedDomainEvent, "Test", _published)
         update_price = db.transactional(UpdateProductPriceCommandHandler(system_clock, db).handle)
@@ -3321,9 +3019,6 @@ class CommandRowLockAndUniqueRaceTests(unittest.IsolatedAsyncioTestCase):
 
         db = UsersDb(self.pool)
 
-        async def _published(_event: Any) -> None:
-            return None
-
         db.on(UserRegisteredDomainEvent, "Test", _published)
         register = RegisterUserCommandHandler(_Hasher(), system_clock, db)
         jwt = Hs512JwtProvider("iss", "aud", "x" * 64)
@@ -3356,9 +3051,6 @@ class CommandRowLockAndUniqueRaceTests(unittest.IsolatedAsyncioTestCase):
         user_id, email = await self._user(identity)
         _, other_email = await self._user()
         db = UsersDb(self.pool)
-
-        async def _published(_event: Any) -> None:
-            return None
 
         db.on(UserRegisteredDomainEvent, "Test", _published)
         provision = ProvisionExternalUserCommandHandler(system_clock, db)
@@ -3445,9 +3137,6 @@ class PlaceOrderRefusalTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.pool.close)
         await apply_orders_migrations(self.pool)
         self.db = OrdersDb(self.pool)
-
-        async def _published(_event: Any) -> None:
-            return None
 
         self.db.on(OrderPlacedDomainEvent, "Test", _published)
 
@@ -3567,9 +3256,6 @@ class InventoryRepeatedEventTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.pool.close)
         await apply_inventory_migrations(self.pool)
         self.db = db = InventoryDb(self.pool)
-
-        async def _published(_event: Any) -> None:
-            return None
 
         db.on(OrderStockReservedDomainEvent, "Test", _published)
         self.product_id, self.order_id = uuid4(), uuid4()

@@ -28,13 +28,6 @@ class InventoryErrors:
         )
 
     @staticmethod
-    def reservation_not_found(order_id: UUID) -> Error:
-        return Error.not_found(
-            "Inventory.ReservationNotFound",
-            f"Stock reservation for order '{order_id}' was not found.",
-        )
-
-    @staticmethod
     def insufficient_stock(sku: str, requested: int, available: int) -> Error:
         return Error.conflict(
             "Inventory.InsufficientStock",

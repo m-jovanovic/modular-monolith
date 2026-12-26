@@ -8,11 +8,10 @@ from typing import Any
 import aio_pika
 from aio_pika.abc import AbstractChannel, AbstractIncomingMessage, AbstractRobustConnection
 
-from modular_monolith.common.event_bus.dispatcher import SubscriptionDispatcher
+from modular_monolith.common.event_bus.dispatcher import SubscriptionDispatcher, publish_span
 from modular_monolith.common.event_bus.events import IntegrationEvent, build_topic_name
 from modular_monolith.common.event_bus.subscriptions import Subscription, Subscriptions
 from modular_monolith.common.serialization import encode, from_json, to_json
-from modular_monolith.common.telemetry import trace_span
 
 logger = logging.getLogger("modular_monolith.event_bus.rabbitmq")
 
@@ -115,15 +114,7 @@ class RabbitMqEventBus:
             raise RuntimeError("RabbitMQ is not connected.")
         topic_name = build_topic_name(type(integration_event))
         self._dispatcher.record_published(topic_name)
-        with trace_span(
-            f"publish {topic_name}",
-            kind=4,
-            attributes={
-                "messaging.system": self.transport_name,
-                "messaging.destination.name": topic_name,
-                "messaging.message.id": str(integration_event.id),
-            },
-        ) as span:
+        with publish_span(self.transport_name, topic_name, integration_event) as span:
             message = aio_pika.Message(
                 body=to_json(encode(integration_event)).encode("utf-8"),
                 message_id=str(integration_event.id),

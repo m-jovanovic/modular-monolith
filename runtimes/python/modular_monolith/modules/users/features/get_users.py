@@ -68,18 +68,12 @@ class GetUsersQueryHandler:
             (self._COUNT_SQL.format(where=where), filter_params),
             (self._SQL.format(where=where), (*filter_params, page_size, offset)),
         )
-        ordered_ids: list[UUID] = []
         grouped: dict[UUID, list[dict[str, object]]] = {}
         for row in rows:
-            uid: UUID = row["id"]
-            if uid not in grouped:
-                ordered_ids.append(uid)
-                grouped[uid] = []
-            grouped[uid].append(row)
+            grouped.setdefault(row["id"], []).append(row)
 
         result: list[UserResponse] = []
-        for uid in ordered_ids:
-            group = grouped[uid]
+        for uid, group in grouped.items():
             head = group[0]
             roles = sorted({str(r["role_name"]) for r in group if r["role_name"]})
             result.append(

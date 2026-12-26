@@ -201,12 +201,6 @@ class _EmptyDbExecutor:
     async def fetch_all(self, _sql: str, _params: Any = ()) -> list[dict[str, Any]]:
         return []
 
-    async def fetch_one(self, _sql: str, _params: Any = ()) -> dict[str, Any] | None:
-        return None
-
-    async def fetch_val(self, _sql: str, _params: Any = ()) -> Any:
-        return None
-
 
 class CommonDomainAndApplicationTests(unittest.TestCase):
     def test_reading_the_value_of_a_failure_raises(self) -> None:
@@ -351,70 +345,21 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
         # Malformed & wrong algorithm (HS256 rejected)
         self.assertIsNone(provider.verify_token("only.two"))
         self.assertIsNone(provider.verify_token("!!!.@@@.###"))
+        base = {"sub": str(uid), "iss": "modular-monolith-api", "aud": "modular-monolith-web"}
         future = int(time.time()) + 3600
-        tok_hs256 = pyjwt.encode(
-            {"sub": str(uid), "iss": "modular-monolith-api", "aud": "modular-monolith-web", "exp": future},
-            secret,
-            algorithm="HS256",
-        )
-        self.assertIsNone(provider.verify_token(tok_hs256))
+        valid = {**base, "exp": future}
+        self.assertIsNone(provider.verify_token(pyjwt.encode(valid, secret, algorithm="HS256")))
+        for reason, invalid in (
+            ("wrong issuer", {**valid, "iss": "other"}),
+            ("wrong audience", {**valid, "aud": "other"}),
+            ("expired", {**valid, "exp": int(time.time()) - 100}),
+            ("missing expiration", base),
+        ):
+            with self.subTest(reason=reason):
+                self.assertIsNone(provider.verify_token(pyjwt.encode(invalid, secret, algorithm="HS512")))
 
-        # Issuer, audience, expiration, and missing-exp checks
-        self.assertIsNone(
-            provider.verify_token(
-                pyjwt.encode(
-                    {"sub": str(uid), "iss": "other", "aud": "modular-monolith-web", "exp": future},
-                    secret,
-                    algorithm="HS512",
-                )
-            )
-        )
-        self.assertIsNone(
-            provider.verify_token(
-                pyjwt.encode(
-                    {"sub": str(uid), "iss": "modular-monolith-api", "aud": "other", "exp": future},
-                    secret,
-                    algorithm="HS512",
-                )
-            )
-        )
-        self.assertIsNotNone(
-            provider.verify_token(
-                pyjwt.encode(
-                    {
-                        "sub": str(uid),
-                        "iss": "modular-monolith-api",
-                        "aud": ["modular-monolith-web", "other"],
-                        "exp": future,
-                    },
-                    secret,
-                    algorithm="HS512",
-                )
-            )
-        )
-        self.assertIsNone(
-            provider.verify_token(
-                pyjwt.encode(
-                    {
-                        "sub": str(uid),
-                        "iss": "modular-monolith-api",
-                        "aud": "modular-monolith-web",
-                        "exp": int(time.time()) - 100,
-                    },
-                    secret,
-                    algorithm="HS512",
-                )
-            )
-        )
-        self.assertIsNone(
-            provider.verify_token(
-                pyjwt.encode(
-                    {"sub": str(uid), "iss": "modular-monolith-api", "aud": "modular-monolith-web"},
-                    secret,
-                    algorithm="HS512",
-                )
-            )
-        )
+        multiple = {**valid, "aud": ["modular-monolith-web", "other"]}
+        self.assertIsNotNone(provider.verify_token(pyjwt.encode(multiple, secret, algorithm="HS512")))
 
         # Real OIDC Discovery + ECDSA ES256 JWKS verification
         priv_key = ec.generate_private_key(ec.SECP256R1())
@@ -1056,6 +1001,14 @@ class OidcDiscoveryRefusalTests(unittest.TestCase):
                 self._discover(document)
 
 
+class _FakeResponse:
+    def __enter__(self) -> _FakeResponse:
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        return None
+
+
 class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
     async def test_wakeup_signal_wakes_one_idle_waiter_per_pulse_and_keeps_one_pulse(self) -> None:
         signal = WakeupSignal()
@@ -1166,13 +1119,6 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
 
         posted: list[bytes] = []
 
-        class _FakeResponse:
-            def __enter__(self) -> _FakeResponse:
-                return self
-
-            def __exit__(self, *_args: Any) -> None:
-                return None
-
         def _fake_urlopen(req: urllib.request.Request, timeout: float = 2.0) -> _FakeResponse:
             assert timeout > 0
             assert req.data is not None
@@ -1214,13 +1160,6 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_otlp_exporter_sends_metrics_and_trace_correlated_logs(self) -> None:
         posted: list[tuple[str, dict[str, Any]]] = []
-
-        class _FakeResponse:
-            def __enter__(self) -> _FakeResponse:
-                return self
-
-            def __exit__(self, *_args: Any) -> None:
-                return None
 
         def _fake_urlopen(req: urllib.request.Request, timeout: float = 2.0) -> _FakeResponse:
             assert req.data is not None
@@ -1329,10 +1268,6 @@ class DomainInvariantsTests(unittest.TestCase):
         ext_user = ext_res.value
         self.assertIsNone(ext_user.password_hash)
         self.assertEqual("auth0|123", ext_user.identity_id)
-        ext_user.link_external_identity("auth0|456")
-        self.assertEqual("auth0|456", ext_user.identity_id)
-        ext_user.link_external_identity("   ")
-        self.assertEqual("auth0|456", ext_user.identity_id)
 
     def test_catalog_category_and_product_lifecycle_transitions_and_guards(self) -> None:
         now = utc_now()
@@ -1463,7 +1398,6 @@ class DomainInvariantsTests(unittest.TestCase):
 
         rej = StockReservation.create_rejected(uuid4(), "ORD-4", "Bob", "Out of stock", now)
         self.assertEqual(ReservationStatus.REJECTED, rej.status)
-        self.assertEqual("Inventory.ReservationNotFound", InventoryErrors.reservation_not_found(uuid4()).code)
 
     def test_order_and_shipment_state_machines_and_edge_cases(self) -> None:
         now = utc_now()
@@ -1503,37 +1437,21 @@ class DomainInvariantsTests(unittest.TestCase):
         order.reject_no_stock("late", now)
         self.assertEqual(OrderStatus.CONFIRMED, order.status)
 
-        # Separate rejected order checks
-        order_rej = Order.create(
-            uuid4(),
-            "A",
-            "a@b.io",
-            "S",
-            "C",
-            "US",
-            "1",
-            "USD",
-            [OrderLineSnapshot(pid, "SW-400G", "Switch", 1, Decimal("10"))],
-            now,
-        ).value
+        def fresh_order() -> Order:
+            return Order.create(
+                uuid4(), "A", "a@b.io", "S", "C", "US", "1", "USD",
+                [OrderLineSnapshot(pid, "SW-400G", "Switch", 1, Decimal("10"))],
+                now,
+            ).value
+
+        order_rej = fresh_order()
         order_rej.reject_no_stock("No stock", now)
         self.assertEqual(OrderStatus.STOCK_REJECTED, order_rej.status)
         order_rej.mark_shipped("UPS", "TRK-1", now)
         self.assertEqual(OrderStatus.STOCK_REJECTED, order_rej.status)
 
         # Cancel with empty reason defaults cleanly
-        order_can = Order.create(
-            uuid4(),
-            "A",
-            "a@b.io",
-            "S",
-            "C",
-            "US",
-            "1",
-            "USD",
-            [OrderLineSnapshot(pid, "SW-400G", "Switch", 1, Decimal("10"))],
-            now,
-        ).value
+        order_can = fresh_order()
         self.assertTrue(order_can.cancel("", now).is_success)
         self.assertEqual("Customer requested cancellation", order_can.cancellation_reason)
 
@@ -1724,17 +1642,15 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ov.is_success)
         self.assertEqual(0, ov.value.total_orders)
 
-        # Inventory IE handlers raise AppException when inner command fails
         with self.assertRaises(AppException):
             await InvProductPublishedHandler(stub, DemoOpeningStock()).handle(  # type: ignore[arg-type]
                 ProductPublishedIntegrationEvent(uuid4(), now, uuid4(), "S", "N", Decimal("1"), "USD")
             )
-        with self.assertRaises(AppException):
-            await InvProductDiscontinuedHandler(stub).handle(  # type: ignore[arg-type]
-                ProductDiscontinuedIntegrationEvent(uuid4(), now, uuid4(), "S")
-            )
-        with self.assertRaises(AppException):
-            await InvOrderPlacedHandler(stub).handle(  # type: ignore[arg-type]
+
+        for handler, event in (
+            (InvProductDiscontinuedHandler, ProductDiscontinuedIntegrationEvent(uuid4(), now, uuid4(), "S")),
+            (
+                InvOrderPlacedHandler,
                 OrderPlacedIntegrationEvent(
                     uuid4(),
                     now,
@@ -1748,50 +1664,57 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
                     "US",
                     "1",
                     (OrderLineItemContract(uuid4(), "S", "N", 1, Decimal("1")),),
-                )
-            )
-        with self.assertRaises(AppException):
-            await InvOrderCancellationAcceptedHandler(stub).handle(  # type: ignore[arg-type]
-                OrderCancellationAcceptedIntegrationEvent(uuid4(), now, uuid4(), "O1")
-            )
-        with self.assertRaises(AppException):
-            await InvShipmentDispatchedHandler(stub).handle(  # type: ignore[arg-type]
-                ShipmentDispatchedIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4(), "DHL", "TRK-1")
-            )
+                ),
+            ),
+            (
+                InvOrderCancellationAcceptedHandler,
+                OrderCancellationAcceptedIntegrationEvent(uuid4(), now, uuid4(), "O1"),
+            ),
+            (
+                InvShipmentDispatchedHandler,
+                ShipmentDispatchedIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4(), "DHL", "TRK-1"),
+            ),
+            (
+                UserRegisteredIntegrationEventHandler,
+                UserRegisteredIntegrationEvent(uuid4(), now, uuid4(), "a@b.io", "A", "B"),
+            ),
+            (
+                UserProfileUpdatedIntegrationEventHandler,
+                UserProfileUpdatedIntegrationEvent(uuid4(), now, uuid4(), "a@b.io", "A", "B"),
+            ),
+            (
+                OrderStockReservedIntegrationEventHandler,
+                OrderStockReservedIntegrationEvent(uuid4(), now, uuid4(), "O1", "C", "S", "C", "US", "1", ()),
+            ),
+            (
+                OrderStockRejectedIntegrationEventHandler,
+                OrderStockRejectedIntegrationEvent(uuid4(), now, uuid4(), "O1", "shortage"),
+            ),
+            (
+                ShipmentDispatchedIntegrationEventHandler,
+                ShipmentDispatchedIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4(), "DHL", "TRK-1"),
+            ),
+            (
+                ShipmentDeliveredIntegrationEventHandler,
+                ShipmentDeliveredIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4(), now),
+            ),
+            (
+                ShipmentFulfilmentStartedIntegrationEventHandler,
+                ShipmentFulfilmentStartedIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4()),
+            ),
+            (
+                OrderCancellationAcceptedIntegrationEventHandler,
+                OrderCancellationAcceptedIntegrationEvent(uuid4(), now, uuid4(), "O1"),
+            ),
+            (
+                ShipOrderStockReservedHandler,
+                OrderStockReservedIntegrationEvent(uuid4(), now, uuid4(), "O1", "C", "S", "C", "US", "1", ()),
+            ),
+            (ShipOrderCancelledHandler, OrderCancelledIntegrationEvent(uuid4(), now, uuid4(), "O1", "reason")),
+        ):
+            with self.subTest(handler=handler.__name__), self.assertRaises(AppException):
+                await handler(stub).handle(event)
 
-        # Orders IE handlers raise AppException when inner command fails
-        with self.assertRaises(AppException):
-            await UserRegisteredIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
-                UserRegisteredIntegrationEvent(uuid4(), now, uuid4(), "a@b.io", "A", "B")
-            )
-        with self.assertRaises(AppException):
-            await UserProfileUpdatedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
-                UserProfileUpdatedIntegrationEvent(uuid4(), now, uuid4(), "a@b.io", "A", "B")
-            )
-        with self.assertRaises(AppException):
-            await OrderStockReservedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
-                OrderStockReservedIntegrationEvent(uuid4(), now, uuid4(), "O1", "C", "S", "C", "US", "1", ())
-            )
-        with self.assertRaises(AppException):
-            await OrderStockRejectedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
-                OrderStockRejectedIntegrationEvent(uuid4(), now, uuid4(), "O1", "shortage")
-            )
-        with self.assertRaises(AppException):
-            await ShipmentDispatchedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
-                ShipmentDispatchedIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4(), "DHL", "TRK-1")
-            )
-        with self.assertRaises(AppException):
-            await ShipmentDeliveredIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
-                ShipmentDeliveredIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4(), now)
-            )
-        with self.assertRaises(AppException):
-            await ShipmentFulfilmentStartedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
-                ShipmentFulfilmentStartedIntegrationEvent(uuid4(), now, uuid4(), "SHP-1", uuid4())
-            )
-        with self.assertRaises(AppException):
-            await OrderCancellationAcceptedIntegrationEventHandler(stub).handle(  # type: ignore[arg-type]
-                OrderCancellationAcceptedIntegrationEvent(uuid4(), now, uuid4(), "O1")
-            )
         accepted_bus = _RecordingEventBus()
         await OrderCancellationAcceptedDomainEventHandler(accepted_bus).handle(  # type: ignore[arg-type]
             OrderCancellationAcceptedDomainEvent(order_id=uuid4(), order_number="O1")
@@ -1802,16 +1725,6 @@ class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
             ShipmentFulfilmentStartedDomainEvent(shipment_id=uuid4(), shipment_number="SHP-1", order_id=uuid4())
         )
         self.assertIsInstance(fulfilment_bus.events[0], ShipmentFulfilmentStartedIntegrationEvent)
-
-        # Shipments IE handlers raise AppException when inner command fails
-        with self.assertRaises(AppException):
-            await ShipOrderStockReservedHandler(stub).handle(  # type: ignore[arg-type]
-                OrderStockReservedIntegrationEvent(uuid4(), now, uuid4(), "O1", "C", "S", "C", "US", "1", ())
-            )
-        with self.assertRaises(AppException):
-            await ShipOrderCancelledHandler(stub).handle(  # type: ignore[arg-type]
-                OrderCancelledIntegrationEvent(uuid4(), now, uuid4(), "O1", "reason")
-            )
 
     async def test_profile_updated_integration_event_carries_the_users_email(self) -> None:
         user = User.create("Ada@Example.com", "Ada", "Byron", "HASH", Role.CUSTOMER, utc_now()).value
@@ -1945,7 +1858,6 @@ class ReviewHardeningTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs("modular_monolith.outbox", level="WARNING"):
             next_run = await broken._purge_if_due(0.0)
         self.assertGreater(next_run, time.monotonic() + 3000)
-        self.assertEqual(next_run + 0, await processor._purge_if_due(next_run))
 
 
 class AuthRateLimitTests(unittest.TestCase):

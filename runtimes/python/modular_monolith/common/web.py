@@ -14,7 +14,6 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, BeforeValidator, StringConstraints, model_validator
-from pydantic import ValidationError as PydanticValidationError
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -56,21 +55,17 @@ class ExactJSONResponse(JSONResponse):
 
 
 def problem_response(error: Error) -> JSONResponse:
+    title = error.code
+    detail = error.description
     if error.error_type in (ErrorType.VALIDATION, ErrorType.PROBLEM):
         status_code = 400
         rfc_type = "https://tools.ietf.org/html/rfc7231#section-6.5.1"
-        title = error.code
-        detail = error.description
     elif error.error_type == ErrorType.NOT_FOUND:
         status_code = 404
         rfc_type = "https://tools.ietf.org/html/rfc7231#section-6.5.4"
-        title = error.code
-        detail = error.description
     elif error.error_type == ErrorType.CONFLICT:
         status_code = 409
         rfc_type = "https://tools.ietf.org/html/rfc7231#section-6.5.8"
-        title = error.code
-        detail = error.description
     else:
         status_code = 500
         rfc_type = "https://tools.ietf.org/html/rfc7231#section-6.6.1"
@@ -216,7 +211,7 @@ def exact_json_body(model: type[_RequestModelT]) -> Callable[[Request], Awaitabl
         try:
             data = json.loads(await request.body(), parse_float=_exact_number)
             return model.model_validate(data)
-        except (ValueError, PydanticValidationError, InvalidOperation, RecursionError) as exc:
+        except (ValueError, InvalidOperation, RecursionError) as exc:
             raise RequestValidationError([{"loc": ("body",), "msg": str(exc), "type": "value_error"}]) from exc
 
     return read

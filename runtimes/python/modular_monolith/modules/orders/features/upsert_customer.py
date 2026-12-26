@@ -8,7 +8,7 @@ from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import AppException, Clock
 from modular_monolith.modules.orders.database.orders_db import OrdersDb
 from modular_monolith.modules.orders.domain import Customer
-from modular_monolith.modules.users.contracts import UserRegisteredIntegrationEvent
+from modular_monolith.modules.users.contracts import UserProfileUpdatedIntegrationEvent, UserRegisteredIntegrationEvent
 
 
 @dataclass(frozen=True)
@@ -41,19 +41,24 @@ class UpsertCustomerCommandHandler:
         return Result.success()
 
 
+async def upsert_customer_profile(
+    handler: UpsertCustomerCommandHandler, event: UserRegisteredIntegrationEvent | UserProfileUpdatedIntegrationEvent
+) -> None:
+    result = await handler.handle(
+        UpsertCustomerCommand(
+            customer_id=event.user_id,
+            email=event.email,
+            first_name=event.first_name,
+            last_name=event.last_name,
+            profile_updated_at_utc=event.occurred_on_utc,
+        )
+    )
+    if result.is_failure:
+        raise AppException("UpsertCustomerCommand", result.error)
+
 class UserRegisteredIntegrationEventHandler:
     def __init__(self, handler: UpsertCustomerCommandHandler) -> None:
         self._handler = handler
 
     async def handle(self, ev: UserRegisteredIntegrationEvent) -> None:
-        res = await self._handler.handle(
-            UpsertCustomerCommand(
-                customer_id=ev.user_id,
-                email=ev.email,
-                first_name=ev.first_name,
-                last_name=ev.last_name,
-                profile_updated_at_utc=ev.occurred_on_utc,
-            )
-        )
-        if res.is_failure:
-            raise AppException("UpsertCustomerCommand", res.error)
+        await upsert_customer_profile(self._handler, ev)
