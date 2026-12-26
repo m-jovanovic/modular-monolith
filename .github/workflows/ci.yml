@@ -40,6 +40,7 @@ on:
           - typescript
           - python
           - java
+          - kotlin
           - cli
 
 concurrency:
@@ -115,6 +116,8 @@ jobs:
               - 'runtimes/python/**'
             java:
               - 'runtimes/java/**'
+            kotlin:
+              - 'runtimes/kotlin/**'
 
       - name: Compute Minimal CI Execution Plan
         id: plan
@@ -129,6 +132,7 @@ jobs:
           F_TS: ${{ steps.filter.outputs.typescript }}
           F_PY: ${{ steps.filter.outputs.python }}
           F_JAVA: ${{ steps.filter.outputs.java }}
+          F_KOTLIN: ${{ steps.filter.outputs.kotlin }}
         run: |
           set -euo pipefail
           RUN_DOTNET="false"
@@ -140,7 +144,7 @@ jobs:
             RUN_DOTNET="true"
             RUN_WEB="true"
             RUN_CLI="true"
-            RUNTIMES=("rust" "go" "typescript" "python" "java")
+            RUNTIMES=("rust" "go" "typescript" "python" "java" "kotlin")
           elif [[ "$INPUT_SCOPE" != "changed" ]]; then
             if [[ "$INPUT_SCOPE" == "dotnet" ]]; then
               RUN_DOTNET="true"
@@ -158,6 +162,7 @@ jobs:
             [[ "$F_TS" == "true" ]] && RUNTIMES+=("typescript")
             [[ "$F_PY" == "true" ]] && RUNTIMES+=("python")
             [[ "$F_JAVA" == "true" ]] && RUNTIMES+=("java")
+            [[ "$F_KOTLIN" == "true" ]] && RUNTIMES+=("kotlin")
             if [[ "$RUN_DOTNET" == "true" || "$RUN_WEB" == "true" || ${#RUNTIMES[@]} -gt 0 ]]; then
               RUN_CLI="true"
             fi
@@ -405,7 +410,7 @@ jobs:
           npm run test:coverage
           npm pack --dry-run
 
-  # Boundaries and schema-per-module SQL in all six runtimes, checked from modular-monolith.json on every change.
+  # Boundaries and schema-per-module SQL in all seven runtimes, checked from modular-monolith.json on every change.
   verify-module-manifest:
     name: Check Module Boundaries (modular-monolith.json)
     runs-on: ubuntu-latest
@@ -447,7 +452,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runtime: [dotnet, rust, go, typescript, python, java]
+        runtime: [dotnet, rust, go, typescript, python, java, kotlin]
     services:
       postgres:
         image: postgres:18-alpine
@@ -513,6 +518,17 @@ jobs:
           java-version: "27"
           cache: "maven"
           cache-dependency-path: runtimes/java/pom.xml
+
+      - uses: actions/setup-java@v6
+        if: matrix.runtime == 'kotlin'
+        with:
+          distribution: "temurin"
+          java-version: "27"
+
+      - uses: gradle/actions/setup-gradle@v6
+        if: matrix.runtime == 'kotlin'
+        with:
+          gradle-version: "9.8.1"
 
       - name: Run the Verify Command of the Generated CI Workflow
         run: |
@@ -629,6 +645,18 @@ jobs:
           cache: "maven"
           cache-dependency-path: runtimes/java/pom.xml
 
+      - uses: actions/setup-java@v6
+        if: matrix.runtime == 'kotlin'
+        with:
+          distribution: "temurin"
+          java-version: "27"
+
+      # There is no Gradle wrapper in the repository: this installs the pinned Gradle and caches its downloads.
+      - uses: gradle/actions/setup-gradle@v6
+        if: matrix.runtime == 'kotlin'
+        with:
+          gradle-version: "9.8.1"
+
       - name: Run ${{ matrix.runtime }} Guardrails, Unit + Integration Tests (>= 95% Coverage)
         run: bash "./runtimes/${{ matrix.runtime }}/verify.sh"
 
@@ -671,7 +699,7 @@ jobs:
       # Uses the runner's own Docker builder: its containerd image store reads and writes the GitHub Actions cache, and
       # docker/setup-buildx-action spends 15 to 20 s on starting and removing a second one.
       - name: Build ${{ matrix.runtime }} Container Image (BuildKit zstd GHA Cache)
-        if: matrix.runtime == 'rust' || matrix.runtime == 'dotnet' || matrix.runtime == 'java'
+        if: matrix.runtime == 'rust' || matrix.runtime == 'dotnet' || matrix.runtime == 'java' || matrix.runtime == 'kotlin'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -698,7 +726,7 @@ jobs:
 
           PID_IMG=""
           PID_TS_IMG=""
-          if [ "$TARGET_RUNTIME" != "rust" ] && [ "$TARGET_RUNTIME" != "dotnet" ] && [ "$TARGET_RUNTIME" != "java" ]; then
+          if [ "$TARGET_RUNTIME" != "rust" ] && [ "$TARGET_RUNTIME" != "dotnet" ] && [ "$TARGET_RUNTIME" != "java" ] && [ "$TARGET_RUNTIME" != "kotlin" ]; then
             docker build -f "runtimes/${TARGET_RUNTIME}/Dockerfile" \
               -t "modular-monolith-api-${TARGET_RUNTIME}:conformance-${TAG_HASH}" . \
               > "$LOG_DIR/img.log" 2>&1 &

@@ -50,7 +50,7 @@ if [[ "$relative" =~ (^|/)runtimes/dotnet/src/Api/Modules/[^/]+/Database/Migrati
 fi
 
 # 3. Generated schema files.
-if [[ "$relative" =~ (^|/)runtimes/((go|rust|python)/.*/database/schema\.sql|java/src/main/resources/db/[^/]+\.sql|typescript/.*/database/schema-sql\.ts)$ ]]; then
+if [[ "$relative" =~ (^|/)runtimes/((go|rust|python)/.*/database/schema\.sql|(java|kotlin)/src/main/resources/db/[^/]+\.sql|typescript/.*/database/schema-sql\.ts)$ ]]; then
   echo "Blocked: $relative is generated from the .NET entities. Change those, then run 'dotnet run scripts/SyncRuntimeSchemas.cs -- --regenerate <Module>' (AGENTS.md, 'Schema changes')." >&2
   exit 2
 fi

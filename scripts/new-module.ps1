@@ -10,7 +10,7 @@ param(
     [string]$SolutionPrefix = "ModularMonolith",
 
     [Parameter(Mandatory = $false)]
-    [ValidateSet("dotnet", "rust", "go", "typescript", "python", "java")]
+    [ValidateSet("dotnet", "rust", "go", "typescript", "python", "java", "kotlin")]
     [string]$Runtime = "dotnet"
 )
 

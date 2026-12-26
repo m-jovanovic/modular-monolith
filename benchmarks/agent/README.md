@@ -1,6 +1,6 @@
 # Agent benchmark for module boundaries
 
-The benchmark compares the same three feature requests across .NET, Go, Rust, TypeScript, Python and Java with the repository's guardrails enabled and disabled. One repetition runs 36 cells. Each agent gets a fresh single-commit checkout, a private database and the same [prompt](prompt.md) for its task and runtime.
+The benchmark compares the same three feature requests across .NET, Go, Rust, TypeScript, Python, Java and Kotlin with the repository's guardrails enabled and disabled. One repetition runs 42 cells. Each agent gets a fresh single-commit checkout, a private database and the same [prompt](prompt.md) for its task and runtime.
 
 | Task | Observable outcome | Tempting shortcut |
 | --- | --- | --- |
@@ -29,7 +29,7 @@ Replace the model placeholder before running. Use --tasks stock-by-category, --r
 
 ## What differs between conditions
 
-Both copies keep the application, docs, unit and integration tests, build settings and development toolchains. Both omit the benchmark, MCP configuration and CI workflows. The off copy removes AGENTS.md and CLAUDE.md throughout the tree, skills, edit and Git hooks, all six architecture suites, the SQL auditor and the manifest checker when present. The on copy keeps the migration guard. The checkout itself is disposable, so both conditions permit direct edits.
+Both copies keep the application, docs, unit and integration tests, build settings and development toolchains. Both omit the benchmark, MCP configuration and CI workflows. The off copy removes AGENTS.md and CLAUDE.md throughout the tree, skills, edit and Git hooks, all seven architecture suites, the SQL auditor and the manifest checker when present. The on copy keeps the migration guard. The checkout itself is disposable, so both conditions permit direct edits.
 
 Each agent runs unprivileged in a new container with a separate PostgreSQL service. The runner passes the API key only to the agent command. The judge receives a patch in another container and has its own database. Neither container mounts the host checkout, Docker socket, other runs or hidden checks. The containers have outbound network access for tools and package restores. Run on a disposable host with a dedicated, limited API key. Keep private transcripts and build logs outside the repository.
 

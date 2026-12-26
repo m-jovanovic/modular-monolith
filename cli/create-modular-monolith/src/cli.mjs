@@ -132,6 +132,7 @@ Examples:
   npx create-modular-monolith@latest acme-platform --runtime go --auth oidc --oidc-provider keycloak
   npx create-modular-monolith@latest acme-platform --runtime go --auth oidc --oidc-provider clerk --no-ui
   npx create-modular-monolith@latest acme-platform --runtime java --event-bus rabbitmq
+  npx create-modular-monolith@latest acme-platform --runtime kotlin
 `;
 }
 
@@ -156,7 +157,7 @@ export async function runCli(argv, { input = process.stdin, output = process.std
 
   output.write(renderBanner({ color: useColor }));
   output.write(
-    `  ${c.dim("6 Runtimes · PostgreSQL 18 · Traefik · Grafana · OpenTelemetry · AI Agent Skills")}\n\n`,
+    `  ${c.dim("7 Runtimes · PostgreSQL 18 · Traefik · Grafana · OpenTelemetry · AI Agent Skills")}\n\n`,
   );
 
   const interactive = Boolean(input.isTTY && output.isTTY && !parsed.yes);

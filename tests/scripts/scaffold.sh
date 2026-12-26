@@ -18,13 +18,14 @@ refuse() {
   diff -ru snapshot runtimes
 }
 
-for runtime in rust go typescript python java; do
+for runtime in rust go typescript python java kotlin; do
   case "$runtime" in
     rust) file=rust/crates/modules/src/billing_data/mod.rs ;;
     go) file=go/internal/modules/billing_data/module.go ;;
     typescript) file=typescript/src/modules/billing_data/index.ts ;;
     python) file=python/modular_monolith/modules/billing_data/__init__.py ;;
     java) file=java/src/main/java/io/modularmonolith/modules/billingdata/BillingModule.java ;;
+    kotlin) file=kotlin/src/main/kotlin/io/modularmonolith/modules/billingdata/BillingModule.kt ;;
   esac
   "${cli[@]}" Billing billing_data --runtime "$runtime"
   test -s "runtimes/$file"
@@ -32,8 +33,8 @@ for runtime in rust go typescript python java; do
   cp -R runtimes snapshot
   refuse Billing billing_data --runtime "$runtime"
   refuse Other billing_data --runtime "$runtime"
-  if [ "$runtime" = java ]; then
-    refuse Other billingdata --runtime java
+  if [ "$runtime" = java ] || [ "$runtime" = kotlin ]; then
+    refuse Other billingdata --runtime "$runtime"
   fi
   refuse Other ../other --runtime "$runtime"
   rm -r snapshot

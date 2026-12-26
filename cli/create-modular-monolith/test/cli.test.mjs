@@ -70,6 +70,9 @@ const HAS_CARGO = toolMajorVersion("cargo", ["--version"], /cargo (\d+)/) > 0;
 // The Java runtime compiles with --release 25, so only a JDK 25+ with Maven can build it.
 const HAS_JDK25_MAVEN =
   toolMajorVersion("java", ["-version"], /version "(\d+)/) >= 25 && toolMajorVersion("mvn", ["-v"], /Apache Maven (\d+)/) > 0;
+// The Kotlin runtime targets JVM 27 and has no Gradle wrapper, so it needs both installed.
+const HAS_JDK27_GRADLE =
+  toolMajorVersion("java", ["--version"], /^\S+ (\d+)/) >= 27 && toolMajorVersion("gradle", ["-v"], /Gradle (\d+)/) > 0;
 
 // The Python verify script uses a local interpreter with the packages, or else a container.
 const HAS_PYTHON_ENV =
@@ -90,7 +93,7 @@ after(() => fs.rmSync(TMP_ROOT, { recursive: true, force: true }));
 describe("create-modular-monolith CLI", () => {
   it("renders ASCII art banner with and without ANSI colors", () => {
     const plain = renderBanner({ color: false });
-    assert.ok(plain.includes("SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA"));
+    assert.ok(plain.includes("SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA · KOTLIN"));
     assert.equal(plain.includes("\x1b["), false);
 
     const colored = renderBanner({ color: true });
@@ -210,6 +213,24 @@ describe("create-modular-monolith CLI", () => {
         assert.match(pom, new RegExp(`<artifactId>skel-java</artifactId>`));
         const tests = collectText(path.join(targetDir, "src/test"), /\.java$/);
         assert.doesNotMatch(tests, /^import io\.modularmonolith\.modules\.(?:catalog|inventory|orders|shipments)\./m);
+      } else if (runtime === "kotlin") {
+        const guards = fs.readFileSync(
+          path.join(targetDir, "src/test/kotlin/io/modularmonolith/architecture/ArchitectureTests.kt"), "utf8",
+        );
+        assert.match(guards, /Rules\.contractsOnlyAcrossModules\(project\)/);
+        for (const mod of ["catalog", "inventory", "orders", "shipments"]) {
+          assert.equal(fs.existsSync(path.join(targetDir, "src/main/kotlin/io/modularmonolith/modules", mod)), false);
+          assert.equal(fs.existsSync(path.join(targetDir, "src/main/resources/db", `${mod}.sql`)), false);
+        }
+        assert.match(fs.readFileSync(path.join(targetDir, "settings.gradle.kts"), "utf8"), /^rootProject\.name = "skel-kotlin"$/m);
+        const tests = collectText(path.join(targetDir, "src/test"), /\.kt$/);
+        assert.doesNotMatch(tests, /^import io\.modularmonolith\.modules\.(?:catalog|inventory|orders|shipments)\./m);
+        const manifest = JSON.parse(fs.readFileSync(path.join(targetDir, "modular-monolith.json"), "utf8"));
+        assert.deepEqual(manifest.roots, ["src/main/kotlin/io/modularmonolith/modules"]);
+        assert.deepEqual(manifest.modules.map((m) => m.name), ["users"]);
+        assert.deepEqual(manifest.sql.files, { "src/main/resources/db/users.sql": "users" });
+        const production = collectText(path.join(targetDir, "src/main"), /\.(?:kt|sql)$/);
+        assert.doesNotMatch(production, /CatalogManager|WarehouseOperator|(?:catalog|inventory|orders|shipments):(?:read|modify|create|manage)/);
       } else if (runtime === "python") {
         const unit = fs.readFileSync(path.join(targetDir, "tests/test_unit.py"), "utf8");
         assert.match(unit, /^from decimal import Decimal$/m);
@@ -235,8 +256,8 @@ describe("create-modular-monolith CLI", () => {
 
       // OpenAPI is generated from the registered routes, so check the route table itself:
       // the Users endpoints stay and no commerce endpoint survives in production code.
-      const sourceRoots = { dotnet: "src", rust: "crates", go: "internal", typescript: "src", python: "modular_monolith", java: "src/main" };
-      const routes = collectText(path.join(targetDir, sourceRoots[runtime]), /\.(cs|rs|go|ts|py|java)$/);
+      const sourceRoots = { dotnet: "src", rust: "crates", go: "internal", typescript: "src", python: "modular_monolith", java: "src/main", kotlin: "src/main" };
+      const routes = collectText(path.join(targetDir, sourceRoots[runtime]), /\.(cs|rs|go|ts|py|java|kt)$/);
       assert.ok(routes.includes("api/users/login"), `${runtime} lost the login route`);
       for (const commerceRoute of ["/api/inventory", "/api/orders", "/api/catalog", "/api/shipments"]) {
         assert.equal(routes.includes(commerceRoute), false, `${runtime} skeleton still routes ${commerceRoute}`);
@@ -260,7 +281,7 @@ describe("create-modular-monolith CLI", () => {
   });
 
   // CI sets SKIP_SKELETON_BUILDS: its "Verify Generated <runtime> Skeleton" jobs run the complete verify script of
-  // the same six projects.
+  // the same seven projects.
   describe("skeleton runtime verification", { concurrency: true, skip: !!process.env.SKIP_SKELETON_BUILDS }, () => {
     it("compiles and passes Architecture & Unit Guardrails on scaffolded .NET 11 skeleton project", async () => {
       const skelDotnet = path.join(TMP_ROOT, "skel-dotnet");
@@ -290,6 +311,14 @@ describe("create-modular-monolith CLI", () => {
     it("compiles and passes ArchUnit and unit tests on the scaffolded Java skeleton", { skip: !HAS_JDK25_MAVEN && "JDK 25+ and Maven not installed" }, async () => {
       const skelJava = path.join(TMP_ROOT, "skel-java");
       await execFileAsync("mvn", ["-B", "-q", "test"], { cwd: skelJava, maxBuffer: 50 * 1024 * 1024 });
+    });
+
+    it("compiles and passes Konsist and unit tests on the scaffolded Kotlin skeleton", { skip: !HAS_JDK27_GRADLE && "JDK 27+ and Gradle not installed" }, async () => {
+      const skelKotlin = path.join(TMP_ROOT, "skel-kotlin");
+      await execFileAsync("gradle", ["--no-daemon", "-q", "test"], {
+        cwd: skelKotlin,
+        maxBuffer: 50 * 1024 * 1024,
+      });
     });
 
     it("passes Python AST Architecture/SQL Guardrails & Unit Tests on scaffolded Python skeleton project", { skip: !HAS_PYTHON_ENV && "neither psycopg nor a Docker daemon available" }, async () => {

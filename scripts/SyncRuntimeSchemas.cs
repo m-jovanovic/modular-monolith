@@ -5,7 +5,7 @@
 // Every runtime creates the same PostgreSQL schema from one cumulative migration per module.
 // The .NET EF Core "InitialCreate" migrations are the source of truth; this script scripts them with
 // `dotnet ef migrations script` and turns each into a plain SQL file that the
-// Go, Rust, TypeScript, Python and Java runtimes embed as the module's baseline. It also records the same row in
+// Go, Rust, TypeScript, Python, Java and Kotlin runtimes embed as the module's baseline. It also records the same row in
 // <schema>."__EFMigrationsHistory", so any runtime can start on a database another runtime created.
 // Numbered migrations (0002_name) that a project adds next to a baseline are its own: this script never touches them.
 //
@@ -186,6 +186,11 @@ static IEnumerable<(string Path, string Content)> Targets(string root, string mo
     if (Has($"runtimes/java/src/main/java/io/modularmonolith/modules/{module.Replace("_", string.Empty, StringComparison.Ordinal)}"))
     {
         yield return ($"runtimes/java/src/main/resources/db/{module}.sql", sql);
+    }
+
+    if (Has($"runtimes/kotlin/src/main/kotlin/io/modularmonolith/modules/{module.Replace("_", string.Empty, StringComparison.Ordinal)}"))
+    {
+        yield return ($"runtimes/kotlin/src/main/resources/db/{module}.sql", sql);
     }
 
     if (Has($"runtimes/typescript/src/modules/{module}"))

@@ -1,8 +1,8 @@
 # Modular Monolith
 
-One application, implemented six times. `runtimes/{dotnet,rust,go,typescript,python,java}` serve the same HTTP API from the same PostgreSQL schemas and publish the same events. .NET is the reference. The root holds what the six share: `tests/` (black-box conformance suite), `web/`, `cli/`, `infra/`, `scripts/` and `docs/`.
+One application, implemented seven times. `runtimes/{dotnet,rust,go,typescript,python,java,kotlin}` serve the same HTTP API from the same PostgreSQL schemas and publish the same events. .NET is the reference. The root holds what the seven share: `tests/` (black-box conformance suite), `web/`, `cli/`, `infra/`, `scripts/` and `docs/`.
 
-A behaviour change belongs in all six runtimes unless the task names some of them. If you change only some, say which ones are now behind. When the API or the events change, update the conformance suite and `docs/runtime-conformance-spec.md` too. The suite checks exact fields, so name the runtimes that have the change.
+A behaviour change belongs in all seven runtimes unless the task names some of them. If you change only some, say which ones are now behind. When the API or the events change, update the conformance suite and `docs/runtime-conformance-spec.md` too. The suite checks exact fields, so name the runtimes that have the change.
 
 ## Commands
 
@@ -36,7 +36,7 @@ Architecture tests in every runtime enforce these, and their failure messages na
 
 - A module uses another module only through its `contracts`. The host uses only a module's root and `contracts`.
 - A module's SQL names its own schema on every table (`orders.orders`) and never touches another module's schema or `public`.
-- `modular-monolith.json` lists every module, its schema and the modules whose `contracts` it may use (`dependsOn`). Update it in the same change as a new module or dependency. `node cli/create-modular-monolith/bin/create-modular-monolith.mjs check` tests it on all six runtimes in seconds.
+- `modular-monolith.json` lists every module, its schema and the modules whose `contracts` it may use (`dependsOn`). Update it in the same change as a new module or dependency. `node cli/create-modular-monolith/bin/create-modular-monolith.mjs check` tests it on all seven runtimes in seconds.
 
 Tests can't fully check these:
 
@@ -49,10 +49,10 @@ Tests can't fully check these:
 
 ## Schema changes
 
-The schema comes from the .NET entities, **also when you work in another runtime**. Each module has one EF Core migration, and the `schema.sql` and `schema-sql.ts` files of the other five runtimes are generated from it. Don't edit any of these by hand.
+The schema comes from the .NET entities, **also when you work in another runtime**. Each module has one EF Core migration, and the SQL files (`schema.sql`, `db/<schema>.sql`, `schema-sql.ts`) of the other six runtimes are generated from it. Don't edit any of these by hand.
 
 1. Change the entities or their `IEntityTypeConfiguration` in `runtimes/dotnet/src/Api/Modules/<Module>/`.
-2. Run `dotnet run scripts/SyncRuntimeSchemas.cs -- --regenerate <Module>`. It replaces the module's migration and writes the other five files.
+2. Run `dotnet run scripts/SyncRuntimeSchemas.cs -- --regenerate <Module>`. It replaces the module's migration and writes the other six files.
 3. Update the SQL in each runtime. A new column must be nullable or have a default until every runtime writes it.
 4. Recreate the local database with `docker compose down -v`, which deletes its data. A runtime refuses to start on an older schema.
 

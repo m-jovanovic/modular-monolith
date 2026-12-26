@@ -1,6 +1,6 @@
 # In-Memory Event Bus: Topic Pub/Sub over Bounded Channels
 
-This page covers the default `InMemory` transport in the .NET runtime. For both transports, the outbox and inbox rules, and RabbitMQ, see [pluggable-event-bus.md](./pluggable-event-bus.md). The other five runtimes implement the same design with their own bounded queue (see the table there).
+This page covers the default `InMemory` transport in the .NET runtime. For both transports, the outbox and inbox rules, and RabbitMQ, see [pluggable-event-bus.md](./pluggable-event-bus.md). The other six runtimes implement the same design with their own bounded queue (see the table there).
 
 ## Why topic pub/sub instead of broadcast fan-out?
 

@@ -1,6 +1,6 @@
 """Hidden black-box acceptance checks for the agent benchmark.
 
-The same HTTP checks score all six runtimes. The isolated runner also injects duplicate deliveries and a restart. A regression smoke test of the existing order saga runs for every task.
+The same HTTP checks score all seven runtimes. The isolated runner also injects duplicate deliveries and a restart. A regression smoke test of the existing order saga runs for every task.
 """
 from __future__ import annotations
 

@@ -119,6 +119,23 @@ updates:
         patterns: ["*"]
         update-types: [major]
 
+  - package-ecosystem: gradle
+    directory: /runtimes/kotlin
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Europe/Budapest
+    open-pull-requests-limit: 2
+    assignees: [m-jovanovic]
+    groups:
+      kotlin-minor-and-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      kotlin-major:
+        patterns: ["*"]
+        update-types: [major]
+
   - package-ecosystem: docker
     directories:
       - /web
@@ -128,6 +145,7 @@ updates:
       - /runtimes/typescript
       - /runtimes/python
       - /runtimes/java
+      - /runtimes/kotlin
     schedule:
       interval: weekly
       day: monday

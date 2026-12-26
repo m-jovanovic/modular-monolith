@@ -26,6 +26,8 @@ describe("banner module", () => {
       ["py", "python"],
       ["java", "java"],
       ["jvm", "java"],
+      ["kotlin", "kotlin"],
+      ["kt", "kotlin"],
     ];
     for (const [input, expected] of cases) {
       const desc = getRuntimeDescriptor(input);
