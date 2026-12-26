@@ -1178,6 +1178,62 @@ func TestRabbitMQBusRecoversFromAClosedChannel(t *testing.T) {
 	}
 }
 
+func TestRabbitMQPublishChecksTheRouteForEachConcurrentEvent(t *testing.T) {
+	url := os.Getenv("APP_TEST_RABBITMQ_URL")
+	if url == "" {
+		t.Skip("APP_TEST_RABBITMQ_URL not set")
+	}
+	conn, err := amqp.Dial(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ch, err := conn.Channel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := "go-test-" + uuid.NewString()
+	orders, users := prefix+".orders", prefix+".users"
+	defer cleanupRabbitTopology(ch, prefix, []string{orders, users})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	subs := eventbus.NewSubscriptions()
+	eventbus.Subscribe(subs, orders, "Orders", func(context.Context, stockReserved) error { return nil })
+	eventbus.Subscribe(subs, users, "Users", func(context.Context, userRegistered) error { return nil })
+	bus := eventbus.NewRabbitMQBus(eventbus.RabbitMQOptions{URL: url, Exchange: prefix + "-events"}, subs, eventbus.NewDispatcher(fastOptions(), nil), nil)
+	bus.Start(ctx)
+
+	evt := newEvent()
+	user := userRegistered{ID: evt.ID, Occurred: evt.Occurred}
+	if err := bus.Publish(ctx, noSubscribers{user}); err != nil {
+		t.Fatalf("a topic with no subscriptions should succeed: %v", err)
+	}
+	if err := ch.QueueUnbind(orders, "order-stock-reserved", prefix+"-events", nil); err != nil {
+		t.Fatal(err)
+	}
+	// Reuse the same ID so a return cannot be attributed to a concurrent publish by message ID.
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			if err := bus.Publish(ctx, evt); err == nil || !strings.Contains(err.Error(), "could not route") {
+				t.Errorf("expected an unroutable order event, got %v", err)
+			}
+		})
+		wg.Go(func() {
+			if err := bus.Publish(ctx, user); err != nil {
+				t.Errorf("the user event still has a route: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if err := ch.QueueBind(orders, "order-stock-reserved", prefix+"-events", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := bus.Publish(ctx, evt); err != nil {
+		t.Fatalf("retry after restoring the route: %v", err)
+	}
+}
+
 func TestRabbitMQBusDoesNotBlockCallersWhileItConnects(t *testing.T) {
 	// The kernel accepts the connection, but nothing ever answers the handshake.
 	silent, err := net.Listen("tcp", "127.0.0.1:0")

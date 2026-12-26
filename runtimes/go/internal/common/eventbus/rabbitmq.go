@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	amqp "github.com/rabbitmq/amqp091-go"
 
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
@@ -25,6 +26,29 @@ type RabbitMQOptions struct {
 	Exchange string
 }
 
+// RabbitMQ returns an unroutable mandatory message before confirming it. Reserve a buffer
+// slot per in-flight publish so the client never drops a return, even when callers cancel.
+type rabbitPublisher struct {
+	*amqp.Channel
+	returns  <-chan amqp.Return
+	slots    chan struct{}
+	mu       sync.Mutex
+	unrouted map[string]bool
+}
+
+func (p *rabbitPublisher) wasReturned(id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// The broker can confirm concurrent publishes in any order. Keep other callers' returns.
+	for range len(p.returns) {
+		p.unrouted[(<-p.returns).CorrelationId] = true
+	}
+	returned := p.unrouted[id]
+	delete(p.unrouted, id)
+	<-p.slots
+	return returned
+}
+
 // RabbitMQBus publishes to a durable topic exchange (routing key = topic) and consumes one durable
 // queue per subscription with prefetch = ConsumerConcurrency. Failed deliveries are nacked into a
 // per-subscription dead-letter queue.
@@ -37,7 +61,7 @@ type RabbitMQBus struct {
 	// mu guards only the two pointers below and is never held during a broker call.
 	mu      sync.Mutex
 	conn    *amqp.Connection
-	publish *amqp.Channel
+	publish *rabbitPublisher
 
 	// inspectMu serializes the queue depth checks, which share one channel.
 	inspectMu sync.Mutex
@@ -138,9 +162,16 @@ func (b *RabbitMQBus) connect() (*amqp.Connection, error) {
 		_ = conn.Close()
 	}()
 
+	const maxInFlight = 1024
+	publisher := &rabbitPublisher{
+		Channel:  publish,
+		returns:  publish.NotifyReturn(make(chan amqp.Return, maxInFlight)),
+		slots:    make(chan struct{}, maxInFlight),
+		unrouted: make(map[string]bool),
+	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.conn, b.publish = conn, publish
+	b.conn, b.publish = conn, publisher
+	b.mu.Unlock()
 	return conn, nil
 }
 
@@ -267,13 +298,36 @@ func (b *RabbitMQBus) Publish(ctx context.Context, evt IntegrationEvent) error {
 	if publish == nil || publish.IsClosed() {
 		return ErrNotConnected
 	}
-	confirm, err := publish.PublishWithDeferredConfirmWithContext(ctx, b.opts.Exchange, topic, false, false, msg)
+	mandatory := len(b.subs.ForTopic(topic)) != 0
+	if mandatory {
+		select {
+		case publish.slots <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		// Distinguish simultaneous retries of the same event.
+		msg.CorrelationId = uuid.NewString()
+	}
+	confirm, err := publish.PublishWithDeferredConfirmWithContext(ctx, b.opts.Exchange, topic, mandatory, false, msg)
 	if err != nil {
+		if mandatory {
+			<-publish.slots
+		}
 		return err
 	}
 	acked, err := confirm.WaitContext(ctx)
 	if err != nil {
+		if mandatory {
+			// Cancellation does not cancel a publish already on the wire.
+			go func() {
+				confirm.Wait()
+				publish.wasReturned(msg.CorrelationId)
+			}()
+		}
 		return err
+	}
+	if mandatory && publish.wasReturned(msg.CorrelationId) {
+		return fmt.Errorf("RabbitMQ could not route event %s to %s", evt.EventID(), topic)
 	}
 	if !acked {
 		return fmt.Errorf("RabbitMQ rejected event %s", evt.EventID())
