@@ -1,4 +1,5 @@
 import { UsersDb } from "./database/users-db.js";
+import { parseEventTimestamp } from "../../common/timestamps.js";
 import { Hono, type MiddlewareHandler } from "hono";
 import type { InMemoryCacheService } from "../../common/auth/cache.js";
 import type { Clock, DomainEventHandler } from "../../common/kernel.js";
@@ -179,13 +180,13 @@ export function createUsersOutboxSerializer(): OutboxSerializerRegistry {
   serializer.register("Users.UserRegisteredDomainEvent", (raw) => ({
     id: String(raw["id"]),
     eventType: "Users.UserRegisteredDomainEvent",
-    occurredOnUtc: new Date(String(raw["occurredOnUtc"])),
+    occurredOnUtc: parseEventTimestamp(String(raw["occurredOnUtc"])),
     userId: String(raw["userId"]),
   }));
   serializer.register("Users.UserProfileUpdatedDomainEvent", (raw) => ({
     id: String(raw["id"]),
     eventType: "Users.UserProfileUpdatedDomainEvent",
-    occurredOnUtc: new Date(String(raw["occurredOnUtc"])),
+    occurredOnUtc: parseEventTimestamp(String(raw["occurredOnUtc"])),
     userId: String(raw["userId"]),
     email: String(raw["email"]),
     firstName: String(raw["firstName"]),

@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import amqp, { type Channel, type ChannelModel, type ConfirmChannel, type ConsumeMessage, type Message } from "amqplib";
 import { runWithSpan } from "../telemetry.js";
 import type { SubscriptionDispatcher } from "./dispatcher.js";
-import { buildTopicName, type IEventBus, type IIntegrationEvent } from "./events.js";
+import { buildTopicName, type IEventBus, type IIntegrationEvent, serializeIntegrationEvent } from "./events.js";
 import type { EventBusSubscription, EventBusSubscriptions } from "./subscriptions.js";
 import { logger } from "../logger.js";
 
@@ -89,7 +89,7 @@ export class RabbitMqEventBus implements IEventBus {
           channel.publish(
             this.options.exchange,
             topicName,
-            Buffer.from(JSON.stringify(event)),
+            Buffer.from(serializeIntegrationEvent(event)),
             {
               messageId: event.id,
               correlationId,

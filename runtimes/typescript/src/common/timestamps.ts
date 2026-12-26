@@ -1,11 +1,9 @@
 import pg from "pg";
 
 /**
- * PostgreSQL stores timestamps to the microsecond, but a JavaScript Date holds milliseconds. Timestamps read from
- * the database keep their sub-millisecond digits here, so responses carry the same instant, to the microsecond,
- * as every other runtime.
+ * PostgreSQL and events from other runtimes can carry microseconds, but a JavaScript Date holds milliseconds.
+ * Keep the extra digits beside the Date so ordinary Date comparisons still work.
  */
-/** Kept beside the Date, not on it, so a parsed timestamp still compares equal to any other Date of that instant. */
 const subMillisecondMicros = new WeakMap<Date, number>();
 
 /** What PostgreSQL sends for a UTC session: "2026-12-13 20:14:32.123456+00", with up to six fractional digits. */
@@ -18,16 +16,22 @@ function parseTimestamp(parse: (text: string) => unknown, text: string): unknown
 
 const FRACTION = /\.(\d{1,6})/;
 
+function rememberMicros(date: Date, text: string): Date {
+  const fraction = FRACTION.exec(text)?.[1];
+  if (fraction && fraction.length > 3) {
+    subMillisecondMicros.set(date, Number(fraction.padEnd(6, "0").slice(3)));
+  }
+  return date;
+}
+
+export function parseEventTimestamp(text: string): Date {
+  return rememberMicros(new Date(text), text);
+}
+
 function keepMicros(parse: (text: string) => unknown): (text: string) => unknown {
   return (text: string) => {
     const value = parseTimestamp(parse, text);
-    if (value instanceof Date) {
-      const fraction = FRACTION.exec(text)?.[1];
-      if (fraction !== undefined) {
-        subMillisecondMicros.set(value, Number(fraction.padEnd(6, "0").slice(3)));
-      }
-    }
-    return value;
+    return value instanceof Date ? rememberMicros(value, text) : value;
   };
 }
 
@@ -43,7 +47,7 @@ registerTimestampParsers();
 
 /** RFC 3339 in UTC with six fractional digits ("2026-12-13T20:14:32.123456Z"), as the Rust runtime writes it. */
 export function toIsoUtc(value: Date | string): string {
-  const date = typeof value === "string" ? new Date(value) : value;
+  const date = typeof value === "string" ? parseEventTimestamp(value) : value;
   const micros = subMillisecondMicros.get(date) ?? 0;
   return `${date.toISOString().slice(0, -1)}${micros.toString().padStart(3, "0")}Z`;
 }

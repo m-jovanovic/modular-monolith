@@ -14,7 +14,7 @@ import { toIsoUtc } from "../src/common/timestamps.js";
 import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
 import { INT32_MAX, isValidEmail, isValidUuid, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
 import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
-import { buildTopicName, type IEventBus, type IIntegrationEvent } from "../src/common/event-bus/events.js";
+import { buildTopicName, type IEventBus, type IIntegrationEvent, serializeIntegrationEvent } from "../src/common/event-bus/events.js";
 import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, Money, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
@@ -1535,6 +1535,22 @@ describe("Pooled random bytes and PostgreSQL timestamps", () => {
       ["2026-12-14 01:44:32.000007+05:30", "2026-12-13T20:14:32.000007Z"],
     ] as const) {
       assert.equal(toIsoUtc(parse(text)), iso, text);
+    }
+  });
+
+  it("registration and profile event timestamps survive outbox and broker decoding", () => {
+    for (const name of ["UserRegistered", "UserProfileUpdated"]) {
+      const eventTypeName = name + "IntegrationEvent";
+      const subscriptions = new EventBusSubscriptions();
+      subscriptions.subscribe({ eventTypeName, name, handler: { handlerTypeName: name, async handle() {} } });
+      const subscriber = subscriptions.byName(name)!;
+      for (const occurredOnUtc of ["2026-12-10T10:00:00.123456Z", "2026-12-10T10:00:00.123789Z"]) {
+        const event = createUsersOutboxSerializer().deserialize(
+          name + "DomainEvent.v1", JSON.stringify({ id: newUuid(), userId: newUuid(), occurredOnUtc }),
+        );
+        const body = serializeIntegrationEvent({ id: event.id, eventTypeName, occurredOnUtc: event.occurredOnUtc });
+        assert.equal(toIsoUtc(subscriber.decode(body).occurredOnUtc), occurredOnUtc);
+      }
     }
   });
 });
