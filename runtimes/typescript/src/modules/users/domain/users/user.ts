@@ -9,7 +9,7 @@ export interface UserProps {
   firstName: string;
   lastName: string;
   passwordHash: string | null;
-  identityId: string;
+  readonly identityId: string;
   isActive: boolean;
   readonly createdAtUtc: Date;
   roles: Role[];
@@ -127,12 +127,6 @@ export class User extends Entity {
 
   public static rehydrate(props: UserProps): User {
     return new User(props);
-  }
-
-  public linkExternalIdentity(identityId: string): void {
-    if (identityId && identityId.trim().length > 0) {
-      this.props.identityId = identityId.trim();
-    }
   }
 
   public updateProfile(firstName: string, lastName: string, occurredOnUtc: Date): void {

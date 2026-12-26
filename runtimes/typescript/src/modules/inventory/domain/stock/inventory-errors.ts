@@ -7,12 +7,6 @@ export const InventoryErrors = {
       `Stock item for product '${productId}' was not found.`,
     );
   },
-  reservationNotFound(orderId: string): DomainError {
-    return Errors.notFound(
-      "Inventory.ReservationNotFound",
-      `Stock reservation for order '${orderId}' was not found.`,
-    );
-  },
   invalidQuantity: Errors.problem("Inventory.InvalidQuantity", "Stock quantity must be positive."),
   stockCapacityExceeded: Errors.conflict("Inventory.StockCapacityExceeded", "Quantity would exceed stock capacity."),
   discontinuedRestockForbidden: Errors.problem(

@@ -51,47 +51,25 @@ export function registerCatalogModule(deps: {
 
   const wakeupSignal = new OutboxWakeupSignal();
   const db = new CatalogDb(deps.pool, wakeupSignal);
+  const commandDeps = { db, clock: deps.clock };
 
   const getCategoriesHandler = new GetCategoriesQueryHandler(deps.dbQuery);
-  const createCategoryHandler = new CreateCategoryCommandHandler({
-    db,
-    clock: deps.clock,
-  });
+  const createCategoryHandler = new CreateCategoryCommandHandler(commandDeps);
   const searchProductsHandler = new SearchProductsQueryHandler(deps.dbQuery);
   const getProductByIdHandler = new GetProductByIdQueryHandler(deps.dbQuery);
-  const createProductHandler = new CreateProductCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const publishProductHandler = new PublishProductCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const updateProductDetailsHandler = new UpdateProductDetailsCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const updateProductPriceHandler = new UpdateProductPriceCommandHandler({
-    db,
-    clock: deps.clock,
-  });
-  const discontinueProductHandler = new DiscontinueProductCommandHandler({
-    db,
-    clock: deps.clock,
-  });
+  const createProductHandler = new CreateProductCommandHandler(commandDeps);
+  const publishProductHandler = new PublishProductCommandHandler(commandDeps);
+  const updateProductDetailsHandler = new UpdateProductDetailsCommandHandler(commandDeps);
+  const updateProductPriceHandler = new UpdateProductPriceCommandHandler(commandDeps);
+  const discontinueProductHandler = new DiscontinueProductCommandHandler(commandDeps);
 
   const serializer = createCatalogOutboxSerializer();
 
+  const eventDeps = { eventBus: deps.eventBus };
   const domainHandlers: readonly DomainEventHandler[] = [
-    createProductPublishedDomainEventHandler({
-      eventBus: deps.eventBus,
-    }),
-    createProductPriceUpdatedDomainEventHandler({
-      eventBus: deps.eventBus,
-    }),
-    createProductDiscontinuedDomainEventHandler({
-      eventBus: deps.eventBus,
-    }),
+    createProductPublishedDomainEventHandler(eventDeps),
+    createProductPriceUpdatedDomainEventHandler(eventDeps),
+    createProductDiscontinuedDomainEventHandler(eventDeps),
   ];
 
   const outboxProcessor = new ModuleOutboxProcessor({

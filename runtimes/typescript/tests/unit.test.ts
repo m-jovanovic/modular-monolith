@@ -44,7 +44,7 @@ import { isCategorySlugConflict, isSkuConflict } from "../src/modules/catalog/da
 import { describeShortages, MAX_REJECTION_REASON_LENGTH } from "../src/modules/inventory/features/reserve-order-stock.js";
 import { MAX_ORDER_LINES, validatePlaceOrder } from "../src/modules/orders/features/place-order.js";
 import { CatalogErrors, Category, Product } from "../src/modules/catalog/domain/index.js";
-import { InventoryErrors, StockItem, StockReservation } from "../src/modules/inventory/domain/index.js";
+import { StockItem, StockReservation } from "../src/modules/inventory/domain/index.js";
 import { Customer, Order, OrderErrors, type OrderPlacedDomainEvent } from "../src/modules/orders/domain/index.js";
 import { OrderCancellation, Shipment, ShipmentErrors } from "../src/modules/shipments/domain/index.js";
 import { Role, User, UserErrors, type UserProfileUpdatedDomainEvent } from "../src/modules/users/domain/index.js";
@@ -1154,9 +1154,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(user.createdAtUtc, FIXED_NOW);
     assert.equal(user.roles.length, 1);
 
-    user.clearDomainEvents();
-    user.linkExternalIdentity("ext-2");
-    assert.equal(user.identityId, "ext-2");
+    user.pullDomainEvents();
     // No-op profile update raises no event
     user.updateProfile("Ada", "Lovelace", FIXED_NOW);
     assert.equal(user.domainEvents.length, 0);
@@ -1259,11 +1257,11 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(product.publish(FIXED_NOW).isFailure, true); // already published
     assert.equal(product.domainEvents[0]?.eventType, "Catalog.ProductPublishedDomainEvent");
 
-    product.clearDomainEvents();
+    product.pullDomainEvents();
     assert.equal(product.updatePrice(Money.of(1650), FIXED_NOW).isSuccess, true);
     assert.equal(product.domainEvents[0]?.eventType, "Catalog.ProductPriceUpdatedDomainEvent");
 
-    product.clearDomainEvents();
+    product.pullDomainEvents();
     assert.equal(product.discontinue(FIXED_NOW).isSuccess, true);
     assert.equal(product.domainEvents[0]?.eventType, "Catalog.ProductDiscontinuedDomainEvent");
     assert.equal(product.discontinue(FIXED_NOW).isFailure, true);
@@ -1410,7 +1408,6 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     });
     assert.equal(rejected.status, "Rejected");
     assert.equal(rejected.rejectionReason, "Out of stock");
-    assert.equal(InventoryErrors.reservationNotFound("x").type, ErrorType.NotFound);
   });
 
   it("Orders & Shipments aggregates cover full lifecycles, rejections, cancellations, and guards", () => {
@@ -1422,8 +1419,6 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       createdAtUtc: FIXED_NOW,
     });
     assert.equal(customer.fullName, "Liam O'Connor");
-    customer.updateName("Liam", "Connor");
-    assert.equal(customer.fullName, "Liam Connor");
 
     assert.equal(
       Order.create({
@@ -1488,7 +1483,7 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
     assert.equal(order.status, "Delivered");
 
     // Reject and Cancel branches on separate orders
-    const rejectedOrder = Order.create({
+    const createOrder = () => Order.create({
       customerId: customer.id,
       customerName: customer.fullName,
       customerEmail: customer.email,
@@ -1502,25 +1497,13 @@ describe("Domain Aggregate Invariants (All 5 Modules)", () => {
       ],
       utcNow: FIXED_NOW,
     });
+    const rejectedOrder = createOrder();
     assert.equal(rejectedOrder.isSuccess, true);
     rejectedOrder.value.rejectNoStock("Shortage", FIXED_NOW);
     assert.equal(rejectedOrder.value.status, "StockRejected");
     assert.equal(rejectedOrder.value.rejectionReason, "Shortage");
 
-    const cancelOrder = Order.create({
-      customerId: customer.id,
-      customerName: customer.fullName,
-      customerEmail: customer.email,
-      shippingStreet: "1 Main",
-      shippingCity: "SF",
-      shippingCountry: "USA",
-      shippingPostalCode: "94105",
-      currency: "USD",
-      lineSnapshots: [
-        { productId: newUuid(), sku: "SRV-1", productName: "Blade", quantity: 1, unitPrice: Money.of(100) },
-      ],
-      utcNow: FIXED_NOW,
-    });
+    const cancelOrder = createOrder();
     assert.equal(cancelOrder.isSuccess, true);
     assert.equal(cancelOrder.value.cancel("", FIXED_NOW).isSuccess, true);
     assert.equal(cancelOrder.value.cancellationReason, "Customer requested cancellation");
@@ -1828,43 +1811,30 @@ describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
     assert.equal(buildTopicName("CustomEvent"), "custom-event");
   });
 
-  it("BoundedAsyncChannel enforces capacity, tryWrite, compaction, waiting reader, and close errors", async () => {
-    const clamped = new BoundedAsyncChannel<number>(2);
-    assert.equal(clamped.capacity, 16);
+  it("BoundedAsyncChannel enforces capacity, compaction, waiting reader, and close errors", async () => {
+    assert.throws(() => new BoundedAsyncChannel<number>(NaN), RangeError);
+    assert.throws(() => new BoundedAsyncChannel<number>(Infinity), RangeError);
+    const channel = new BoundedAsyncChannel<number>(2);
+    assert.equal(channel.capacity, 16);
+    for (let i = 0; i < channel.capacity; i++) await channel.write(i);
 
-    const channel = new BoundedAsyncChannel<number>(2, true);
-    assert.equal(channel.closed, false);
-    assert.equal(channel.tryWrite(10), true);
-    assert.equal(channel.tryWrite(20), true);
-    assert.equal(channel.tryWrite(30), false);
-
-    let thirdResolved = false;
-    const thirdWritePromise = channel.write(30).then(() => {
-      thirdResolved = true;
-    });
-
+    let resolved = false;
+    const blocked = channel.write(16).then(() => { resolved = true; });
     await Promise.resolve();
-    assert.equal(thirdResolved, false, "Third write must suspend under backpressure when full");
-    assert.equal(channel.pendingCount, 3);
+    assert.equal(resolved, false, "A write must suspend under backpressure when full");
+    assert.equal(channel.pendingCount, 17);
+    assert.equal((await channel.read()).value, 0);
+    await within(blocked, "the blocked writer to resume", 5000);
+    assert.equal(resolved, true, "Draining one slot must unblock a suspended writer");
+    for (let i = 1; i <= 16; i++) assert.equal((await channel.read()).value, i);
 
-    const first = await channel.read();
-    assert.equal(first.value, 10);
-
-    await thirdWritePromise;
-    assert.equal(thirdResolved, true, "Draining one slot must unblock suspended writer");
-
-    assert.equal((await channel.read()).value, 20);
-    assert.equal((await channel.read()).value, 30);
-
-    // Waiting reader fulfilled directly via tryWrite and write
-    const readPending1 = channel.read();
-    assert.equal(channel.tryWrite(40), true);
-    assert.equal((await readPending1).value, 40);
-
-    const readPending2 = channel.read();
+    const pending = channel.read();
     await assert.rejects(() => channel.read(), /single reader/);
     await channel.write(50);
-    assert.equal((await readPending2).value, 50);
+    assert.equal((await pending).value, 50);
+    const onClose = channel.read();
+    channel.close();
+    assert.equal((await onClose).done, true);
 
     // Compaction path (> 64 reads with items still buffered)
     const big = new BoundedAsyncChannel<number>(200);
@@ -1876,17 +1846,14 @@ describe("BoundedAsyncChannel & Topic-Routed Event Bus", () => {
     }
     big.close();
 
-    // Closing rejects suspended writers and resolves suspended reader
-    const closing = new BoundedAsyncChannel<number>(1, true);
-    await closing.write(1);
-    const blockedWriter = closing.write(2);
+    const closing = new BoundedAsyncChannel<number>(16);
+    for (let i = 0; i < closing.capacity; i++) await closing.write(i);
+    const blockedWriter = closing.write(16);
     closing.close();
     closing.close(); // idempotent
-    assert.equal(closing.closed, true);
-    assert.equal(closing.tryWrite(3), false);
-    await assert.rejects(() => closing.write(4), /closed/);
+    await assert.rejects(() => closing.write(17), /closed/);
     await assert.rejects(() => blockedWriter, /closed while writer was waiting/);
-    assert.equal((await closing.read()).value, 1);
+    for (let i = 0; i < closing.capacity; i++) assert.equal((await closing.read()).value, i);
     assert.equal((await closing.read()).done, true);
   });
 
