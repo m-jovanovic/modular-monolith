@@ -61,7 +61,14 @@ func (h *CreateFirstAdminHandler) Handle(ctx context.Context, cmd CreateFirstAdm
 	if err != nil {
 		return domain.Result[bool]{}, err
 	}
-	if user == nil || !user.IsActive || user.PasswordHash == nil || !h.passwordHasher.Verify(cmd.Password, *user.PasswordHash) {
+	if user == nil || !user.IsActive || user.PasswordHash == nil {
+		return domain.Failure[bool](usersdomain.ErrFirstAdminEmailTaken), nil
+	}
+	verified, err := h.passwordHasher.Verify(ctx, cmd.Password, *user.PasswordHash)
+	if err != nil {
+		return domain.Result[bool]{}, err
+	}
+	if !verified {
 		return domain.Failure[bool](usersdomain.ErrFirstAdminEmailTaken), nil
 	}
 	if err := promoteToAdmin(ctx, h.db, user.ID); err != nil {

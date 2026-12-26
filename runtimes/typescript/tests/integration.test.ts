@@ -1148,6 +1148,23 @@ describe(
         400,
       );
 
+      // A client that left while its password hash waited is not logged as a fault.
+      const errors: string[] = [];
+      const consoleError = console.error;
+      console.error = (...args: unknown[]) => void errors.push(args.join(" "));
+      try {
+        const abandoned = await runtime.app.request("/api/users/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: "buyer@example.com", password: "Demo!Buyer123" }),
+          signal: AbortSignal.abort("Client connection prematurely closed."),
+        });
+        assert.equal(abandoned.status, 499);
+      } finally {
+        console.error = consoleError;
+      }
+      assert.deepEqual(errors.filter((line) => line.includes("/api/users/login")), []);
+
       // Register validation error
       const regInvalid = await reqJson<{ errors: unknown[] }>(runtime, "POST", "/api/users/register", {
         body: { email: "not-email", password: "123", firstName: "", lastName: "" },

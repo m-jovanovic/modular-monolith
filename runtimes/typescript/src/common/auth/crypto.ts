@@ -1,7 +1,38 @@
+import { availableParallelism } from "node:os";
 import { promisify } from "node:util";
-import { argon2, randomBytes, timingSafeEqual } from "node:crypto";
+import { argon2, type Argon2Parameters, randomBytes, timingSafeEqual } from "node:crypto";
 
-const deriveArgon2 = promisify(argon2);
+const runArgon2 = promisify(argon2);
+
+// Node runs a hash on a libuv pool thread (4 by default), for tens of milliseconds. The WebCrypto calls that sign and
+// verify every JWT, DNS lookups and file access need the same threads. In libuv's queue they would wait behind every hash
+// of a burst, so only as many hashes as there are threads go there and the rest wait here: a JWT waits for one at most.
+// A thread kept free of hashes would spare it that wait too, but makes sign-ins about 20% slower.
+const LIBUV_THREADS = process.env["UV_THREADPOOL_SIZE"] === undefined ? 4 : Number(process.env["UV_THREADPOOL_SIZE"]) || 1;
+const MAX_RUNNING_HASHES = Math.max(1, Math.min(availableParallelism(), LIBUV_THREADS));
+let runningHashes = 0;
+const waitingHashes: (() => void)[] = [];
+
+async function deriveArgon2id(parameters: Argon2Parameters, signal?: AbortSignal): Promise<Buffer> {
+  if (runningHashes < MAX_RUNNING_HASHES) {
+    runningHashes++;
+  } else {
+    await new Promise<void>((resolve) => waitingHashes.push(resolve));
+  }
+  try {
+    // A client that went away while its hash waited must not hold up the ones behind it.
+    signal?.throwIfAborted();
+    return await runArgon2("argon2id", parameters);
+  } finally {
+    // The slot goes straight to the next hash in line.
+    const next = waitingHashes.shift();
+    if (next) {
+      next();
+    } else {
+      runningHashes--;
+    }
+  }
+}
 
 const SALT_SIZE_BYTES = 16;
 const HASH_SIZE_BYTES = 32;
@@ -13,37 +44,37 @@ const BASE64_UNPADDED_REGEX = /^[A-Za-z0-9+/]+$/;
 
 /** Argon2id PHC hashing; Argon2id is the only accepted password hash format. */
 export class Argon2idPasswordHasher {
-  public hash(password: string): Promise<string> {
+  public hash(password: string, signal?: AbortSignal): Promise<string> {
     const salt = randomBytes(SALT_SIZE_BYTES);
-    return this.hashWithSalt(password, salt);
+    return this.hashWithSalt(password, salt, signal);
   }
 
-  public async hashWithSalt(password: string, salt: Buffer): Promise<string> {
+  public async hashWithSalt(password: string, salt: Buffer, signal?: AbortSignal): Promise<string> {
     if (salt.length < 8) {
       throw new Error("Argon2id salt must be at least 8 bytes.");
     }
-    const derived = await deriveArgon2("argon2id", {
+    const derived = await deriveArgon2id({
       message: Buffer.from(password, "utf8"),
       nonce: salt,
       memory: ARGON2_MEMORY_KIB,
       passes: ARGON2_PASSES,
       parallelism: ARGON2_PARALLELISM,
       tagLength: HASH_SIZE_BYTES,
-    });
+    }, signal);
     const saltB64 = salt.toString("base64").replace(/=+$/, "");
     const hashB64 = derived.toString("base64").replace(/=+$/, "");
     return `$argon2id$v=19$m=${ARGON2_MEMORY_KIB},t=${ARGON2_PASSES},p=${ARGON2_PARALLELISM}$${saltB64}$${hashB64}`;
   }
 
-  public async verify(password: string, passwordHash: string): Promise<boolean> {
+  public async verify(password: string, passwordHash: string, signal?: AbortSignal): Promise<boolean> {
     if (!passwordHash) {
       return false;
     }
-    return verifyArgon2idPhc(password, passwordHash);
+    return verifyArgon2idPhc(password, passwordHash, signal);
   }
 }
 
-async function verifyArgon2idPhc(password: string, phcHash: string): Promise<boolean> {
+async function verifyArgon2idPhc(password: string, phcHash: string, signal?: AbortSignal): Promise<boolean> {
   const parts = phcHash.split("$");
   if (parts.length !== 6 || parts[1] !== "argon2id" || parts[2] !== "v=19") {
     return false;
@@ -92,14 +123,14 @@ async function verifyArgon2idPhc(password: string, phcHash: string): Promise<boo
     return false;
   }
 
-  const actualHash = await deriveArgon2("argon2id", {
+  const actualHash = await deriveArgon2id({
     message: Buffer.from(password, "utf8"),
     nonce: salt,
     memory,
     passes,
     parallelism,
     tagLength: expectedHash.length,
-  });
+  }, signal);
 
   return expectedHash.length === actualHash.length && timingSafeEqual(expectedHash, actualHash);
 }

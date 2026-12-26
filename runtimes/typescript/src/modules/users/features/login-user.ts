@@ -44,7 +44,7 @@ export class LoginUserCommandHandler {
     },
   ) {}
 
-  public async handle(command: LoginUserCommand): Promise<Result<AuthTokenResponse>> {
+  public async handle(command: LoginUserCommand, signal?: AbortSignal): Promise<Result<AuthTokenResponse>> {
     const failures = validateLoginUser(command);
     if (failures.length > 0) {
       return Result.fail<AuthTokenResponse>(Errors.validation(failures));
@@ -54,11 +54,11 @@ export class LoginUserCommandHandler {
     const user = await this.deps.db.findUserByEmail(normalizedEmail);
 
     if (!user || !user.passwordHash) {
-      await this.deps.passwordHasher.verify(command.password, DUMMY_ARGON2ID_HASH);
+      await this.deps.passwordHasher.verify(command.password, DUMMY_ARGON2ID_HASH, signal);
       return Result.fail<AuthTokenResponse>(UserErrors.invalidCredentials);
     }
 
-    if (!(await this.deps.passwordHasher.verify(command.password, user.passwordHash))) {
+    if (!(await this.deps.passwordHasher.verify(command.password, user.passwordHash, signal))) {
       return Result.fail<AuthTokenResponse>(UserErrors.invalidCredentials);
     }
 
@@ -113,7 +113,7 @@ export function registerLoginUserEndpoint(
     const result = await deps.loginUserHandler.handle({
       email: bodyResult.value.email ?? "",
       password: bodyResult.value.password ?? "",
-    });
+    }, c.req.raw.signal);
 
     if (result.isFailure) {
       return resultProblemResponse(c, result);

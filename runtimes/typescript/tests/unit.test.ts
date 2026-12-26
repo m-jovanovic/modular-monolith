@@ -92,6 +92,55 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(await hasher.verify("OtherPassword", randomHashed), false);
   });
 
+  it("a burst of password hashes does not hold up JWT verification and finishes in order", async () => {
+    const hasher = new Argon2idPasswordHasher();
+    const jwt = new HmacJwtProvider({
+      issuer: "test-issuer",
+      audience: "test-audience",
+      secretKey: "test-only-signing-key-0123456789abcdef0123456789abcdef0123456789",
+      expirationInMinutes: 5,
+    });
+    const token = await jwt.createToken("user", "identity", "user@example.com", ["Customer"]);
+
+    const finished: number[] = [];
+    const hashes = Array.from({ length: 16 }, async (_, i) => {
+      await hasher.hash("SuperSecret#99");
+      finished.push(i);
+    });
+    assert.ok(await jwt.verifyToken(token));
+    // Behind the hashes in libuv's queue, the token would wait for most of the sixteen.
+    assert.ok(finished.length <= 4, `${finished.length} hashes finished before the token was verified`);
+
+    await Promise.all(hashes);
+    assert.equal(finished.length, 16);
+    assert.ok(finished.indexOf(15) >= 12, "the last hash to arrive does not overtake the ones that wait");
+  });
+
+  it("skips a waiting password hash whose client went away and still serves the ones behind it", async () => {
+    const hasher = new Argon2idPasswordHasher();
+    const client = new AbortController();
+    const running = Array.from({ length: 4 }, () => hasher.hash("SuperSecret#99"));
+    const abandoned = Array.from({ length: 4 }, () => hasher.hash("SuperSecret#99", client.signal));
+    const behind = hasher.hash("SuperSecret#99");
+    client.abort();
+
+    for (const result of await Promise.allSettled(abandoned)) {
+      assert.equal(result.status, "rejected");
+    }
+    assert.equal((await Promise.all(running)).length, 4);
+    assert.ok(await hasher.verify("SuperSecret#99", await behind));
+  });
+
+  it("a password hash that fails gives its slot back", async () => {
+    const hasher = new Argon2idPasswordHasher();
+    // Sixteen lanes need at least 128 KiB, so OpenSSL refuses this one.
+    const refused = `$argon2id$v=19$m=8,t=1,p=16$${"A".repeat(22)}$${"A".repeat(43)}`;
+    for (const result of await Promise.allSettled(Array.from({ length: 8 }, () => hasher.verify("SuperSecret#99", refused)))) {
+      assert.equal(result.status, "rejected");
+    }
+    assert.ok(await hasher.verify("SuperSecret#99", await hasher.hash("SuperSecret#99")));
+  });
+
   it("HS512 JWT signs and validates claims, roles, audience, issuer, nbf, and mandatory exp via jose", async () => {
     const testSecret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-unit";
     const jwt = new HmacJwtProvider({
