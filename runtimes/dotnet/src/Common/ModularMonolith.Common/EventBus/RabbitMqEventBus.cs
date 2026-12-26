@@ -145,20 +145,31 @@ public sealed class RabbitMqEventBus(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
+        bool isRetry = false;
+        while (true)
         {
             try
             {
+                if (isRetry)
+                {
+                    await DropConnectionAsync(stoppingToken);
+                }
+
                 await EnsureConnectedAsync(stoppingToken);
-                break;
+                await StartConsumersAsync(stoppingToken);
+                return;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
+                isRetry = true;
                 logger.LogWarning(ex, "RabbitMQ is unreachable; retrying in 2s.");
                 await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
             }
         }
+    }
 
+    private async Task StartConsumersAsync(CancellationToken stoppingToken)
+    {
         // One channel per subscription: the broker hands it up to ConsumerConcurrency unacked deliveries and the
         // client runs that many handlers at the same time. Each delivery is acked once its own handler committed.
         ushort concurrency = (ushort)Math.Min(options.Value.EffectiveConsumerConcurrency, ushort.MaxValue);
@@ -359,6 +370,26 @@ public sealed class RabbitMqEventBus(
             // Publish only after every subscription queue exists, so no event is routed to nowhere.
             await DeclareTopologyAsync(channel, cancellationToken);
             _topologyChannel = channel;
+        }
+        finally
+        {
+            _connectLock.Release();
+        }
+    }
+
+    /// <summary>Closes the connection, and with it every channel and consumer that a failed attempt left behind.</summary>
+    private async Task DropConnectionAsync(CancellationToken cancellationToken)
+    {
+        await _connectLock.WaitAsync(cancellationToken);
+        try
+        {
+            IConnection? connection = _connection;
+            _topologyChannel = null;
+            _connection = null;
+            if (connection is not null)
+            {
+                await connection.DisposeAsync();
+            }
         }
         finally
         {

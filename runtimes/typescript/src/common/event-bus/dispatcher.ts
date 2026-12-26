@@ -6,6 +6,14 @@ import type { EventBusSubscription } from "./subscriptions.js";
 import { logger } from "../logger.js";
 import { MetricNames, metrics } from "../metrics.js";
 
+export const IN_MEMORY_TRANSPORT = "in-memory";
+
+/**
+ * How many deliveries per consumer must be dead-lettered in a row before a subscription counts as failing. Under
+ * load that takes about 4.5 seconds with the default retries, so a short outage is still waited out.
+ */
+const FAIL_FAST_AFTER = 20;
+
 export interface EventBusOptions {
   readonly channelCapacity: number;
   readonly maxDeliveryAttempts: number;
@@ -109,6 +117,17 @@ export class SubscriptionDispatcher {
     return { found: true, error: latest.item.errorMessage };
   }
 
+  /**
+   * How often a delivery is tried. The in-memory bus keeps the publisher, and so the event's other subscribers,
+   * waiting while a delivery is retried. A subscription that fails every event therefore gets one attempt per
+   * delivery until one succeeds; the outbox delivers the event again later. With RabbitMQ nobody waits for the
+   * handler, so it always gets every attempt.
+   */
+  private attemptsFor(subscription: EventBusSubscription, transportName: string): number {
+    const failing = subscription.failedInARow >= FAIL_FAST_AFTER * this.options.consumerConcurrency;
+    return failing && transportName === IN_MEMORY_TRANSPORT ? 1 : this.options.maxDeliveryAttempts;
+  }
+
   private async deliverWithRetry(
     subscription: EventBusSubscription,
     event: IIntegrationEvent,
@@ -116,7 +135,7 @@ export class SubscriptionDispatcher {
     transportName: string,
   ): Promise<boolean> {
     const key = deadLetterKey(subscription, event);
-    const maxAttempts = this.options.maxDeliveryAttempts;
+    const maxAttempts = this.attemptsFor(subscription, transportName);
     for (let attempt = 1; ; attempt += 1) {
       try {
         await runWithSpan(
@@ -133,6 +152,7 @@ export class SubscriptionDispatcher {
           traceParent,
         );
         this.deadLetters.delete(key);
+        subscription.failedInARow = 0;
         subscription.delivered += 1;
         this.count(MetricNames.eventBusDelivered, subscription);
         return true;
@@ -141,6 +161,7 @@ export class SubscriptionDispatcher {
         if (attempt >= maxAttempts) {
           logger.error(`Subscription ${subscription.name} exhausted ${attempt} attempts for event ${event.id}; dead-lettered: ${message}`);
           this.recordDeadLetter(key, subscription, event, attempt, message);
+          subscription.failedInARow += 1;
           subscription.deadLettered += 1;
           this.count(MetricNames.eventBusDeadLettered, subscription);
           return false;

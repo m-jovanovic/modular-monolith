@@ -1,7 +1,4 @@
 using FluentValidation;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
@@ -52,7 +49,7 @@ internal sealed class RestockItemCommandValidator : AbstractValidator<RestockIte
     {
         RuleFor(c => c.ProductId).NotEmpty();
         RuleFor(c => c.Quantity).GreaterThan(0);
-        RuleFor(c => c.Reference).MaximumLength(250);
+        RuleFor(c => c.Reference).MaxCodePoints(250);
     }
 }
 

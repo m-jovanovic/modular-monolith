@@ -3,7 +3,6 @@ package features
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -102,9 +101,18 @@ func (h *GetStockItemsHandler) Handle(ctx context.Context, query GetStockItemsQu
 func GetStockItemsEndpoint(h *GetStockItemsHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		lowStockOnly, _ := strconv.ParseBool(q.Get("lowStockOnly"))
-		lowStockFirst, _ := strconv.ParseBool(q.Get("lowStockFirst"))
-		page, pageSize := web.PagingFromQuery(q)
+		lowStockOnly, ok := web.FlagFromQuery(w, q, "lowStockOnly")
+		if !ok {
+			return
+		}
+		lowStockFirst, ok := web.FlagFromQuery(w, q, "lowStockFirst")
+		if !ok {
+			return
+		}
+		page, pageSize, ok := web.PagingFromQuery(w, q)
+		if !ok {
+			return
+		}
 		res, err := h.Handle(r.Context(), GetStockItemsQuery{
 			LowStockOnly: lowStockOnly, Status: q.Get("status"), Search: q.Get("search"), LowStockFirst: lowStockFirst, Page: page, PageSize: pageSize,
 		})

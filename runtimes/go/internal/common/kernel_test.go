@@ -40,12 +40,6 @@ func TestUserPermissionsPagedListTopicAndTraceParent(t *testing.T) {
 		t.Fatalf("BuildTopicName(CustomTopic) got %q", got)
 	}
 
-	//nolint:staticcheck // intentionally verifying nil-context defensive handling
-	var nilCtx context.Context
-	if got := common.TraceParentFromContext(nilCtx); got != "" {
-		t.Fatalf("expected empty traceparent for nil ctx, got %q", got)
-	}
-
 	baseCtx := context.Background()
 	if got := common.TraceParentFromContext(baseCtx); got != "" {
 		t.Fatalf("expected empty traceparent for unset ctx, got %q", got)

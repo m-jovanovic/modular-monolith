@@ -10,8 +10,6 @@ import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.catalog.contracts.ProductPriceUpdatedIntegrationEvent;
 import io.modularmonolith.modules.catalog.database.CatalogDb;
-import io.modularmonolith.modules.catalog.domain.products.Product;
-import io.modularmonolith.modules.catalog.domain.products.ProductErrors;
 import io.modularmonolith.modules.catalog.domain.products.ProductPriceUpdatedDomainEvent;
 import java.math.BigDecimal;
 import java.util.Optional;
@@ -22,7 +20,6 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The UpdateProductPrice use case: its request types, handler, endpoint and event handlers. */
 public final class UpdateProductPrice {
     private UpdateProductPrice() {
     }
@@ -57,7 +54,7 @@ public final class UpdateProductPrice {
     }
 
     public static final class UpdateProductPriceCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final CatalogDb uow;
 
         public UpdateProductPriceCommandHandler(Clock clock, CatalogDb uow) {
@@ -73,19 +70,7 @@ public final class UpdateProductPrice {
                 return Result.failure(err.get());
             }
 
-            return uow.inTransaction(() -> {
-                Optional<Product> opt = uow.getProductForUpdate(cmd.productId());
-                if (opt.isEmpty()) {
-                    return Result.failure(ProductErrors.notFound(cmd.productId()));
-                }
-                Product p = opt.get();
-                Result<Void> res = p.updatePrice(cmd.unitPrice(), clock.utcNow());
-                if (res.isFailure()) {
-                    return res;
-                }
-                uow.update(p);
-                return Result.success();
-            });
+            return uow.change(cmd.productId(), p -> p.updatePrice(cmd.unitPrice(), clock.utcNow()));
         }
     }
 

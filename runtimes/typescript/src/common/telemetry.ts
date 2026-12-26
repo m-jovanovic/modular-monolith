@@ -117,6 +117,8 @@ export async function runWithSpan<T>(
   attributes: Record<string, string | number | boolean>,
   fn: (ctx: TraceContext) => Promise<T>,
   explicitParentTraceParent?: string | null,
+  /** The error message of a result that failed without throwing; the span is then exported as an error. */
+  failureOf?: (result: T) => string | undefined,
 ): Promise<T> {
   const ctx =
     explicitParentTraceParent !== undefined
@@ -128,37 +130,30 @@ export async function runWithSpan<T>(
   }
   const startNano = BigInt(Date.now()) * 1_000_000n;
 
+  const finish = (statusCode: RecordedSpan["statusCode"], statusMessage?: string): void => {
+    const endNano = BigInt(Date.now()) * 1_000_000n;
+    activeExporter.exportSpan({
+      traceId: ctx.traceId,
+      spanId: ctx.spanId,
+      parentSpanId: ctx.parentSpanId,
+      name,
+      kind,
+      startTimeUnixNano: startNano,
+      endTimeUnixNano: endNano >= startNano ? endNano : startNano,
+      attributes,
+      statusCode,
+      statusMessage,
+    });
+  };
+
   return traceStorage.run(ctx, async () => {
     try {
       const result = await fn(ctx);
-      const endNano = BigInt(Date.now()) * 1_000_000n;
-      activeExporter.exportSpan({
-        traceId: ctx.traceId,
-        spanId: ctx.spanId,
-        parentSpanId: ctx.parentSpanId,
-        name,
-        kind,
-        startTimeUnixNano: startNano,
-        endTimeUnixNano: endNano >= startNano ? endNano : startNano,
-        attributes,
-        statusCode: "OK",
-      });
+      const failure = failureOf?.(result);
+      finish(failure === undefined ? "OK" : "ERROR", failure);
       return result;
     } catch (err) {
-      const endNano = BigInt(Date.now()) * 1_000_000n;
-      const message = err instanceof Error ? err.message : String(err);
-      activeExporter.exportSpan({
-        traceId: ctx.traceId,
-        spanId: ctx.spanId,
-        parentSpanId: ctx.parentSpanId,
-        name,
-        kind,
-        startTimeUnixNano: startNano,
-        endTimeUnixNano: endNano >= startNano ? endNano : startNano,
-        attributes,
-        statusCode: "ERROR",
-        statusMessage: message,
-      });
+      finish("ERROR", err instanceof Error ? err.message : String(err));
       throw err;
     }
   });

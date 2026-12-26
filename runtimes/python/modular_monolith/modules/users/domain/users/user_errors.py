@@ -13,7 +13,7 @@ class UserErrors:
     # Somebody registered the configured email with another password.
     FIRST_ADMIN_EMAIL_TAKEN = Error.conflict(
         "Users.FirstAdminEmailTaken",
-        "The first administrator's email is already registered with a different password.",
+        "The first administrator's email is already registered with a different password or is deactivated.",
     )
     INVALID_CREDENTIALS = Error.problem(
         "Users.InvalidCredentials",

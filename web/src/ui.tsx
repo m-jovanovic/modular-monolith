@@ -68,7 +68,8 @@ export function Badge({ status }: { status: string }) {
     PartiallyReceived: 'amber',
     'Low stock': 'amber',
     StockRejected: 'red',
-    'Out of stock': 'red'
+    'Out of stock': 'red',
+    Unhealthy: 'red'
   };
   return (
     <span className={'badge ' + (tones[status] || 'neutral')}>

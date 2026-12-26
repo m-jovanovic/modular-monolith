@@ -66,12 +66,7 @@ func OpenPurchaseOrderEndpoint(h *OpenPurchaseOrderHandler) http.HandlerFunc {
 			return
 		}
 		result, err := h.Handle(r.Context(), OpenPurchaseOrderCommand{ProductID: req.ProductID, Supplier: req.Supplier, Quantity: req.Quantity})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if result.IsFailure() {
-			web.WriteProblem(w, result.Error())
+		if web.WriteFailure(w, result, err) {
 			return
 		}
 		web.WriteJSON(w, http.StatusCreated, map[string]uuid.UUID{"purchaseOrderId": result.Value()})

@@ -28,8 +28,3 @@ func CreateCustomer(id uuid.UUID, email, firstName, lastName string, now time.Ti
 func (c *Customer) FullName() string {
 	return strings.TrimSpace(c.FirstName + " " + c.LastName)
 }
-
-func (c *Customer) UpdateName(firstName, lastName string) {
-	c.FirstName = strings.TrimSpace(firstName)
-	c.LastName = strings.TrimSpace(lastName)
-}

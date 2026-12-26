@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::event_bus::EventBusDiagnostics;
 use modular_monolith_common::outbox::OutboxProcessor;
 use modular_monolith_modules::catalog::CatalogModule;
@@ -67,7 +68,7 @@ pub(crate) async fn seed_demo_workspace(
     catalog: &CatalogModule,
     diagnostics: &EventBusDiagnostics,
     outboxes: &[Arc<OutboxProcessor>],
-) {
+) -> AppResult<()> {
     let demo_users: Vec<DemoUser<'_>> = DEMO_PERSONAS
         .iter()
         .map(|p| DemoUser {
@@ -78,9 +79,10 @@ pub(crate) async fn seed_demo_workspace(
             role: p.role,
         })
         .collect();
-    users.seed_demo_users(&demo_users).await;
-    catalog.seed_demo_catalog().await;
+    users.seed_demo_users(&demo_users).await?;
+    catalog.seed_demo_catalog().await?;
     wait_for_seed_drain(diagnostics, outboxes).await;
+    Ok(())
 }
 
 /// Waits (up to 5 s) until every outbox is idle and the bus has no work in flight.

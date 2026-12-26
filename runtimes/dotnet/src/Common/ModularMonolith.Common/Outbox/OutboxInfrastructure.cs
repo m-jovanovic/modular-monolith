@@ -66,7 +66,22 @@ public sealed class OutboxOptions
     /// <summary>After this many failed attempts a message stays unprocessed ("parked") until <see cref="OutboxRecovery"/> retries it.</summary>
     public int MaxAttempts { get; set; } = 10;
 
+    /// <summary>The longest wait between two attempts, see <see cref="NextAttempt"/>.</summary>
     public int RetryDelaySeconds { get; set; } = 30;
+
+    /// <summary>
+    /// The attempt count of a message that failed again, and how long it waits for the next attempt. A young message
+    /// waits a quarter of its age, so it is handled soon after a short outage. The quick retries count only once per
+    /// <see cref="RetryDelaySeconds"/> of its age, so it is parked as late as if every wait were a full one.
+    /// </summary>
+    public (int Attempts, TimeSpan Delay) NextAttempt(int attempts, TimeSpan age)
+    {
+        TimeSpan delay = TimeSpan.FromSeconds(Math.Max(1, age.TotalSeconds / 4));
+        TimeSpan longest = TimeSpan.FromSeconds(RetryDelaySeconds);
+        return delay < longest
+            ? (Math.Max(Math.Max(1, attempts), 1 + (int)(age / longest)), delay)
+            : (attempts + 1, longest);
+    }
 
     /// <summary>
     /// Processed outbox rows and inbox records older than this are deleted (with their consumer rows), so the
@@ -349,8 +364,8 @@ public sealed class OutboxActivityTracker
 /// <c>FOR UPDATE SKIP LOCKED</c> inside a transaction, so any number of workers and instances can run side by side
 /// without dispatching the same message twice. A worker starts the messages of its batch in claim order and has at
 /// most <see cref="EventBusOptions.ConsumerConcurrency"/> of them in flight, as many as one subscription handles at
-/// the same time. A failed message is retried after <see cref="OutboxOptions.RetryDelaySeconds"/> until
-/// <see cref="OutboxOptions.MaxAttempts"/>.
+/// the same time. A failed message is retried until <see cref="OutboxOptions.MaxAttempts"/>, see
+/// <see cref="OutboxOptions.NextAttempt"/>.
 /// </summary>
 internal sealed class ModuleOutboxProcessor<TDbContext>(
     IServiceScopeFactory scopeFactory,
@@ -546,14 +561,16 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
         {
             if (outcome.Error is string error)
             {
+                DateTime now = DateTime.UtcNow;
+                (int attempts, TimeSpan delay) = _options.NextAttempt(outcome.Message.AttemptCount, now - outcome.Message.OccurredOnUtc);
                 await session.ExecuteAsync(
                     FailedSql,
                     new
                     {
                         outcome.Message.Id,
-                        AttemptCount = outcome.Message.AttemptCount + 1,
+                        AttemptCount = attempts,
                         Error = error,
-                        NextAttemptOnUtc = DateTime.UtcNow.AddSeconds(_options.RetryDelaySeconds)
+                        NextAttemptOnUtc = now + delay
                     },
                     cancellationToken);
             }
@@ -615,7 +632,7 @@ internal sealed class ModuleOutboxProcessor<TDbContext>(
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            int attempt = message.AttemptCount + 1;
+            int attempt = _options.NextAttempt(message.AttemptCount, DateTime.UtcNow - message.OccurredOnUtc).Attempts;
             // PostgreSQL counts Unicode characters and rejects NUL. Recording a failure must not
             // roll back other messages in the batch, even for malformed exception text.
             string error = string.Concat(ex.Message.EnumerateRunes().Take(2000)

@@ -87,10 +87,7 @@ impl Inbox {
         F: FnOnce(E) -> Fut,
         Fut: Future<Output = AppResult<()>>,
     {
-        let parent = current_trace_parent()
-            .as_deref()
-            .and_then(W3cTraceContext::parse_traceparent)
-            .unwrap_or_else(W3cTraceContext::generate_root);
+        let parent = W3cTraceContext::from_parent(current_trace_parent().as_deref());
         let (ctx, parent_span_id) = parent.child_span();
         let start_ns = unix_time_nanos();
         let event_id = event.event_id();

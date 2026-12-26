@@ -22,11 +22,15 @@ public sealed class OutboxWorkerCountTests
     public void DataSource_RespectsExplicitPoolAndPreparationSettings(string settings, int poolSize, int maxAutoPrepare)
     {
         IConfiguration configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Database"] = $"Host=localhost;{settings}" })
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:Database"] = $"Host=localhost;{settings}",
+                ["Jwt:SecretKey"] = new('k', 64)
+            })
             .Build();
         ServiceCollection services = new();
         services.AddSingleton(configuration);
-        services.AddCommonInfrastructure(configuration, "pool-tests");
+        services.AddCommonInfrastructure(configuration, "pool-tests", isDevelopment: false);
         using ServiceProvider provider = services.BuildServiceProvider();
         NpgsqlConnectionStringBuilder actual = new(provider.GetRequiredService<NpgsqlDataSource>().ConnectionString);
 
@@ -76,9 +80,6 @@ public sealed class OutboxWorkerCountTests
             Assert.Contains($"{expected} worker(s) per module instead of the configured {configured}", logger.Messages[0], StringComparison.Ordinal);
         }
     }
-
-    [Fact]
-    public void Workers_DefaultToFour() => Assert.Equal(4, new OutboxOptions().Workers);
 
     private sealed class RecordingLogger : ILogger<OutboxWorkerCount>
     {

@@ -1,8 +1,5 @@
 using System.Data.Common;
 using Dapper;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
@@ -43,13 +40,7 @@ internal sealed class GetStockMovementsQueryHandler(NpgsqlDataSource dataSource)
     private static string Sql(string where) =>
         $"""
         SELECT
-            m.id AS Id,
-            m.product_id AS ProductId,
-            m.sku AS Sku,
-            m.movement_type AS MovementType,
-            m.quantity_delta AS QuantityDelta,
-            m.reference AS Reference,
-            m.occurred_at_utc AS OccurredAtUtc
+            m.id, m.product_id, m.sku, m.movement_type, m.quantity_delta, m.reference, m.occurred_at_utc
         FROM inventory.stock_movements m
         {where}
         ORDER BY m.occurred_at_utc DESC, m.sku ASC, m.movement_type ASC

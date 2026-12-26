@@ -10,17 +10,6 @@ export interface OrderCancellationAcceptedIntegrationEvent extends IIntegrationE
   readonly orderNumber: string;
 }
 
-export function createOrderCancellationAcceptedIntegrationEvent(params: {
-  id: string;
-  occurredOnUtc: Date;
-  orderId: string;
-  orderNumber: string;
-}): OrderCancellationAcceptedIntegrationEvent {
-  return {
-    id: params.id,
-    eventTypeName: "OrderCancellationAcceptedIntegrationEvent",
-    occurredOnUtc: params.occurredOnUtc,
-    orderId: params.orderId,
-    orderNumber: params.orderNumber,
-  };
+export function createOrderCancellationAcceptedIntegrationEvent(params: Omit<OrderCancellationAcceptedIntegrationEvent, "eventTypeName">): OrderCancellationAcceptedIntegrationEvent {
+  return { ...params, eventTypeName: "OrderCancellationAcceptedIntegrationEvent" };
 }

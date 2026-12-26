@@ -1,11 +1,11 @@
 import { ShipmentsDb } from "../database/shipments-db.js";
-import { type Clock, type DomainEventHandler, isValidUuid, Validator } from "../../../common/kernel.js";
-import { type IEventBus } from "../../../common/event-bus/events.js";
+import { type Clock, type DomainEventHandler, Validator } from "../../../common/kernel.js";
+import { type IEventBus, publishAs } from "../../../common/event-bus/events.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
 import { type ShipmentDispatchedDomainEvent } from "../domain/index.js";
 import { createShipmentDispatchedIntegrationEvent } from "../contracts/shipment-dispatched-integration-event.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, noContent, parseJsonBody, requirePermission, resultProblemResponse, uuidParam } from "../../../common/web/api-results.js";
 import { SHIPMENTS_MANAGE_PERMISSION } from "./permissions.js";
 
 export interface DispatchShipmentCommand {
@@ -41,26 +41,18 @@ export class DispatchShipmentCommandHandler {
   }
 }
 
-export function createShipmentDispatchedDomainEventHandler(deps: {
-  eventBus: IEventBus;
-}): DomainEventHandler<ShipmentDispatchedDomainEvent> {
-  return {
-    handlerName: "Shipments.ShipmentDispatchedDomainEventHandler",
-    eventType: "Shipments.ShipmentDispatchedDomainEvent",
-    async handle(domainEvent: ShipmentDispatchedDomainEvent): Promise<void> {
-      await deps.eventBus.publish(
-        createShipmentDispatchedIntegrationEvent({
-          id: domainEvent.id,
-          occurredOnUtc: domainEvent.occurredOnUtc,
-          shipmentId: domainEvent.shipmentId,
-          shipmentNumber: domainEvent.shipmentNumber,
-          orderId: domainEvent.orderId,
-          carrier: domainEvent.carrier,
-          trackingCode: domainEvent.trackingCode,
-        }),
-      );
-    },
-  };
+export function createShipmentDispatchedDomainEventHandler(deps: { eventBus: IEventBus }): DomainEventHandler<ShipmentDispatchedDomainEvent> {
+  return publishAs(deps.eventBus, "Shipments.ShipmentDispatchedDomainEvent", (domainEvent) =>
+    createShipmentDispatchedIntegrationEvent({
+      id: domainEvent.id,
+      occurredOnUtc: domainEvent.occurredOnUtc,
+      shipmentId: domainEvent.shipmentId,
+      shipmentNumber: domainEvent.shipmentNumber,
+      orderId: domainEvent.orderId,
+      carrier: domainEvent.carrier,
+      trackingCode: domainEvent.trackingCode,
+    }),
+  );
 }
 
 export function registerDispatchShipmentEndpoint(
@@ -72,12 +64,9 @@ export function registerDispatchShipmentEndpoint(
   router.post(
     "/api/shipments/:id/dispatch",
     requirePermission(SHIPMENTS_MANAGE_PERMISSION),
+    uuidParam("id"),
     async (c) => {
       const id = c.req.param("id");
-      if (!isValidUuid(id)) {
-        return c.body(null, 404);
-      }
-
       const bodyResult = await parseJsonBody<{
         carrier?: string;
         trackingCode?: string | null;
@@ -91,10 +80,7 @@ export function registerDispatchShipmentEndpoint(
         carrier: bodyResult.value.carrier ?? "",
         trackingCode: bodyResult.value.trackingCode ?? null,
       });
-      if (result.isFailure) {
-        return resultProblemResponse(c, result);
-      }
-      return c.body(null, 204);
+      return noContent(c, result);
     },
   );
 }

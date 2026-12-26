@@ -1,6 +1,6 @@
 import { runWithSpan } from "../telemetry.js";
 import { BoundedAsyncChannel } from "./bounded-channel.js";
-import type { SubscriptionDispatcher } from "./dispatcher.js";
+import { IN_MEMORY_TRANSPORT, type SubscriptionDispatcher } from "./dispatcher.js";
 import { buildTopicName, type IEventBus, type IIntegrationEvent } from "./events.js";
 import type { EventBusSubscription, EventBusSubscriptions } from "./subscriptions.js";
 
@@ -17,7 +17,7 @@ interface Envelope {
  * `consumerConcurrency` handlers at a time.
  */
 export class InMemoryEventBus implements IEventBus {
-  public readonly transportName = "in-memory";
+  public readonly transportName = IN_MEMORY_TRANSPORT;
   private channels: Map<string, BoundedAsyncChannel<Envelope>> | null = null;
   private loops: Promise<void>[] = [];
 

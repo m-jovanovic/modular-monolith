@@ -4,7 +4,7 @@ import { Result } from "../../../common/domain/index.js";
 import { mapOrderRow, orderItemsJson, type OrderSqlRow } from "./order-row.js";
 import type { OrderResponse } from "./get-order-by-id.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, requirePermission, resultProblemResponse, storableQuery } from "../../../common/web/api-results.js";
 import { ORDERS_MANAGE_PERMISSION, ORDERS_READ_PERMISSION } from "./permissions.js";
 
 export interface GetOrdersQuery {
@@ -95,7 +95,7 @@ export function registerGetOrdersEndpoint(
     readonly getOrdersHandler: GetOrdersQueryHandler;
   },
 ): void {
-  router.get("/api/orders", requirePermission(ORDERS_READ_PERMISSION), async (c) => {
+  router.get("/api/orders", requirePermission(ORDERS_READ_PERMISSION), storableQuery(), async (c) => {
     const principal = c.get("principal");
     if (!principal || !isValidUuid(principal.userId)) {
       return c.body(null, 401);

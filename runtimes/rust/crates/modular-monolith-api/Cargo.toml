@@ -16,7 +16,6 @@ path = "src/main.rs"
 modular-monolith-common.workspace = true
 axum.workspace = true
 modular-monolith-modules.workspace = true
-rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
@@ -27,7 +26,7 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-async-trait.workspace = true
 chrono.workspace = true
-jsonwebtoken.workspace = true
+jsonwebtoken = { workspace = true, features = ["use_pem"] }
 reqwest.workspace = true
+rust_decimal.workspace = true

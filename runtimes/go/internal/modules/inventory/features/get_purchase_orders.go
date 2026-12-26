@@ -72,6 +72,7 @@ func (h *GetPurchaseOrdersHandler) Handle(ctx context.Context, status, search st
 			if err != nil {
 				return err
 			}
+			order.CreatedAtUTC, order.UpdatedAtUTC = order.CreatedAtUTC.UTC(), order.UpdatedAtUTC.UTC()
 			items = append(items, order)
 		}
 		return nil
@@ -85,7 +86,10 @@ func (h *GetPurchaseOrdersHandler) Handle(ctx context.Context, status, search st
 func GetPurchaseOrdersEndpoint(h *GetPurchaseOrdersHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		page, pageSize := web.PagingFromQuery(q)
+		page, pageSize, ok := web.PagingFromQuery(w, q)
+		if !ok {
+			return
+		}
 		result, err := h.Handle(r.Context(), q.Get("status"), q.Get("search"), page, pageSize)
 		if err != nil {
 			web.WriteUnexpectedError(w, err)

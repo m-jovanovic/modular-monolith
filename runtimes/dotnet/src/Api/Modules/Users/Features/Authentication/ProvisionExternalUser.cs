@@ -42,12 +42,9 @@ internal sealed class ProvisionExternalUserCommandHandler(
             return byIdentity.Id;
         }
 
-        string normalizedEmail = command.Email.Trim().ToLowerInvariant();
-        // A concurrent sign-in can claim both keys after the identity lookup. Resolve the winner
-        // on insert conflict so a matching subject succeeds and a different one never links by email.
         Result<User> created = User.CreateFromExternalIdentity(
             command.IdentityId,
-            normalizedEmail,
+            command.Email,
             command.FirstName,
             command.LastName,
             role,
@@ -65,6 +62,7 @@ internal sealed class ProvisionExternalUserCommandHandler(
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
         {
             // A concurrent first sign-in of the same identity provisioned it first, or another account took the email.
+            // A different subject is never linked by email.
             if (await db.GetByIdentityIdAsync(identityId, cancellationToken) is User provisionedConcurrently)
             {
                 return provisionedConcurrently.Id;
@@ -81,9 +79,9 @@ internal sealed class ProvisionExternalUserCommandValidator : AbstractValidator<
 {
     public ProvisionExternalUserCommandValidator()
     {
-        RuleFor(c => c.IdentityId).NotEmpty().MaximumLength(128);
-        RuleFor(c => c.Email).NotEmpty().MaximumLength(256);
-        RuleFor(c => c.FirstName).NotEmpty().MaximumLength(100);
-        RuleFor(c => c.LastName).NotEmpty().MaximumLength(100);
+        RuleFor(c => c.IdentityId).NotEmpty().MaxCodePoints(128);
+        RuleFor(c => c.Email).NotEmpty().MaxCodePoints(256);
+        RuleFor(c => c.FirstName).NotEmpty().MaxCodePoints(100);
+        RuleFor(c => c.LastName).NotEmpty().MaxCodePoints(100);
     }
 }

@@ -10,9 +10,7 @@ import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.catalog.contracts.ProductDiscontinuedIntegrationEvent;
 import io.modularmonolith.modules.catalog.database.CatalogDb;
-import io.modularmonolith.modules.catalog.domain.products.Product;
 import io.modularmonolith.modules.catalog.domain.products.ProductDiscontinuedDomainEvent;
-import io.modularmonolith.modules.catalog.domain.products.ProductErrors;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
@@ -20,7 +18,6 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The DiscontinueProduct use case: its request types, handler, endpoint and event handlers. */
 public final class DiscontinueProduct {
     private DiscontinueProduct() {
     }
@@ -29,7 +26,7 @@ public final class DiscontinueProduct {
     }
 
     public static final class DiscontinueProductCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final CatalogDb uow;
 
         public DiscontinueProductCommandHandler(Clock clock, CatalogDb uow) {
@@ -44,19 +41,7 @@ public final class DiscontinueProduct {
                 return Result.failure(err.get());
             }
 
-            return uow.inTransaction(() -> {
-                Optional<Product> opt = uow.getProductForUpdate(cmd.productId());
-                if (opt.isEmpty()) {
-                    return Result.failure(ProductErrors.notFound(cmd.productId()));
-                }
-                Product p = opt.get();
-                Result<Void> res = p.discontinue(clock.utcNow());
-                if (res.isFailure()) {
-                    return res;
-                }
-                uow.update(p);
-                return Result.success();
-            });
+            return uow.change(cmd.productId(), p -> p.discontinue(clock.utcNow()));
         }
     }
 

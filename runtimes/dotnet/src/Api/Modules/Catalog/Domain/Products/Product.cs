@@ -66,8 +66,8 @@ public sealed class Product : Entity
             Name = name.Trim(),
             Description = description.Trim(),
             UnitPrice = roundedPrice,
-            Currency = string.IsNullOrWhiteSpace(currency) ? "USD" : currency.Trim().ToUpperInvariant(),
-            WeightGrams = Math.Max(1, weightGrams),
+            Currency = currency.Trim().ToUpperInvariant(),
+            WeightGrams = weightGrams,
             Status = ProductStatus.Draft,
             CreatedAtUtc = createdAtUtc,
             UpdatedAtUtc = createdAtUtc
@@ -84,11 +84,6 @@ public sealed class Product : Entity
         if (Status == ProductStatus.Active)
         {
             return Result.Failure(CatalogErrors.ProductAlreadyPublished);
-        }
-
-        if (UnitPrice <= 0)
-        {
-            return Result.Failure(CatalogErrors.NonPositivePrice);
         }
 
         Status = ProductStatus.Active;
@@ -113,7 +108,7 @@ public sealed class Product : Entity
 
         Name = name.Trim();
         Description = description.Trim();
-        WeightGrams = Math.Max(1, weightGrams);
+        WeightGrams = weightGrams;
         UpdatedAtUtc = utcNow;
 
         return Result.Success();

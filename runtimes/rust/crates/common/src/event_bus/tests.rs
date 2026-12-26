@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -294,6 +294,77 @@ async fn wait_for_idle_returns_false_while_a_handler_runs() {
             .await
     );
     runtime.bus.stop().await;
+}
+
+/// A subscription that fails every event must not make the outbox wait through its retries on each.
+#[tokio::test]
+async fn a_failing_subscription_gets_one_attempt_per_delivery_until_it_succeeds() {
+    let subscriptions = Arc::new(Subscriptions::default());
+    let healthy = counter(&subscriptions, "mod-a.sample-alpha", 0);
+    let calls = Arc::new(AtomicU32::new(0));
+    let failing = Arc::new(AtomicBool::new(true));
+    let (seen, fails) = (Arc::clone(&calls), Arc::clone(&failing));
+    subscriptions.subscribe::<SampleAlphaIntegrationEvent, _, _>(
+        "mod-b.sample-alpha",
+        "Failing",
+        move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let failed = fails.load(Ordering::SeqCst);
+            async move {
+                if failed {
+                    Err("schema unavailable".to_string())
+                } else {
+                    Ok(())
+                }
+            }
+        },
+    );
+    let options = config(EventBusTransport::InMemory, 3).options;
+    let dispatcher = Arc::new(SubscriptionDispatcher::new(options, None));
+    let bus = InMemoryEventBus::new(Arc::clone(&subscriptions), Arc::clone(&dispatcher), 32, 1);
+    bus.start().await.unwrap();
+    let attempts = || async {
+        calls.store(0, Ordering::SeqCst);
+        let published = publish_integration_event(&bus, &alpha("x")).await;
+        assert_eq!(published.is_err(), failing.load(Ordering::SeqCst));
+        calls.load(Ordering::SeqCst)
+    };
+
+    // One consumer: 20 dead letters in a row make the subscription count as failing.
+    for _ in 0..20 {
+        assert_eq!(attempts().await, 3);
+    }
+    assert_eq!(attempts().await, 1);
+    assert_eq!(healthy.load(Ordering::SeqCst), 21);
+    let letters = dispatcher.dead_letters();
+    assert_eq!(letters.len(), 21);
+    assert_eq!(letters.iter().filter(|l| l.attempts == 1).count(), 1);
+
+    // RabbitMQ rejects an exhausted message into a queue that only an operator empties, and nobody
+    // waits there.
+    let sub = subscriptions
+        .all()
+        .into_iter()
+        .find(|s| s.name == "mod-b.sample-alpha")
+        .unwrap();
+    let event = RawIntegrationEvent {
+        id: Uuid::now_v7(),
+        event_type_name: "SampleAlphaIntegrationEvent".into(),
+        topic_name: "sample-alpha".into(),
+        occurred_on_utc: Utc::now(),
+        payload: serde_json::to_value(alpha("x")).unwrap(),
+        trace_parent: None,
+    };
+    calls.store(0, Ordering::SeqCst);
+    assert!(dispatcher.deliver(&sub, event, "rabbitmq").await.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+    // The first success brings the retries back.
+    failing.store(false, Ordering::SeqCst);
+    assert_eq!(attempts().await, 1);
+    failing.store(true, Ordering::SeqCst);
+    assert_eq!(attempts().await, 3);
+    bus.stop().await;
 }
 
 /// How long a test waits for something that must happen before it fails.

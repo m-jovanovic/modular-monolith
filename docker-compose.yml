@@ -14,7 +14,7 @@ services:
     volumes:
       - modular-monolith-postgres-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-modular_monolith} -d ${POSTGRES_DB:-modular_monolith}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-modular_monolith} -d ${POSTGRES_DB:-modular_monolith}"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -52,7 +52,6 @@ services:
         condition: service_healthy
         required: false
     environment:
-      APP_RUNTIME: ${APP_RUNTIME:-dotnet}
       ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
       ASPNETCORE_HTTP_PORTS: "8080"
       PORT: "8080"
@@ -130,7 +129,7 @@ services:
       - "127.0.0.1:${RABBITMQ_PORT:-5672}:5672"
       - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      test: ["CMD", "su-exec", "rabbitmq", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -148,6 +147,8 @@ services:
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       KC_HTTP_ENABLED: "true"
       KC_HEALTH_ENABLED: "true"
+      # The realm file builds the sign-in redirect addresses from it.
+      WEB_PORT: ${WEB_PORT:-3000}
     volumes:
       - ./infra/keycloak:/opt/keycloak/data/import:ro
     ports:

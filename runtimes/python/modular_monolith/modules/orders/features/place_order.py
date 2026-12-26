@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Response
 from fastapi.responses import JSONResponse
-from pydantic import ConfigDict, StrictInt, StrictStr
+from pydantic import StrictInt, StrictStr
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.domain import Result
@@ -199,18 +199,17 @@ class OrderPlacedDomainEventHandler:
                 shipping_country=ev.shipping_country,
                 shipping_postal_code=ev.shipping_postal_code,
                 items=items,
+                recipient_name=ev.recipient_name,
             )
         )
 
 
 class OrderLineItemInput(RequestModel):
-    model_config = ConfigDict(populate_by_name=True)
     productId: UUID = EMPTY_UUID
     quantity: StrictInt = 0
 
 
 class PlaceOrderRequest(RequestModel):
-    model_config = ConfigDict(populate_by_name=True)
     recipientName: StrictStr | None = None
     shippingStreet: str = ""
     shippingCity: str = ""

@@ -1,8 +1,5 @@
 using System.Security.Claims;
 using FluentValidation;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.EventBus;
@@ -54,7 +51,7 @@ internal sealed class CancelOrderCommandValidator : AbstractValidator<CancelOrde
     public CancelOrderCommandValidator()
     {
         RuleFor(c => c.OrderId).NotEmpty();
-        RuleFor(c => c.Reason).MaximumLength(500);
+        RuleFor(c => c.Reason).MaxCodePoints(500);
     }
 }
 

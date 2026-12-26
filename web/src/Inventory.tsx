@@ -142,7 +142,7 @@ function StockTable({ stock, select }: { stock: StockItem[]; select: (s: StockIt
 
 function StockDetail({ stock, ...props }: ScreenProps & { stock: StockItem }) {
   const [action, setAction] = useState('');
-  const [movements, setMovements] = useState<StockMovement[]>([]);
+  const [movements, setMovements] = useState<StockMovement[]>();
   const [movementError, setMovementError] = useState(false);
   const canRead = props.can('inventory:read');
   const purchases = useList(
@@ -277,7 +277,7 @@ function StockDetail({ stock, ...props }: ScreenProps & { stock: StockItem }) {
       {canRead && (
         <>
           <h3>Recent movements</h3>
-          {movements.length ? (
+          {movements?.length ? (
             <ul className="activity">
               {movements.map((m) => (
                 <li key={m.id}>
@@ -298,7 +298,9 @@ function StockDetail({ stock, ...props }: ScreenProps & { stock: StockItem }) {
             <Empty>
               {movementError
                 ? 'Could not load recent movements.'
-                : 'No recent movements for this SKU.'}
+                : movements
+                  ? 'No recent movements for this SKU.'
+                  : 'Loading recent movements…'}
             </Empty>
           )}
         </>

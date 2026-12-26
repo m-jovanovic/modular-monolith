@@ -6,7 +6,7 @@ import { createPagedList, normalizePaging, type PagedList, pagingFromQuery } fro
 import { mapShipmentHead, type ShipmentHeadSqlRow } from "./shipment-row.js";
 export type { ShipmentItemResponse, ShipmentResponse } from "./shipment-row.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, requirePermission, resultProblemResponse, storableQuery } from "../../../common/web/api-results.js";
 import { SHIPMENTS_MANAGE_PERMISSION, SHIPMENTS_READ_PERMISSION } from "./permissions.js";
 
 export interface GetShipmentsQuery {
@@ -109,7 +109,7 @@ export function registerGetShipmentsEndpoint(
     readonly getShipmentsHandler: GetShipmentsQueryHandler;
   },
 ): void {
-  router.get("/api/shipments", requirePermission(SHIPMENTS_READ_PERMISSION), async (c) => {
+  router.get("/api/shipments", requirePermission(SHIPMENTS_READ_PERMISSION), storableQuery(), async (c) => {
     const status = c.req.query("status") ?? null;
     const principal = c.get("principal");
     if (!principal) return c.body(null, 401);

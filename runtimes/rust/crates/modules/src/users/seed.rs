@@ -1,6 +1,7 @@
 use crate::users::domain::Role;
 use crate::users::features::register_user::{RegisterUserCommand, RegisterUserHandler};
 use crate::users::UsersModule;
+use modular_monolith_common::domain::AppResult;
 
 /// A demo account the API seeds in development (password-based personas only).
 pub struct DemoUser<'a> {
@@ -13,11 +14,11 @@ pub struct DemoUser<'a> {
 
 impl UsersModule {
     /// Registers the demo users; existing accounts are left untouched.
-    pub async fn seed_demo_users(&self, users: &[DemoUser<'_>]) {
+    pub async fn seed_demo_users(&self, users: &[DemoUser<'_>]) -> AppResult<()> {
         for user in users {
             let role = Role::from_name(user.role)
                 .unwrap_or_else(|| panic!("Unknown seed role '{}'", user.role));
-            let _ = RegisterUserHandler::handle_with_role(
+            let registered = RegisterUserHandler::handle_with_role(
                 &self.db,
                 &self.clock,
                 RegisterUserCommand {
@@ -29,6 +30,11 @@ impl UsersModule {
                 role,
             )
             .await;
+            match registered {
+                Err(error) if error.code != "Users.EmailAlreadyInUse" => return Err(error),
+                _ => {}
+            }
         }
+        Ok(())
     }
 }

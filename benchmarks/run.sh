@@ -520,6 +520,9 @@ saga_concurrency() {
   case "$1" in typescript|python) processes="$BENCH_API_WORKERS" ;; esac
   export BENCH_OUTBOX_WORKERS=$(( (SAGA_CONCURRENCY + processes - 1) / processes ))
   export BENCH_CONSUMER_CONCURRENCY="$BENCH_OUTBOX_WORKERS"
+  if [ $(( SAGA_CONCURRENCY % processes )) -ne 0 ]; then
+    log "$1: WARNING: $processes worker processes cannot share $SAGA_CONCURRENCY outbox workers evenly, so it runs $(( BENCH_OUTBOX_WORKERS * processes )) in total"
+  fi
 }
 
 # One measurement of one runtime: round $2 of $REPEATS, into $RUN_DIR/<runtime>/round-<n>/result.json. The image is
@@ -532,9 +535,9 @@ bench_runtime() {
 
   if [ "$round" -eq 1 ] && [ "$SKIP_BUILD" -eq 0 ]; then
     log "$runtime: building image"
-    docker build -q -f "$REPO_ROOT/runtimes/$runtime/Dockerfile" -t "mm-bench/$runtime:local" "$REPO_ROOT" >/dev/null
+    docker build -q -f "$REPO_ROOT/runtimes/$runtime/Dockerfile" -t "mm-bench/$runtime:local" "$REPO_ROOT" >/dev/null || return 1
   fi
-  image_bytes="$(docker image inspect -f '{{.Size}}' "mm-bench/$runtime:local")"
+  image_bytes="$(docker image inspect -f '{{.Size}}' "mm-bench/$runtime:local")" || return 1
 
   # Compile times come first, while nothing else runs on the machine. A failure here costs only this number.
   echo null > "$out/compile.json"
@@ -560,11 +563,11 @@ bench_runtime() {
   seed_and_warm_up "$runtime" || return 1
 
   log "$runtime: steady phase ($RATE user actions/s for $DURATION)"
-  measure_phase "$runtime" steady "$out"
+  measure_phase "$runtime" steady "$out" || return 1
   log "$runtime: capacity phase ($VUS VUs for $DURATION, without sign-ins)"
-  measure_phase "$runtime" capacity "$out"
+  measure_phase "$runtime" capacity "$out" || return 1
   log "$runtime: sign-in phase ($SIGNIN_VUS VUs for $SIGNIN_DURATION)"
-  measure_phase "$runtime" signin "$out" "$RATE" "$SIGNIN_DURATION"
+  measure_phase "$runtime" signin "$out" "$RATE" "$SIGNIN_DURATION" || return 1
   echo null > "$out/sustained.json"
   if [ "$SUSTAINED" -eq 1 ]; then
     log "$runtime: looking for the sustained rate ($SUSTAINED_PROBES probes of $SUSTAINED_PROBE)"
@@ -579,20 +582,19 @@ bench_runtime() {
     --slurpfile sustained "$out/sustained.json" --slurpfile compile "$out/compile.json" '
     { id: $id, runtime: $arch.runtime, startupMs: $readyMs, imageMiB: ($imageBytes / 1048576),
       idleMemoryMiB: ($idle.memoryMiBAvg // null), compile: $compile[0],
-      steady: $steady[0], capacity: $capacity[0], signin: $signin[0], sustained: $sustained[0] }' > "$out/result.json"
+      steady: $steady[0], capacity: $capacity[0], signin: $signin[0], sustained: $sustained[0] }' > "$out/result.json" || { rm -f "$out/result.json"; return 1; }
   rm -f "$out"/samples-*.ndjson "$out"/k6-*.json "$out/steady.json" "$out/capacity.json" "$out/signin.json" \
     "$out/sustained.json" "$out/probes.ndjson" "$out/holds.ndjson" "$out/compile.json"
   $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
 }
 
-# Combines the rounds of one runtime into $RUN_DIR/<runtime>/result.json. The round with the median capacity
-# throughput is reported whole, so its numbers stay consistent with each other, and repeats lists every round's headline
-# numbers to show the spread. The compile times come from the first round.
+# Combines the rounds of one runtime into $SCRATCH/<runtime>.json, its entry in results.json. The round with the
+# median capacity throughput is reported whole, so its numbers stay consistent with each other, and repeats lists
+# every round's headline numbers to show the spread. The compile times come from the first round.
 combine_rounds() {
   local runtime="$1" files
-  files="$(ls "$RUN_DIR/$runtime"/round-*/result.json 2>/dev/null || true)"
-  [ -n "$files" ] || return 1
-  # shellcheck disable=SC2086
+  files=("$RUN_DIR/$runtime"/round-*/result.json)
+  [ -e "${files[0]}" ] || return 1
   jq -s '
     def spread(f): (map(f) | map(select(. != null))) as $v
       | {values: $v, min: ($v | min), max: ($v | max)};
@@ -602,8 +604,8 @@ combine_rounds() {
     + { compile: $compile,
         repeats: { count: length,
                    capacitySettledRps: spread(.capacity.settledRps), capacityRps: spread(.capacity.rps),
-                   signinRps: spread(.signin.rps), steadyP99Ms: spread(.steady.latencyMs.p99) } }' $files \
-    > "$RUN_DIR/$runtime/result.json"
+                   signinRps: spread(.signin.rps), steadyP99Ms: spread(.steady.latencyMs.p99) } }' "${files[@]}" \
+    > "$SCRATCH/$runtime.json"
 }
 
 host_json() {
@@ -674,11 +676,10 @@ for runtime in $LIST; do
 done
 rm -f "$SCRATCH/seed.json"
 
-result_files=""
-for runtime in $COMPLETED; do result_files="$result_files $RUN_DIR/$runtime/result.json"; done
-[ -n "$result_files" ] || { log "no runtime completed"; exit 1; }
+[ -n "$COMPLETED" ] || { log "no runtime completed"; exit 1; }
+result_files=()
+for runtime in $COMPLETED; do result_files+=("$SCRATCH/$runtime.json"); done
 
-# shellcheck disable=SC2086
 jq -s \
   --arg stamp "$STAMP" --arg commit "$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)" \
   --argjson host "$(host_json)" \
@@ -700,7 +701,8 @@ jq -s \
                k6: $k6, postgres: "18", weightOverrides: (if $weights == "" then null else ($weights | fromjson) end),
                sustained: (if $sustained == 1 then { duration: $sustainedDuration, probeDuration: $sustainedProbe,
                  p99LimitMs: $sustainedP99, droppedLimitPercent: $sustainedDropped, backlogDrainLimitSeconds: $sustainedDrain } else null end) },
-    runtimes: (. | sort_by(-(.capacity.rps // 0))) }' $result_files > "$RUN_DIR/results.json"
+    runtimes: (. | sort_by(-(.capacity.rps // 0))) }' "${result_files[@]}" > "$RUN_DIR/results.json"
+rm -f "${result_files[@]}"
 
 log "results: $RUN_DIR/results.json"
 if [ "$SUSTAINED" -eq 1 ]; then

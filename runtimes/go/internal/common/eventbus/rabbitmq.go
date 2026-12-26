@@ -34,10 +34,15 @@ type RabbitMQBus struct {
 	dispatcher *Dispatcher
 	tracer     *common.Telemetry
 
+	// mu guards only the two pointers below and is never held during a broker call.
 	mu      sync.Mutex
 	conn    *amqp.Connection
 	publish *amqp.Channel
-	inspect *amqp.Channel
+
+	// inspectMu serializes the queue depth checks, which share one channel.
+	inspectMu sync.Mutex
+	inspect   *amqp.Channel
+
 	unacked map[string]*atomic.Int64
 
 	startOnce sync.Once
@@ -63,19 +68,12 @@ func (b *RabbitMQBus) Start(ctx context.Context) {
 
 func (b *RabbitMQBus) supervise(ctx context.Context) {
 	// Every failure waits 2s before the next attempt, so a broker that keeps refusing is not hammered.
-	retryLater := func() bool {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(2 * time.Second):
-			return true
-		}
-	}
+	const retryDelay = 2 * time.Second
 	for ctx.Err() == nil {
 		conn, err := b.connect()
 		if err != nil {
 			slog.WarnContext(ctx, "RabbitMQ is unreachable; retrying in 2s", "error", err)
-			if !retryLater() {
+			if !sleep(ctx, retryDelay) {
 				return
 			}
 			continue
@@ -102,17 +100,17 @@ func (b *RabbitMQBus) supervise(ctx context.Context) {
 		case err := <-closed:
 			slog.WarnContext(ctx, "RabbitMQ connection closed; reconnecting in 2s", "error", err)
 		}
-		if !retryLater() {
+		if !sleep(ctx, retryDelay) {
 			return
 		}
 	}
 }
 
 func (b *RabbitMQBus) connect() (*amqp.Connection, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	conn, err := amqp.DialConfig(b.opts.URL, amqp.Config{Properties: amqp.Table{"connection_name": "modular-monolith"}})
+	conn, err := amqp.DialConfig(b.opts.URL, amqp.Config{
+		Properties: amqp.Table{"connection_name": "modular-monolith"},
+		Dial:       amqp.DefaultDial(10 * time.Second),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -130,12 +128,19 @@ func (b *RabbitMQBus) connect() (*amqp.Connection, error) {
 		_ = conn.Close()
 		return nil, err
 	}
-	inspect, err := conn.Channel()
-	if err != nil {
+	// The broker can close one channel and keep the connection. Closing the connection too makes supervise
+	// reconnect and declare the topology again.
+	publishClosed := publish.NotifyClose(make(chan *amqp.Error, 1))
+	go func() {
+		if err := <-publishClosed; err != nil {
+			slog.Warn("RabbitMQ publish channel closed", "error", err)
+		}
 		_ = conn.Close()
-		return nil, err
-	}
-	b.conn, b.publish, b.inspect = conn, publish, inspect
+	}()
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.conn, b.publish = conn, publish
 	return conn, nil
 }
 
@@ -184,6 +189,11 @@ func (b *RabbitMQBus) consume(ctx context.Context, conn *amqp.Connection, sub *S
 		go func() {
 			for d := range deliveries {
 				b.handle(ctx, sub, d)
+			}
+			// The broker cancelled this consumer or closed its channel: reconnect, see connect.
+			if ctx.Err() == nil && !conn.IsClosed() {
+				slog.WarnContext(ctx, "RabbitMQ consumer stopped", "subscription", sub.Name)
+				_ = conn.Close()
 			}
 		}()
 	}
@@ -284,10 +294,8 @@ func (b *RabbitMQBus) waitConnected(ctx context.Context, timeout time.Duration) 
 		if time.Now().After(deadline) {
 			return ErrNotConnected
 		}
-		select {
-		case <-ctx.Done():
+		if !sleep(ctx, 100*time.Millisecond) {
 			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }
@@ -305,9 +313,21 @@ func (b *RabbitMQBus) PendingCount(_ context.Context, subscription string) int {
 // queueDepth is the queue's ready messages, or zero while the broker is unreachable.
 func (b *RabbitMQBus) queueDepth(name string) int {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.inspect == nil || b.inspect.IsClosed() {
+	conn := b.conn
+	b.mu.Unlock()
+	if conn == nil || conn.IsClosed() {
 		return 0
+	}
+
+	b.inspectMu.Lock()
+	defer b.inspectMu.Unlock()
+	// The broker closes the channel when it is asked about a missing queue.
+	if b.inspect == nil || b.inspect.IsClosed() {
+		inspect, err := conn.Channel()
+		if err != nil {
+			return 0
+		}
+		b.inspect = inspect
 	}
 	queue, err := b.inspect.QueueDeclarePassive(name, true, false, false, false, nil)
 	if err != nil {

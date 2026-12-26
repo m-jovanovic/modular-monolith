@@ -18,7 +18,7 @@ import {
   Warehouse,
   X
 } from 'lucide-react';
-import { api, type ArchitectureSnapshot, type AuthSession, type DemoPersona } from './api';
+import { api, sessionRejected, type ArchitectureSnapshot, type AuthSession, type DemoPersona } from './api';
 import Catalog from './Catalog';
 import Fulfillment from './Fulfillment';
 import { Inventory, Overview, Purchasing } from './Inventory';
@@ -234,6 +234,7 @@ export default function App() {
     localStorage.setItem(sessionKey, JSON.stringify(next));
     localStorage.removeItem(signedOutKey);
     setSession(next);
+    setSignInError('');
     setAccount(false);
   }
   useEffect(() => {
@@ -277,6 +278,17 @@ export default function App() {
       active = false;
     };
   }, []);
+  useEffect(() => {
+    const reject = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== session?.accessToken) return;
+      localStorage.removeItem(sessionKey);
+      setSession(null);
+      setSignInError('Your session has expired. Sign in again.');
+      setAccount(true);
+    };
+    window.addEventListener(sessionRejected, reject);
+    return () => window.removeEventListener(sessionRejected, reject);
+  }, [session]);
   return (
     <>
       {booting ? (

@@ -25,14 +25,12 @@ func NewMarkOrderFulfilmentStartedHandler(db *database.DB, clock common.Clock) *
 }
 
 func (h *MarkOrderFulfilmentStartedHandler) Handle(ctx context.Context, cmd MarkOrderFulfilmentStartedCommand) error {
-	return h.db.ExecuteInTx(ctx, func(txCtx context.Context) error {
-		order, err := h.db.GetOrder(txCtx, cmd.OrderID)
-		if err != nil || order == nil {
-			return err
-		}
-		order.MarkFulfilmentStarted(h.clock.NowUTC())
-		return h.db.SaveOrder(txCtx, order)
-	})
+	order, err := h.db.GetOrder(ctx, cmd.OrderID)
+	if err != nil || order == nil {
+		return err
+	}
+	order.MarkFulfilmentStarted(h.clock.NowUTC())
+	return h.db.SaveOrder(ctx, order)
 }
 
 type ShipmentFulfilmentStartedIntegrationEventHandler struct {

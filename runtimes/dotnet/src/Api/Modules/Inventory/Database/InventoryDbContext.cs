@@ -1,26 +1,13 @@
 using Microsoft.EntityFrameworkCore;
 using ModularMonolith.Common.Inbox;
 using ModularMonolith.Common.Outbox;
-using ModularMonolith.Modules.Inventory.Domain.PurchaseOrders;
-using ModularMonolith.Modules.Inventory.Domain.Reservations;
-using ModularMonolith.Modules.Inventory.Domain.Stock;
 
 namespace ModularMonolith.Modules.Inventory.Database;
 
 public sealed class InventoryDbContext(DbContextOptions<InventoryDbContext> options) : DbContext(options)
 {
-    // The aggregates the cumulative InitialCreate migration is built from. Reads and writes are hand-written SQL
-    // (see InventoryDb and the query handlers); the DbContext only owns the schema and the readiness check.
-    internal DbSet<StockItem> StockItems => Set<StockItem>();
-
-    internal DbSet<StockMovement> StockMovements => Set<StockMovement>();
-
-    internal DbSet<StockReservation> StockReservations => Set<StockReservation>();
-
-    internal DbSet<PurchaseOrder> PurchaseOrders => Set<PurchaseOrder>();
-
-    internal DbSet<PurchaseOrderReceipt> PurchaseOrderReceipts => Set<PurchaseOrderReceipt>();
-
+    // Reads and writes are hand-written SQL (see InventoryDb and the query handlers); the DbContext only owns the schema
+    // and the readiness check.
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.HasDefaultSchema(Schemas.Inventory);

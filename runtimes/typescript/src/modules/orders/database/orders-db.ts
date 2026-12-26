@@ -24,6 +24,17 @@ export class OrdersDb {
     return runInSchemaTransaction(this.pool, ORDERS_SCHEMA, (tx) => work(new OrdersTransaction(tx, this.wakeupSignal)));
   }
 
+  /** Applies a saga event to the order under its row lock. An unknown order changes nothing. */
+  public async applySagaChange(orderId: string, change: (order: Order) => void): Promise<void> {
+    await this.runInTransaction(async (tx) => {
+      const order = await tx.getOrder(orderId);
+      if (order) {
+        change(order);
+        await tx.updateOrder(order);
+      }
+    });
+  }
+
   /**
    * The customer, and the order they already placed with `idempotencyKey` when the request carries one. Both in
    * one statement: one pooled connection and one round trip. Either can be missing without the other.
@@ -73,8 +84,6 @@ export class OrdersDb {
 
 /** Reads and writes for one open `orders` schema transaction. */
 export class OrdersTransaction {
-  private readonly schemaName = ORDERS_SCHEMA;
-
   public constructor(
     private readonly tx: SchemaTransactionContext,
     private readonly wakeupSignal: OutboxWakeupSignal,
@@ -246,7 +255,7 @@ export class OrdersTransaction {
       ],
     );
 
-    await insertOutboxMessages(this.tx, this.schemaName, [order], this.wakeupSignal);
+    await insertOutboxMessages(this.tx, ORDERS_SCHEMA, [order], this.wakeupSignal);
   }
 
   public async updateOrder(order: Order): Promise<void> {
@@ -272,6 +281,6 @@ export class OrdersTransaction {
       ],
     );
 
-    await insertOutboxMessages(this.tx, this.schemaName, [order], this.wakeupSignal);
+    await insertOutboxMessages(this.tx, ORDERS_SCHEMA, [order], this.wakeupSignal);
   }
 }

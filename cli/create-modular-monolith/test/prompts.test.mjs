@@ -117,70 +117,6 @@ describe("prompts module", () => {
     });
   });
 
-  describe("selectPrompt (non-TTY fallback)", () => {
-    const options = [
-      { value: "dotnet", label: ".NET 11", hint: "C# 15" },
-      { value: "rust", label: "Rust", hint: "Axum" },
-      { value: "go", label: "Go 1.24" },
-    ];
-
-    it("selects by 1-based index", async () => {
-      const { input, output, getOutput } = makeStreamPair(["2"]);
-      const result = await selectPrompt({
-        message: "Choose runtime",
-        options,
-        initialIndex: 0,
-        input,
-        output,
-        color: plainColor,
-      });
-      assert.equal(result, "rust");
-      assert.ok(getOutput().includes("* [1] .NET 11 — C# 15"));
-      assert.ok(getOutput().includes("[3] Go 1.24\n"));
-    });
-
-    it("selects by option value (case-insensitive)", async () => {
-      const { input, output } = makeStreamPair(["GO"]);
-      const result = await selectPrompt({
-        message: "Choose runtime",
-        options,
-        initialIndex: 0,
-        input,
-        output,
-        color: plainColor,
-      });
-      assert.equal(result, "go");
-    });
-
-    it("falls back to initialIndex on empty or invalid input", async () => {
-      const p1 = makeStreamPair([""]);
-      assert.equal(
-        await selectPrompt({
-          message: "Choose runtime",
-          options,
-          initialIndex: 1,
-          input: p1.input,
-          output: p1.output,
-          color: plainColor,
-        }),
-        "rust",
-      );
-
-      const p2 = makeStreamPair(["99"]);
-      assert.equal(
-        await selectPrompt({
-          message: "Choose runtime",
-          options,
-          initialIndex: 2,
-          input: p2.input,
-          output: p2.output,
-          color: plainColor,
-        }),
-        "go",
-      );
-    });
-  });
-
   describe("selectPrompt (interactive TTY raw mode)", () => {
     const options = [
       { value: "dotnet", label: ".NET 11", hint: "C# 15" },
@@ -209,7 +145,6 @@ describe("prompts module", () => {
       const promise = selectPrompt({
         message: "Pick runtime",
         options,
-        initialIndex: 0,
         input,
         output,
         color: plainColor,
@@ -238,12 +173,12 @@ describe("prompts module", () => {
       const promise = selectPrompt({
         message: "Pick runtime",
         options,
-        initialIndex: 1,
         input,
         output,
         color: plainColor,
       });
 
+      input.emit("keypress", "", { name: "down" });
       input.emit("keypress", "\n", { name: "enter" });
       const selected = await promise;
       assert.equal(selected, "rust");
@@ -255,7 +190,6 @@ describe("prompts module", () => {
       const promise = selectPrompt({
         message: "Pick runtime",
         options,
-        initialIndex: 0,
         input,
         output,
         color: plainColor,

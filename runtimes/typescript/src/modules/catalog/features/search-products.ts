@@ -1,10 +1,9 @@
 import { createPagedList, isValidUuid, normalizePaging, type PagedList, pagingFromQuery } from "../../../common/kernel.js";
 import { type DbQueryExecutor } from "../../../common/database.js";
 import { Errors, Result } from "../../../common/domain/index.js";
-import { mapProductRow, type ProductSqlRow } from "./product-row.js";
-import type { ProductResponse } from "./get-product-by-id.js";
+import { mapProductRow, PRODUCT_COLUMNS, type ProductResponse, type ProductSqlRow } from "./product-row.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, resultProblemResponse, storableQuery } from "../../../common/web/api-results.js";
 
 export interface SearchProductsQuery {
   readonly searchTerm?: string | null;
@@ -69,19 +68,7 @@ export class SearchProductsQueryHandler {
         ${where}
       ) t
       LEFT JOIN (
-        SELECT
-          p.id,
-          p.category_id,
-          c.name AS category_name,
-          p.sku,
-          p.name,
-          p.description,
-          p.unit_price,
-          p.currency,
-          p.weight_grams,
-          p.status,
-          p.created_at_utc,
-          p.updated_at_utc
+        SELECT ${PRODUCT_COLUMNS}
         FROM (
           SELECT *
           FROM catalog.products p
@@ -111,7 +98,7 @@ export function registerSearchProductsEndpoint(
     readonly searchProductsHandler: SearchProductsQueryHandler;
   },
 ): void {
-  router.get("/api/catalog/products", async (c) => {
+  router.get("/api/catalog/products", storableQuery(), async (c) => {
     const search = c.req.query("search") ?? null;
     const categoryId = c.req.query("categoryId") ?? null;
     const status = c.req.query("status") ?? null;

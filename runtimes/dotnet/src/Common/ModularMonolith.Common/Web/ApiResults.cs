@@ -21,33 +21,11 @@ public static class ApiResults
         }
 
         return Microsoft.AspNetCore.Http.Results.Problem(
-            title: GetTitle(error),
-            detail: GetDetail(error),
+            title: error.Type == ErrorType.Failure ? "Server failure" : error.Code,
+            detail: error.Type == ErrorType.Failure ? "An unexpected error occurred." : error.Description,
             type: GetType(error.Type),
             statusCode: GetStatusCode(error.Type),
             extensions: GetErrors(error));
-
-        static string GetTitle(Error err) =>
-            err.Type switch
-            {
-                ErrorType.Validation => err.Code,
-                ErrorType.Problem => err.Code,
-                ErrorType.NotFound => err.Code,
-                ErrorType.Conflict => err.Code,
-                ErrorType.Unavailable => err.Code,
-                _ => "Server failure"
-            };
-
-        static string GetDetail(Error err) =>
-            err.Type switch
-            {
-                ErrorType.Validation => err.Description,
-                ErrorType.Problem => err.Description,
-                ErrorType.NotFound => err.Description,
-                ErrorType.Conflict => err.Description,
-                ErrorType.Unavailable => err.Description,
-                _ => "An unexpected error occurred."
-            };
 
         static string GetType(ErrorType errorType) =>
             errorType switch
@@ -112,23 +90,46 @@ public static class ResultExtensions
 
 public static class StatusCodeProblems
 {
-    /// <summary>Unknown routes, non-UUID path ids (404) and unsupported methods (405) answer with ProblemDetails.</summary>
+    /// <summary>
+    /// Unknown routes, non-UUID path ids (404), unsupported methods (405), oversized bodies (413) and unsupported
+    /// media types (415) answer with ProblemDetails.
+    /// </summary>
     public static IApplicationBuilder UseRoutingProblemDetails(this IApplicationBuilder app) =>
         app.UseStatusCodePages(async context =>
         {
             HttpContext http = context.HttpContext;
-            (string Title, string Type)? problem = http.Response.StatusCode switch
+            int status = http.Response.StatusCode;
+            if (status is StatusCodes.Status405MethodNotAllowed
+                    or StatusCodes.Status413PayloadTooLarge
+                    or StatusCodes.Status415UnsupportedMediaType ||
+                (status == StatusCodes.Status404NotFound && http.GetEndpoint() is null))
             {
-                StatusCodes.Status404NotFound when http.GetEndpoint() is null =>
-                    ("General.NotFound", "https://tools.ietf.org/html/rfc7231#section-6.5.4"),
-                StatusCodes.Status405MethodNotAllowed =>
-                    ("General.MethodNotAllowed", "https://tools.ietf.org/html/rfc7231#section-6.5.5"),
-                _ => null
-            };
-            if (problem is { } p)
-            {
-                await Microsoft.AspNetCore.Http.Results.Problem(title: p.Title, type: p.Type, statusCode: http.Response.StatusCode)
-                    .ExecuteAsync(http);
+                await For(status).ExecuteAsync(http);
             }
         });
+
+    /// <summary>
+    /// Refuses a query string with NUL or invalid UTF-8 like any other unreadable input: a 400 with
+    /// <c>Request.InvalidJson</c>, written by <see cref="GlobalExceptionHandler"/>.
+    /// </summary>
+    public static IApplicationBuilder UseReadableQueryStrings(this IApplicationBuilder app) =>
+        app.Use((http, next) => http.GetEndpoint() is null || TextRules.IsReadableQuery(http.Request.QueryString.Value)
+            ? next(http)
+            : throw new BadHttpRequestException("The query string is not readable text."));
+
+    internal static IResult For(int statusCode) => statusCode switch
+    {
+        StatusCodes.Status404NotFound =>
+            Problem(statusCode, "General.NotFound", "https://tools.ietf.org/html/rfc7231#section-6.5.4"),
+        StatusCodes.Status405MethodNotAllowed =>
+            Problem(statusCode, "General.MethodNotAllowed", "https://tools.ietf.org/html/rfc7231#section-6.5.5"),
+        StatusCodes.Status413PayloadTooLarge =>
+            Problem(statusCode, "Request.TooLarge", "https://tools.ietf.org/html/rfc9110#section-15.5.14", "The request body is too large."),
+        StatusCodes.Status415UnsupportedMediaType =>
+            Problem(statusCode, "Request.UnsupportedMediaType", "https://tools.ietf.org/html/rfc9110#section-15.5.16", "The request body must be application/json."),
+        _ => Microsoft.AspNetCore.Http.Results.Problem(statusCode: statusCode)
+    };
+
+    private static IResult Problem(int statusCode, string title, string type, string? detail = null) =>
+        Microsoft.AspNetCore.Http.Results.Problem(title: title, type: type, detail: detail, statusCode: statusCode);
 }

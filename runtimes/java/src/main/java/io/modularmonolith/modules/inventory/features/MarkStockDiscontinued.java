@@ -11,7 +11,6 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 
-/** The MarkStockDiscontinued use case: its request types, handler, endpoint and event handlers. */
 public final class MarkStockDiscontinued {
     private MarkStockDiscontinued() {
     }
@@ -20,7 +19,7 @@ public final class MarkStockDiscontinued {
     }
 
     public static final class MarkStockDiscontinuedCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final InventoryDb uow;
 
         public MarkStockDiscontinuedCommandHandler(Clock clock, InventoryDb uow) {

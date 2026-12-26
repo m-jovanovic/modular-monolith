@@ -1,9 +1,6 @@
 using System.Data.Common;
 using System.Security.Claims;
 using Dapper;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using ModularMonolith.Modules.Users.Domain.Users;
@@ -31,13 +28,7 @@ internal sealed class GetUserQueryHandler(NpgsqlDataSource dataSource)
         const string sql =
             """
             SELECT
-                u.id AS Id,
-                u.email AS Email,
-                u.first_name AS FirstName,
-                u.last_name AS LastName,
-                u.is_active AS IsActive,
-                u.created_at_utc AS CreatedAtUtc,
-                ur.role_name AS RoleName
+                u.id, u.email, u.first_name, u.last_name, u.is_active, u.created_at_utc, ur.role_name
             FROM users.users u
             LEFT JOIN users.user_roles ur ON ur.user_id = u.id
             WHERE u.id = @UserId

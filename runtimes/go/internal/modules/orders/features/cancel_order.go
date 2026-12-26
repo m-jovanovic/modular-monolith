@@ -3,7 +3,6 @@ package features
 import (
 	"context"
 	"net/http"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
@@ -69,7 +68,6 @@ type cancelOrderRequest struct {
 	Reason *string `json:"reason"`
 }
 
-// CancelOrderEndpoint handles POST /api/orders/{id}/cancel.
 func CancelOrderEndpoint(h *CancelOrderHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := web.ParsePathUUID(w, r, "id")
@@ -82,7 +80,7 @@ func CancelOrderEndpoint(h *CancelOrderHandler) http.HandlerFunc {
 			return
 		}
 		reason := "Cancelled via API"
-		if req.Reason != nil && strings.TrimSpace(*req.Reason) != "" {
+		if req.Reason != nil {
 			reason = *req.Reason
 		}
 		customerID, ok := auth.CustomerScope(w, r, PermOrdersManage)
@@ -90,15 +88,7 @@ func CancelOrderEndpoint(h *CancelOrderHandler) http.HandlerFunc {
 			return
 		}
 		res, err := h.Handle(r.Context(), CancelOrderCommand{OrderID: id, Reason: reason, CustomerID: customerID})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+		web.WriteNoContent(w, res, err)
 	}
 }
 

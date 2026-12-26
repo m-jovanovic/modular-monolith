@@ -27,12 +27,6 @@ func NewCommitDispatchedStockHandler(db *database.DB, clock common.Clock) *Commi
 
 func (h *CommitDispatchedStockHandler) Handle(ctx context.Context, cmd CommitDispatchedStockCommand) error {
 	return h.db.ExecuteInTx(ctx, func(txCtx context.Context) error {
-		// Same per-order lock as reserve and release, so a cancellation and a dispatch never interleave.
-		if tx, _, ok := common.AmbientTx(txCtx); ok {
-			if err := database.LockOrder(txCtx, tx, cmd.OrderID); err != nil {
-				return err
-			}
-		}
 		reservation, err := h.db.GetReservation(txCtx, cmd.OrderID)
 		if err != nil {
 			return err
@@ -43,36 +37,14 @@ func (h *CommitDispatchedStockHandler) Handle(ctx context.Context, cmd CommitDis
 		}
 		wasReleased := reservation.Status == invdomain.ReservationStatusReleased
 
-		rawIDs := make([]uuid.UUID, 0, len(reservation.Lines))
-		for _, l := range reservation.Lines {
-			rawIDs = append(rawIDs, l.ProductID)
-		}
-		locked, err := h.db.GetStockItemsForUpdate(txCtx, rawIDs)
-		if err != nil {
-			return err
-		}
-
 		now := h.clock.NowUTC()
-		if !reservation.MarkCommitted(now) {
-			return nil
-		}
-
-		var mutated []*invdomain.StockItem
-		var movements []invdomain.StockMovement
-		for _, line := range reservation.Lines {
-			if stockItem, ok := locked[line.ProductID]; ok && stockItem != nil {
-				var mv invdomain.StockMovement
-				if wasReleased {
-					mv = stockItem.DispatchReleased(line.Quantity, cmd.ShipmentNumber, now)
-				} else {
-					mv = stockItem.CommitDispatch(line.Quantity, cmd.ShipmentNumber, now)
-				}
-				mutated = append(mutated, stockItem)
-				movements = append(movements, mv)
+		reservation.MarkCommitted(now)
+		return applyToReservedLines(txCtx, h.db, reservation, func(item *invdomain.StockItem, quantity int) invdomain.StockMovement {
+			if wasReleased {
+				return item.DispatchReleased(quantity, cmd.ShipmentNumber, now)
 			}
-		}
-
-		return h.db.SaveReservationBatch(txCtx, mutated, movements, reservation, false)
+			return item.CommitDispatch(quantity, cmd.ShipmentNumber, now)
+		})
 	})
 }
 
@@ -84,7 +56,11 @@ func NewShipmentDispatchedIntegrationEventHandler(handler *CommitDispatchedStock
 	return &ShipmentDispatchedIntegrationEventHandler{handler: handler}
 }
 
-func (h *ShipmentDispatchedIntegrationEventHandler) Handle(ctx context.Context, _ pgx.Tx, evt shpcontracts.ShipmentDispatchedIntegrationEvent) error {
+func (h *ShipmentDispatchedIntegrationEventHandler) Handle(ctx context.Context, tx pgx.Tx, evt shpcontracts.ShipmentDispatchedIntegrationEvent) error {
+	// Same per-order lock as reserve and release, so a cancellation and a dispatch never interleave.
+	if err := database.LockOrder(ctx, tx, evt.OrderID); err != nil {
+		return err
+	}
 	return h.handler.Handle(ctx, CommitDispatchedStockCommand{
 		OrderID:        evt.OrderID,
 		ShipmentNumber: evt.ShipmentNumber,

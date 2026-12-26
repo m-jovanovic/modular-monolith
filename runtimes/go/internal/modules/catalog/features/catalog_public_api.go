@@ -5,7 +5,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	catcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/contracts"
 )
 
@@ -40,7 +39,6 @@ func (c *CatalogPublicAPI) GetActiveProductsByIDs(ctx context.Context, productID
 		if err := rows.Scan(&snap.ProductID, &snap.SKU, &snap.Name, &snap.UnitPrice, &snap.Currency, &snap.WeightGrams); err != nil {
 			return nil, err
 		}
-		snap.UnitPrice = domain.RoundMoney(snap.UnitPrice)
 		result[snap.ProductID] = snap
 	}
 	return result, rows.Err()

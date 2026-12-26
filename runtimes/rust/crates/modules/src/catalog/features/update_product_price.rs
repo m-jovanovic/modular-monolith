@@ -21,7 +21,6 @@ use modular_monolith_common::web::parse_uuid_param;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiJson;
 use modular_monolith_common::web::AuthOutcome;
-use modular_monolith_common::web::RawIdPath;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -86,18 +85,13 @@ pub(crate) struct UpdateProductPriceRequest {
 pub(crate) async fn update_product_price(
     State(module): State<Arc<CatalogModule>>,
     auth: Option<Extension<AuthOutcome>>,
-    axum::extract::Path(raw_id): RawIdPath,
+    axum::extract::Path(raw_id): axum::extract::Path<String>,
     ApiJson(req): ApiJson<UpdateProductPriceRequest>,
-) -> Response {
-    if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), PERM_MODIFY_CATALOG) {
-        return resp;
-    }
-    let id = match parse_uuid_param(&raw_id, "id") {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    match UpdateProductPriceHandler::handle(&module.db, &module.clock, id, req.unit_price).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => api_problem(err),
-    }
+) -> Result<Response, Response> {
+    require_permission(auth.as_ref().map(|e| &e.0), PERM_MODIFY_CATALOG)?;
+    let id = parse_uuid_param(&raw_id, "id")?;
+    UpdateProductPriceHandler::handle(&module.db, &module.clock, id, req.unit_price)
+        .await
+        .map_err(api_problem)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }

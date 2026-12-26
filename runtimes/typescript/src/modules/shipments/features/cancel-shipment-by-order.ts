@@ -1,6 +1,6 @@
 import { ShipmentsDb } from "../database/shipments-db.js";
 import { type Clock, type DomainEventHandler, AppError } from "../../../common/kernel.js";
-import { type IEventBus, type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
+import { type IEventBus, type IIntegrationEventHandler, publishAs } from "../../../common/event-bus/events.js";
 import { Result } from "../../../common/domain/index.js";
 import { OrderCancellation, type OrderCancellationAcceptedDomainEvent } from "../domain/index.js";
 import { createOrderCancellationAcceptedIntegrationEvent } from "../contracts/index.js";
@@ -27,7 +27,7 @@ export class CancelShipmentByOrderCommandHandler {
   public async handle(command: CancelShipmentByOrderCommand): Promise<Result<void>> {
     return this.deps.db.runInTransaction(async (tx) => {
       await tx.lockOrder(command.orderId);
-      if (await tx.isOrderCancelled(command.orderId)) {
+      if ((await tx.getOrderState(command.orderId)).cancelled) {
         return Result.ok();
       }
       const shipment = await tx.getShipmentByOrderId(command.orderId);
@@ -58,21 +58,13 @@ export function createShipmentsOrderCancelledIntegrationEventHandler(
   };
 }
 
-export function createOrderCancellationAcceptedDomainEventHandler(deps: {
-  eventBus: IEventBus;
-}): DomainEventHandler<OrderCancellationAcceptedDomainEvent> {
-  return {
-    handlerName: "Shipments.OrderCancellationAcceptedDomainEventHandler",
-    eventType: "Shipments.OrderCancellationAcceptedDomainEvent",
-    async handle(domainEvent: OrderCancellationAcceptedDomainEvent): Promise<void> {
-      await deps.eventBus.publish(
-        createOrderCancellationAcceptedIntegrationEvent({
-          id: domainEvent.id,
-          occurredOnUtc: domainEvent.occurredOnUtc,
-          orderId: domainEvent.orderId,
-          orderNumber: domainEvent.orderNumber,
-        }),
-      );
-    },
-  };
+export function createOrderCancellationAcceptedDomainEventHandler(deps: { eventBus: IEventBus }): DomainEventHandler<OrderCancellationAcceptedDomainEvent> {
+  return publishAs(deps.eventBus, "Shipments.OrderCancellationAcceptedDomainEvent", (domainEvent) =>
+    createOrderCancellationAcceptedIntegrationEvent({
+      id: domainEvent.id,
+      occurredOnUtc: domainEvent.occurredOnUtc,
+      orderId: domainEvent.orderId,
+      orderNumber: domainEvent.orderNumber,
+    }),
+  );
 }

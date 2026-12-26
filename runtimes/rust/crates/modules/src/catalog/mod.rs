@@ -27,7 +27,6 @@ use features::update_product_price::update_product_price;
 use features::update_product_price::ProductPriceUpdatedDomainEventHandler;
 use modular_monolith_common::database::OutboxWakeupSignal;
 use modular_monolith_common::database::RegisteredModuleSchema;
-use modular_monolith_common::event_bus::EventBus;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::module::ModuleContext;
 use modular_monolith_common::outbox::OutboxProcessor;
@@ -35,38 +34,22 @@ use modular_monolith_common::outbox::OutboxRoutes;
 use modular_monolith_common::web::ApiRouter;
 use sqlx::PgPool;
 use std::sync::Arc;
-use std::sync::OnceLock;
 
 /// Everything the catalog handlers need, shared by endpoints and the outbox.
 pub struct CatalogModule {
     pub db: CatalogDb,
     pub pool: PgPool,
     pub clock: Clock,
-    pub event_bus: Arc<dyn EventBus>,
     /// The synchronous read-only contract other modules (Orders) use for product snapshots.
     pub public_api: Arc<dyn CatalogPublicApi>,
-    outbox: OnceLock<Arc<OutboxProcessor>>,
+    outbox: Arc<OutboxProcessor>,
 }
 
 impl CatalogModule {
     pub fn new(ctx: &ModuleContext) -> Arc<Self> {
         let wakeup = OutboxWakeupSignal::new();
-        let module = Arc::new(Self {
-            public_api: Arc::new(CatalogPublicApiImpl {
-                pool: ctx.pool.clone(),
-            }),
-            db: CatalogDb {
-                pool: ctx.pool.clone(),
-                wakeup: wakeup.clone(),
-            },
-            pool: ctx.pool.clone(),
-            clock: ctx.clock,
-            event_bus: Arc::clone(&ctx.event_bus),
-            outbox: OnceLock::new(),
-        });
-
         let mut routes = OutboxRoutes::default();
-        let bus = Arc::clone(&module.event_bus);
+        let bus = Arc::clone(&ctx.event_bus);
         routes.on(
             ProductPublishedDomainEvent::EVENT_TYPE,
             "ProductPublishedDomainEventHandler",
@@ -75,7 +58,7 @@ impl CatalogModule {
                 async move { ProductPublishedDomainEventHandler::handle(bus.as_ref(), id, at, ev).await }
             },
         );
-        let bus = Arc::clone(&module.event_bus);
+        let bus = Arc::clone(&ctx.event_bus);
         routes.on(
             ProductPriceUpdatedDomainEvent::EVENT_TYPE,
             "ProductPriceUpdatedDomainEventHandler",
@@ -86,7 +69,7 @@ impl CatalogModule {
                 }
             },
         );
-        let bus = Arc::clone(&module.event_bus);
+        let bus = Arc::clone(&ctx.event_bus);
         routes.on(
             ProductDiscontinuedDomainEvent::EVENT_TYPE,
             "ProductDiscontinuedDomainEventHandler",
@@ -97,16 +80,28 @@ impl CatalogModule {
                 }
             },
         );
-        let _ = module.outbox.set(Arc::new(OutboxProcessor::new(
+        let outbox = Arc::new(OutboxProcessor::new(
             ctx.pool.clone(),
             SCHEMA,
             "CatalogDbContext",
             routes,
-            wakeup,
+            wakeup.clone(),
             ctx.outbox_options,
             ctx.span_sink.clone(),
-        )));
-        module
+        ));
+
+        Arc::new(Self {
+            public_api: Arc::new(CatalogPublicApiImpl {
+                pool: ctx.pool.clone(),
+            }),
+            db: CatalogDb {
+                pool: ctx.pool.clone(),
+                wakeup,
+            },
+            pool: ctx.pool.clone(),
+            clock: ctx.clock,
+            outbox,
+        })
     }
 
     pub fn router(self: &Arc<Self>) -> ApiRouter {
@@ -127,7 +122,7 @@ impl CatalogModule {
     }
 
     pub fn outbox(&self) -> Arc<OutboxProcessor> {
-        Arc::clone(self.outbox.get().expect("outbox is built in new()"))
+        Arc::clone(&self.outbox)
     }
 
     pub fn schema_descriptor() -> RegisteredModuleSchema {

@@ -126,10 +126,7 @@ export class User extends Entity {
   }
 
   public static rehydrate(props: UserProps): User {
-    return new User({
-      ...props,
-      roles: [...props.roles],
-    });
+    return new User(props);
   }
 
   public linkExternalIdentity(identityId: string): void {
@@ -138,12 +135,12 @@ export class User extends Entity {
     }
   }
 
-  public updateProfile(firstName: string, lastName: string, occurredOnUtc: Date = new Date()): Result<void> {
+  public updateProfile(firstName: string, lastName: string, occurredOnUtc: Date): void {
     const trimmedFirst = firstName.trim();
     const trimmedLast = lastName.trim();
 
     if (this.props.firstName === trimmedFirst && this.props.lastName === trimmedLast) {
-      return Result.ok();
+      return;
     }
 
     this.props.firstName = trimmedFirst;
@@ -158,8 +155,6 @@ export class User extends Entity {
       firstName: trimmedFirst,
       lastName: trimmedLast,
     } satisfies UserProfileUpdatedDomainEvent);
-
-    return Result.ok();
   }
 
   /** Whether the user can sign in with the Admin role. */

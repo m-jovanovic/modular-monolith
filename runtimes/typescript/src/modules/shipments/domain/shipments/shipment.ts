@@ -141,10 +141,7 @@ export class Shipment extends Entity {
   }
 
   public static rehydrate(props: ShipmentProps): Shipment {
-    return new Shipment({
-      ...props,
-      items: [...props.items],
-    });
+    return new Shipment(props);
   }
 
   /**

@@ -73,7 +73,7 @@ func CreateOrder(
 		total = total.Add(lineTotal)
 	}
 
-	if !domain.RoundMoney(total).FitsMoneyColumn() {
+	if !total.FitsMoneyColumn() {
 		return domain.Failure[*Order](ErrAmountTooLarge)
 	}
 
@@ -94,7 +94,7 @@ func CreateOrder(
 		ShippingCountry:    strings.TrimSpace(country),
 		ShippingPostalCode: strings.TrimSpace(postal),
 		Currency:           strings.ToUpper(strings.TrimSpace(currency)),
-		TotalAmount:        domain.RoundMoney(total),
+		TotalAmount:        total,
 		Status:             OrderStatusPendingStock,
 		IdempotencyKey:     idempotencyKey,
 		CreatedAtUTC:       ts,
@@ -103,11 +103,7 @@ func CreateOrder(
 	}
 
 	order.Raise(OrderPlacedDomainEvent{
-		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.Must(uuid.NewV7()),
-			OccurredAtUTC: ts,
-			Type:          EventTypeOrderPlaced,
-		},
+		BaseDomainEvent:    domain.NewBaseDomainEvent(EventTypeOrderPlaced, ts),
 		OrderID:            order.ID,
 		OrderNumber:        order.OrderNumber,
 		CustomerID:         order.CustomerID,
@@ -135,9 +131,8 @@ func (o *Order) RejectNoStock(reason string, now time.Time) {
 	if o.Status != OrderStatusPendingStock {
 		return
 	}
-	rc := reason
 	o.Status = OrderStatusStockRejected
-	o.RejectionReason = &rc
+	o.RejectionReason = &reason
 	o.UpdatedAtUTC = now.UTC()
 }
 
@@ -164,14 +159,10 @@ func (o *Order) Cancel(reason string, now time.Time) domain.Result[struct{}] {
 	o.UpdatedAtUTC = ts
 
 	o.Raise(OrderCancelledDomainEvent{
-		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.Must(uuid.NewV7()),
-			OccurredAtUTC: ts,
-			Type:          EventTypeOrderCancelled,
-		},
-		OrderID:     o.ID,
-		OrderNumber: o.OrderNumber,
-		Reason:      cleanReason,
+		BaseDomainEvent: domain.NewBaseDomainEvent(EventTypeOrderCancelled, ts),
+		OrderID:         o.ID,
+		OrderNumber:     o.OrderNumber,
+		Reason:          cleanReason,
 	})
 	return domain.SuccessUnit()
 }
@@ -219,10 +210,8 @@ func (o *Order) MarkShipped(carrier, trackingCode string, now time.Time) {
 		o.Status = OrderStatusShipped
 		o.CancellationReason = nil
 	}
-	c := carrier
-	t := trackingCode
-	o.Carrier = &c
-	o.TrackingCode = &t
+	o.Carrier = &carrier
+	o.TrackingCode = &trackingCode
 	o.UpdatedAtUTC = now.UTC()
 }
 

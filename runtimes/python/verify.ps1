@@ -12,7 +12,7 @@ $RabbitContainer = $null
 $DockerNetwork = $null
 $OwnedDbUrl = $false
 $OwnedRabbitUrl = $false
-$PreviousDbUrl = $env:APP_TEST_DATABASE_URL
+$PreviousDontWriteBytecode = $env:PYTHONDONTWRITEBYTECODE
 
 function Find-Python {
     if (Test-Path ".venv/Scripts/python.exe") {
@@ -65,49 +65,16 @@ function Wait-RabbitMQReady {
     throw "RabbitMQ container '$ContainerName' did not become ready in time."
 }
 
-try {
-    $env:PYTHONDONTWRITEBYTECODE = "1"
-    $PythonBin = Find-Python
-    $RuffBin = Find-Ruff
-
-    if ($Fast) {
-        $HasLocalFastDeps = $false
-        if ($PythonBin) {
-            & $PythonBin -c "import argon2, fastapi, jwt, psycopg, httpx" *> $null
-            if ($LASTEXITCODE -eq 0) {
-                $HasLocalFastDeps = $true
-            }
-        }
-
-        if ($HasLocalFastDeps) {
-            Write-Host "==> [1/3] Compiling Python modules & tests (fast mode)..."
-            & $PythonBin -m compileall -q modular_monolith tests
-            if ($LASTEXITCODE -ne 0) { throw "Bytecode compilation failed." }
-
-            if ($RuffBin) {
-                Write-Host "==> [2/3] Running ruff linter (zero-warning gate)..."
-                & $RuffBin check modular_monolith tests
-                if ($LASTEXITCODE -ne 0) { throw "Ruff lint check failed." }
-            } else {
-                Write-Host "==> [2/3] ruff not in host PATH (enforced in full mode & Dockerfile verify stage)."
-            }
-
-            Write-Host "==> [3/3] Running AST Architecture, SQL Schema & Unit Tests (fast mode)..."
-            & $PythonBin -B -m unittest discover -s tests -v
-            if ($LASTEXITCODE -ne 0) { throw "Unit or Architecture tests failed." }
-        } else {
-            if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
-                throw "Local Python lacks runtime/test dependencies and Docker is not available."
-            }
-
-            Write-Host "==> Local Python lacks full dependencies; running fast verification inside python:3.15-slim container..."
-            $FastContainerScript = @'
+# Provisions the cached test environment and runs the script in it.
+function Invoke-InContainer {
+    param([string]$Script, [string[]]$DockerArgs = @())
+    $Provision = @'
 set -euo pipefail
 VENV="/opt/modular-monolith-venv"
 STAMP="$VENV/.pyproject.sha256"
 HASH="$(python -V 2>&1)-$(sha256sum /workspace/pyproject.toml | awk '{print $1}')"
 
-if [ ! -x "$VENV/bin/python" ] || [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$HASH" ] || ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1 || ! "$VENV/bin/python" -c "import argon2, fastapi, jwt, psycopg, coverage, httpx" 2>/dev/null || [ ! -x "$VENV/bin/ruff" ]; then
+if [ ! -x "$VENV/bin/python" ] || [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$HASH" ] || ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1 || ! "$VENV/bin/python" -c "import aio_pika, argon2, fastapi, httptools, jwt, psycopg, psycopg_pool, uvicorn, coverage, httpx" 2>/dev/null || [ ! -x "$VENV/bin/ruff" ]; then
     echo "==> Provisioning cached Python 3.15 test environment in volume modular-monolith-python-venv..."
     if ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1; then
         find "$VENV" -mindepth 1 -delete
@@ -119,31 +86,59 @@ if [ ! -x "$VENV/bin/python" ] || [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$
     echo "$HASH" > "$STAMP"
 fi
 
-echo "==> [1/3] Compiling Python modules & tests (fast mode)..."
-"$VENV/bin/python" -m compileall -q modular_monolith tests
+'@
+    $FullScript = "$Provision`n$Script" -replace "`r`n", "`n"
+    & docker run --rm @DockerArgs `
+        -v "${ScriptDir}:/workspace" `
+        -v "modular-monolith-python-venv:/opt/modular-monolith-venv" `
+        -v "modular-monolith-python-pip-cache:/root/.cache/pip" `
+        -w /workspace `
+        -e "PYTHONDONTWRITEBYTECODE=1" `
+        -e "PYTHONUNBUFFERED=1" `
+        -e "PIP_DISABLE_PIP_VERSION_CHECK=1" `
+        python:3.15-slim `
+        bash -c $FullScript
+}
 
-echo "==> [2/3] Running ruff linter (zero-warning gate)..."
+try {
+    $env:PYTHONDONTWRITEBYTECODE = "1"
+    $PythonBin = Find-Python
+    $RuffBin = Find-Ruff
+
+    if ($Fast) {
+        $HasLocalFastDeps = $false
+        if ($PythonBin) {
+            & $PythonBin -c "import aio_pika, argon2, fastapi, httptools, jwt, psycopg, psycopg_pool, uvicorn, httpx" *> $null
+            if ($LASTEXITCODE -eq 0) {
+                $HasLocalFastDeps = $true
+            }
+        }
+
+        if ($HasLocalFastDeps) {
+            if ($RuffBin) {
+                Write-Host "==> [1/2] Running ruff linter (zero-warning gate)..."
+                & $RuffBin check modular_monolith tests
+                if ($LASTEXITCODE -ne 0) { throw "Ruff lint check failed." }
+            } else {
+                Write-Host "==> [1/2] ruff not in host PATH (enforced in full mode)."
+            }
+
+            Write-Host "==> [2/2] Running AST Architecture, SQL Schema & Unit Tests (fast mode)..."
+            & $PythonBin -B -m unittest discover -s tests -v
+            if ($LASTEXITCODE -ne 0) { throw "Unit or Architecture tests failed." }
+        } else {
+            if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+                throw "Local Python lacks runtime/test dependencies and Docker is not available."
+            }
+
+            Write-Host "==> Local Python lacks full dependencies; running fast verification inside python:3.15-slim container..."
+            Invoke-InContainer -Script @'
+echo "==> [1/2] Running ruff linter (zero-warning gate)..."
 "$VENV/bin/ruff" check modular_monolith tests
 
-echo "==> [3/3] Running AST Architecture, SQL Schema & Unit Tests (fast mode)..."
+echo "==> [2/2] Running AST Architecture, SQL Schema & Unit Tests (fast mode)..."
 PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
 '@
-            $FastContainerScript = $FastContainerScript -replace "`r`n", "`n"
-
-            $FastDockerArgs = @(
-                "run", "--rm",
-                "-v", "${ScriptDir}:/workspace",
-                "-v", "modular-monolith-python-venv:/opt/modular-monolith-venv",
-                "-v", "modular-monolith-python-pip-cache:/root/.cache/pip",
-                "-w", "/workspace",
-                "-e", "PYTHONDONTWRITEBYTECODE=1",
-                "-e", "PYTHONUNBUFFERED=1",
-                "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1",
-                "python:3.15-slim",
-                "bash", "-c", $FastContainerScript
-            )
-
-            & docker @FastDockerArgs
             if ($LASTEXITCODE -ne 0) { throw "Containerized Python fast verification failed." }
         }
 
@@ -154,7 +149,7 @@ PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
     # Full mode: check whether local Python has all runtime + test dependencies installed
     $HasLocalDeps = $false
     if ($PythonBin) {
-        & $PythonBin -c "import argon2, fastapi, jwt, psycopg, coverage, httpx" *> $null
+        & $PythonBin -c "import aio_pika, argon2, fastapi, httptools, jwt, psycopg, psycopg_pool, uvicorn, coverage, httpx" *> $null
         if ($LASTEXITCODE -eq 0) {
             $HasLocalDeps = $true
         }
@@ -162,7 +157,7 @@ PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
 
     $RunId = [guid]::NewGuid().ToString("N").Substring(0, 8)
     # The RabbitMQ transport tests run against an ephemeral broker unless APP_TEST_RABBITMQ_URL is set.
-    $RabbitImage = "rabbitmq:4.2-alpine"
+    $RabbitImage = "rabbitmq:4.4-alpine"
 
     if ($HasLocalDeps) {
         Write-Host "==> Local Python environment has fastapi, psycopg, coverage, and httpx; running locally..."
@@ -204,11 +199,7 @@ PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
             $OwnedRabbitUrl = $true
         }
 
-        Write-Host "==> [1/4] Compiling Python modules & tests..."
-        & $PythonBin -m compileall -q modular_monolith tests
-        if ($LASTEXITCODE -ne 0) { throw "Bytecode compilation failed." }
-
-        Write-Host "==> [2/4] Running ruff linter (zero-warning gate)..."
+        Write-Host "==> [1/3] Running ruff linter (zero-warning gate)..."
         if ($RuffBin) {
             & $RuffBin check modular_monolith tests
         } else {
@@ -216,11 +207,11 @@ PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
         }
         if ($LASTEXITCODE -ne 0) { throw "Ruff lint check failed." }
 
-        Write-Host "==> [3/4] Running Architecture, Unit, PostgreSQL & RabbitMQ Integration Tests with coverage..."
+        Write-Host "==> [2/3] Running Architecture, Unit, PostgreSQL & RabbitMQ Integration Tests with coverage..."
         & $PythonBin -B -m coverage run -m unittest discover -s tests -v
         if ($LASTEXITCODE -ne 0) { throw "Tests failed." }
 
-        Write-Host "==> [4/4] Enforcing the coverage gate (fail_under in pyproject.toml)..."
+        Write-Host "==> [3/3] Enforcing the coverage gate (fail_under in pyproject.toml)..."
         & $PythonBin -m coverage report
         if ($LASTEXITCODE -ne 0) { throw "Coverage gate failed." }
     } else {
@@ -265,67 +256,29 @@ PYTHONPATH=/workspace "$VENV/bin/python" -B -m unittest discover -s tests -v
             Wait-RabbitMQReady -ContainerName $RabbitContainer
         }
 
-        $ContainerScript = @'
-set -euo pipefail
-VENV="/opt/modular-monolith-venv"
-STAMP="$VENV/.pyproject.sha256"
-HASH="$(python -V 2>&1)-$(sha256sum /workspace/pyproject.toml | awk '{print $1}')"
-
-if [ ! -x "$VENV/bin/python" ] || [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$HASH" ] || ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1 || ! "$VENV/bin/python" -c "import argon2, fastapi, jwt, psycopg, coverage, httpx" 2>/dev/null || [ ! -x "$VENV/bin/ruff" ]; then
-    echo "==> Provisioning cached Python 3.15 test environment in volume modular-monolith-python-venv..."
-    if ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1; then
-        find "$VENV" -mindepth 1 -delete
-        python -m venv "$VENV"
-    fi
-    DEPS="$(python -c "import pathlib, tomllib; d = tomllib.loads(pathlib.Path('/workspace/pyproject.toml').read_text()); pkgs = list(d['project'].get('dependencies', [])) + list(d['project'].get('optional-dependencies', {}).get('dev', [])); print('\n'.join(pkgs))")"
-    mapfile -t PKG_ARRAY <<< "$DEPS"
-    "$VENV/bin/pip" install --quiet "${PKG_ARRAY[@]}"
-    echo "$HASH" > "$STAMP"
-fi
-
-echo "==> [1/4] Compiling Python modules & tests..."
-"$VENV/bin/python" -m compileall -q modular_monolith tests
-
-echo "==> [2/4] Running ruff linter (zero-warning gate)..."
+        $DockerArgs = $DockerNetArgs + @(
+            "-e", "APP_TEST_DATABASE_URL=$ContainerDbUrl",
+            "-e", "APP_TEST_RABBITMQ_URL=$ContainerRabbitUrl"
+        )
+        Invoke-InContainer -DockerArgs $DockerArgs -Script @'
+echo "==> [1/3] Running ruff linter (zero-warning gate)..."
 "$VENV/bin/ruff" check modular_monolith tests
 
-echo "==> [3/4] Running Architecture, Unit, PostgreSQL & RabbitMQ Integration Tests with coverage..."
+echo "==> [2/3] Running Architecture, Unit, PostgreSQL & RabbitMQ Integration Tests with coverage..."
 PYTHONPATH=/workspace "$VENV/bin/coverage" run --data-file=/tmp/.coverage -m unittest discover -s tests -v
 
-echo "==> [4/4] Enforcing the coverage gate (fail_under in pyproject.toml)..."
+echo "==> [3/3] Enforcing the coverage gate (fail_under in pyproject.toml)..."
 "$VENV/bin/coverage" report --data-file=/tmp/.coverage
 '@
-        $ContainerScript = $ContainerScript -replace "`r`n", "`n"
-
-        $DockerArgs = @(
-            "run", "--rm"
-        ) + $DockerNetArgs + @(
-            "-v", "${ScriptDir}:/workspace",
-            "-v", "modular-monolith-python-venv:/opt/modular-monolith-venv",
-            "-v", "modular-monolith-python-pip-cache:/root/.cache/pip",
-            "-w", "/workspace",
-            "-e", "PYTHONDONTWRITEBYTECODE=1",
-            "-e", "PYTHONUNBUFFERED=1",
-            "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1",
-            "-e", "APP_TEST_DATABASE_URL=$ContainerDbUrl",
-            "-e", "APP_TEST_RABBITMQ_URL=$ContainerRabbitUrl",
-            "python:3.15-slim",
-            "bash", "-c", $ContainerScript
-        )
-
-        & docker @DockerArgs
         if ($LASTEXITCODE -ne 0) { throw "Containerized Python verification failed." }
     }
 
     Write-Host "Python runtime verification PASSED."
 }
 finally {
+    $env:PYTHONDONTWRITEBYTECODE = $PreviousDontWriteBytecode
     if ($OwnedDbUrl) {
-        if ($null -eq $PreviousDbUrl) {
-            Remove-Item Env:APP_TEST_DATABASE_URL -ErrorAction SilentlyContinue
-        } else {
-            $env:APP_TEST_DATABASE_URL = $PreviousDbUrl
-        }
+        Remove-Item Env:APP_TEST_DATABASE_URL -ErrorAction SilentlyContinue
     }
     if ($OwnedRabbitUrl) {
         Remove-Item Env:APP_TEST_RABBITMQ_URL -ErrorAction SilentlyContinue
@@ -340,7 +293,7 @@ finally {
         & docker network rm $DockerNetwork *> $null
     }
     Remove-Item -Path (Join-Path $ScriptDir ".coverage") -Force -ErrorAction SilentlyContinue
-    Get-ChildItem -Path $ScriptDir -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
+    Get-ChildItem -Path (Join-Path $ScriptDir "modular_monolith"), (Join-Path $ScriptDir "tests") -Recurse -Directory -Filter "__pycache__" -ErrorAction SilentlyContinue |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     Pop-Location
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -45,26 +44,17 @@ func SearchProductsEndpoint(h *SearchProductsHandler) http.HandlerFunc {
 		search := q.Get("search")
 		status := q.Get("status")
 
-		var categoryID *uuid.UUID
-		if rawCat := strings.TrimSpace(q.Get("categoryId")); rawCat != "" {
-			parsed, err := uuid.Parse(rawCat)
-			if err == nil && parsed != uuid.Nil {
-				categoryID = &parsed
-			}
+		categoryID, ok := web.UUIDFromQuery(w, q, "categoryId")
+		if !ok {
+			return
 		}
-
-		page, pageSize := web.PagingFromQuery(q)
+		page, pageSize, ok := web.PagingFromQuery(w, q)
+		if !ok {
+			return
+		}
 
 		res, err := h.Handle(r.Context(), SearchProductsQuery{Search: search, CategoryID: categoryID, Status: status, Page: page, PageSize: pageSize})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		web.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteOK(w, res, err)
 	}
 }
 
@@ -124,30 +114,10 @@ func searchProducts(
 	})
 	batch.Queue(itemsSQL, filter.Args(pageSize, offset)...).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
-			var pid, cid uuid.UUID
-			var r ProductResponse
-			var createdAt, updatedAt time.Time
-			if err := rows.Scan(
-				&pid,
-				&cid,
-				&r.CategoryName,
-				&r.SKU,
-				&r.Name,
-				&r.Description,
-				&r.UnitPrice,
-				&r.Currency,
-				&r.WeightGrams,
-				&r.Status,
-				&createdAt,
-				&updatedAt,
-			); err != nil {
+			r, err := scanProduct(rows)
+			if err != nil {
 				return err
 			}
-			r.ID = pid.String()
-			r.CategoryID = cid.String()
-			r.UnitPrice = domain.RoundMoney(r.UnitPrice)
-			r.CreatedAtUTC = domain.FormatUTC(createdAt)
-			r.UpdatedAtUTC = domain.FormatUTC(updatedAt)
 			items = append(items, r)
 		}
 		return nil

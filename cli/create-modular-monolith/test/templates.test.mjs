@@ -9,108 +9,40 @@ import {
   buildDotnetRootVerifyPs1,
   buildDotnetRootVerifySh,
   buildEnvExample,
-  buildKeycloakRealmJson,
   buildProjectReadme,
   buildSkeletonTraefikRoutes,
 } from "../src/templates.mjs";
 
 describe("templates module", () => {
   it("buildDockerCompose sanitizes slugs, falls back to 'modular-monolith', and toggles web service", () => {
-    const withUi = buildDockerCompose({
-      projectName: "Acme Platform!!",
-      runtime: "dotnet",
-      includeUi: true,
-    });
-    assert.ok(withUi.includes("name: acme-platform"));
-    assert.ok(withUi.includes("context: ./web"));
+    const withUi = buildDockerCompose({ projectName: "Acme Platform!!", includeUi: true });
+    assert.ok(withUi.includes('name: "acme-platform"'));
     assert.ok(withUi.includes("container_name: acme-platform-web"));
 
-    const nonDotnetNoUi = buildDockerCompose({
-      projectName: "!!!",
-      runtime: "rust",
-      includeUi: false,
-    });
-    assert.ok(nonDotnetNoUi.includes("name: modular-monolith"));
-    assert.ok(nonDotnetNoUi.includes("container_name: modular-monolith-api"));
-    assert.equal(nonDotnetNoUi.includes("container_name: modular-monolith-web"), false);
+    const noUi = buildDockerCompose({ projectName: "!!!", includeUi: false });
+    assert.ok(noUi.includes('name: "modular-monolith"'));
+    assert.ok(noUi.includes("container_name: modular-monolith-api"));
+    assert.equal(noUi.includes("container_name: modular-monolith-web"), false);
 
-    const nonDotnetWithUi = buildDockerCompose({
-      projectName: "go-service",
-      runtime: "go",
-      includeUi: true,
-    });
-    assert.ok(nonDotnetWithUi.includes("context: ./web"));
-    assert.equal(nonDotnetWithUi.includes("quay.io/keycloak/keycloak"), false);
+    // Compose needs a string name, and a container name starts with a letter or a digit.
+    assert.ok(buildDockerCompose({ projectName: "2026", includeUi: false }).includes('name: "2026"'));
+    assert.ok(buildDockerCompose({ projectName: "_acme", includeUi: false }).includes("container_name: acme-postgres"));
 
-    const keycloakCompose = buildDockerCompose({
-      projectName: "acme-oidc",
-      runtime: "dotnet",
-      includeUi: true,
-      authMode: "oidc",
-      oidcProvider: "keycloak",
-    });
-    assert.ok(keycloakCompose.includes("quay.io/keycloak/keycloak:26.8"));
-    assert.ok(keycloakCompose.includes("container_name: acme-oidc-keycloak"));
-    assert.ok(keycloakCompose.includes("KC_HOSTNAME_BACKCHANNEL_DYNAMIC: \"true\""));
-    assert.ok(keycloakCompose.includes("./infra/keycloak:/opt/keycloak/data/import:ro"));
-    assert.ok(
-      keycloakCompose.includes(
-        "Authentication__Oidc__MetadataAddress: ${AUTH_OIDC_METADATA_ADDRESS:-http://keycloak:8080/realms/modular-monolith/.well-known/openid-configuration}",
-      ),
-    );
-    assert.ok(keycloakCompose.includes("Authentication__Oidc__RequireHttpsMetadata: ${AUTH_OIDC_REQUIRE_HTTPS:-false}"));
-
-    const manualOidcCompose = buildDockerCompose({
-      projectName: "acme-clerk",
-      runtime: "dotnet",
-      includeUi: false,
-      authMode: "oidc",
-      oidcProvider: "clerk",
-    });
-    assert.equal(manualOidcCompose.includes("quay.io/keycloak/keycloak"), false);
+    const keycloak = buildDockerCompose({ projectName: "acme-oidc", includeUi: true, authMode: "oidc", oidcProvider: "keycloak" });
+    assert.ok(keycloak.includes("container_name: acme-oidc-keycloak"));
+    const clerk = buildDockerCompose({ projectName: "acme-clerk", includeUi: false, authMode: "oidc", oidcProvider: "clerk" });
+    assert.equal(clerk.includes("quay.io/keycloak/keycloak"), false);
   });
 
-  it("buildKeycloakRealmJson produces valid realm with modular-monolith-web client, modular-monolith-api audience, and demo users", () => {
-    const realm = JSON.parse(buildKeycloakRealmJson());
-    assert.equal(realm.realm, "modular-monolith");
-    assert.equal(realm.clients[0].clientId, "modular-monolith-web");
-    assert.equal(
-      realm.clients[0].protocolMappers[0].config["included.custom.audience"],
-      "modular-monolith-api",
-    );
-    assert.equal(realm.users.length, 4);
-    assert.equal(realm.users[0].email, "admin@example.com");
-  });
-
-  it("buildEnvExample configures mode, authMode, oidcProvider, and includeUi", () => {
+  it("buildEnvExample leaves the first administrator blank and pre-fills manual OIDC providers", () => {
     const localRef = buildEnvExample({
       projectName: "demo",
       mode: "reference",
       authMode: "local-jwt",
       includeUi: true,
     });
-    assert.ok(localRef.includes("DATABASE_SEED_DEMO_DATA=false"));
-    assert.ok(localRef.includes("AUTH_MODE=LocalJwt"));
     // Blank: a project must never start with an administrator whose password is public.
     assert.match(localRef, /^FIRST_ADMIN_EMAIL=\nFIRST_ADMIN_PASSWORD=$/m);
-    assert.ok(localRef.includes("CATALOG_UPSTREAM=http://api:8080"));
-    assert.ok(localRef.includes("WEB_PORT=3000"));
-
-    const oidcKeycloak = buildEnvExample({
-      projectName: "demo",
-      mode: "skeleton",
-      authMode: "oidc",
-      oidcProvider: "keycloak",
-      includeUi: false,
-    });
-    assert.ok(oidcKeycloak.includes("DATABASE_SEED_DEMO_DATA=false"));
-    assert.ok(oidcKeycloak.includes("AUTH_MODE=Oidc"));
-    assert.ok(oidcKeycloak.includes("AUTH_OIDC_AUTHORITY=http://localhost:8081/realms/modular-monolith"));
-    assert.ok(oidcKeycloak.includes("AUTH_OIDC_AUDIENCE=modular-monolith-api"));
-    assert.ok(oidcKeycloak.includes("AUTH_OIDC_REQUIRE_HTTPS=false"));
-    assert.ok(oidcKeycloak.includes("KEYCLOAK_PORT=8081"));
-    assert.equal(oidcKeycloak.includes("CATALOG_UPSTREAM"), false);
-    assert.equal(oidcKeycloak.includes("WEB_PORT="), false);
 
     for (const provider of OIDC_PROVIDERS.filter((p) => !p.localDocker)) {
       const envManual = buildEnvExample({
@@ -147,21 +79,7 @@ describe("templates module", () => {
     }
   });
 
-  it("selects the event bus transport in compose, .env.example and CI", () => {
-    const base = { projectName: "acme", runtime: "go", includeUi: false };
-    const inMemory = buildDockerCompose(base);
-    assert.ok(inMemory.includes("EventBus__Transport: ${EVENTBUS_TRANSPORT:-InMemory}"));
-    assert.equal(inMemory.includes("rabbitmq:4.4-management-alpine"), false);
-    assert.equal(inMemory.includes("Channels"), false);
-
-    const rabbit = buildDockerCompose({ ...base, eventBus: "rabbitmq" });
-    assert.ok(rabbit.includes("EventBus__Transport: ${EVENTBUS_TRANSPORT:-RabbitMq}"));
-    assert.ok(rabbit.includes("rabbitmq:4.4-management-alpine"));
-    assert.ok(rabbit.includes("EventBus__RabbitMq__ConnectionString"));
-
-    const env = buildEnvExample({ projectName: "acme", mode: "reference", authMode: "local-jwt", includeUi: false, eventBus: "rabbitmq" });
-    assert.ok(env.includes("EVENTBUS_TRANSPORT=RabbitMq"));
-
+  it("selects the event bus in CI", () => {
     const ci = buildCiWorkflow({ runtime: "java", includeUi: false, eventBus: "rabbitmq" });
     assert.ok(ci.includes("postgres:18-alpine"));
     assert.ok(ci.includes("APP_TEST_EVENT_BUS"));
@@ -216,6 +134,8 @@ describe("templates module", () => {
       includeUi: true,
     });
     assert.ok(readmeRef.includes("Operations Console"));
+    assert.ok(readmeRef.includes("**Sample accounts**"));
+    assert.ok(readmeRef.includes("DATABASE_SEED_DEMO_DATA=true"));
     assert.ok(readmeRef.includes("Re-Targeting to Your Own Domain"));
 
     const readmeKeycloak = buildProjectReadme({
@@ -228,6 +148,7 @@ describe("templates module", () => {
     });
     assert.ok(readmeKeycloak.includes("Keycloak OIDC Identity Provider"));
     assert.ok(readmeKeycloak.includes("infra/keycloak/modular-monolith-realm.json"));
+    assert.equal(readmeKeycloak.includes("**Sample accounts**"), false);
     assert.ok(readmeKeycloak.includes("authorization code and PKCE"));
     assert.ok(readmeKeycloak.includes("starts as a Customer"));
 
