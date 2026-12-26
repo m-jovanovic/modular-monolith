@@ -864,6 +864,73 @@ func TestRabbitMQBusLeavesInFlightDeliveriesInTheQueueOnShutdown(t *testing.T) {
 	}
 }
 
+// A subscription that fails every event must not make the outbox wait through its retries on each of them.
+func TestAFailingSubscriptionGetsOneAttemptPerDeliveryUntilItSucceeds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	subs := eventbus.NewSubscriptions()
+	var healthy, calls atomic.Int32
+	var failing atomic.Bool
+	failing.Store(true)
+	eventbus.Subscribe(subs, "orders.order-stock-reserved", "OrdersHandler", func(context.Context, stockReserved) error {
+		healthy.Add(1)
+		return nil
+	})
+	eventbus.Subscribe(subs, "shipments.order-stock-reserved", "ShipmentsHandler", func(context.Context, stockReserved) error {
+		calls.Add(1)
+		if failing.Load() {
+			return errors.New("schema unavailable")
+		}
+		return nil
+	})
+	dispatcher := eventbus.NewDispatcher(fastOptions(), nil)
+	bus := eventbus.NewInMemoryBus(subs, dispatcher, nil)
+	diagnostics := eventbus.NewDiagnostics(bus, subs, dispatcher)
+	bus.Start(ctx)
+	attempts := func() int32 {
+		calls.Store(0)
+		evt := newEvent()
+		if err := bus.Publish(ctx, evt); (err != nil) != failing.Load() {
+			t.Fatalf("unexpected publish result while failing=%v: %v", failing.Load(), err)
+		}
+		for _, dl := range diagnostics.DeadLetters() {
+			if dl.EventID == evt.ID && dl.Attempts != int(calls.Load()) {
+				t.Fatalf("the dead letter reports %d attempts after %d", dl.Attempts, calls.Load())
+			}
+		}
+		return calls.Load()
+	}
+
+	// One consumer: 20 dead letters in a row make the subscription count as failing.
+	for i := range 20 {
+		if got := attempts(); got != 3 {
+			t.Fatalf("delivery %d must use every attempt, got %d", i+1, got)
+		}
+	}
+	if got := attempts(); got != 1 {
+		t.Fatalf("a failing subscription must get one attempt, got %d", got)
+	}
+	if got := len(diagnostics.DeadLetters()); got != 21 || healthy.Load() != 21 {
+		t.Fatalf("expected 21 dead letters and 21 events for the healthy subscriber, got %d and %d", got, healthy.Load())
+	}
+
+	// RabbitMQ rejects an exhausted message into a queue that only an operator empties, and nobody waits there.
+	calls.Store(0)
+	if dispatcher.Deliver(ctx, subs.ByName("shipments.order-stock-reserved"), newEvent(), "", "rabbitmq") || calls.Load() != 3 {
+		t.Fatalf("a RabbitMQ delivery must always use every attempt, got %d", calls.Load())
+	}
+
+	// The first success brings the retries back.
+	failing.Store(false)
+	if got := attempts(); got != 1 {
+		t.Fatalf("expected success on the first attempt, got %d", got)
+	}
+	failing.Store(true)
+	if got := attempts(); got != 3 {
+		t.Fatalf("a recovered subscription must get every attempt again, got %d", got)
+	}
+}
+
 func TestAPanickingHandlerIsRetriedAndDeadLetteredInsteadOfCrashing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::in_memory::IN_MEMORY_TRANSPORT;
 use super::{RawIntegrationEvent, Subscription};
 use crate::domain::iso_utc;
 use crate::metrics::{
@@ -15,6 +16,11 @@ use crate::metrics::{
 use crate::telemetry::{
     unix_time_nanos, with_trace_parent, RecordedSpan, SpanKind, SpanSink, W3cTraceContext,
 };
+
+/// How many deliveries per consumer must be dead-lettered in a row before a subscription counts as
+/// failing. Under load that takes about 4.5 seconds with the default retries, so a short outage is
+/// still waited out.
+const FAIL_FAST_AFTER: u64 = 20;
 
 #[derive(Debug, Clone)]
 pub struct EventBusOptions {
@@ -118,13 +124,27 @@ impl SubscriptionDispatcher {
         delivered
     }
 
+    /// How often a delivery is tried. The in-memory bus keeps the publisher, and so the event's other
+    /// subscribers, waiting while a delivery is retried. A subscription that fails every event
+    /// therefore gets one attempt per delivery until one succeeds; the outbox delivers the event again
+    /// later. With RabbitMQ nobody waits for the handler, so it always gets every attempt.
+    fn attempts_for(&self, sub: &Subscription, transport: &str) -> u32 {
+        let failing_from = FAIL_FAST_AFTER * self.options.consumer_concurrency.max(1) as u64;
+        if transport == IN_MEMORY_TRANSPORT
+            && sub.failed_in_a_row.load(Ordering::SeqCst) >= failing_from
+        {
+            return 1;
+        }
+        self.options.max_delivery_attempts.max(1)
+    }
+
     async fn deliver_with_retry(
         &self,
         sub: &Arc<Subscription>,
         event: &RawIntegrationEvent,
         transport: &str,
     ) -> Result<(), String> {
-        let max_attempts = self.options.max_delivery_attempts.max(1);
+        let max_attempts = self.attempts_for(sub, transport);
         let mut attempt = 1;
         loop {
             let parent = event
@@ -158,6 +178,7 @@ impl SubscriptionDispatcher {
 
             match result {
                 Ok(()) => {
+                    sub.failed_in_a_row.store(0, Ordering::SeqCst);
                     sub.delivered.fetch_add(1, Ordering::SeqCst);
                     Self::count(EVENT_BUS_DELIVERED, sub);
                     if let Ok(mut letters) = self.dead_letters.lock() {
@@ -184,6 +205,7 @@ impl SubscriptionDispatcher {
                     attempt += 1;
                 }
                 Err(error) => {
+                    sub.failed_in_a_row.fetch_add(1, Ordering::SeqCst);
                     sub.dead_lettered.fetch_add(1, Ordering::SeqCst);
                     Self::count(EVENT_BUS_DEAD_LETTERED, sub);
                     tracing::error!(

@@ -30,6 +30,8 @@ type Subscription struct {
 	delivered    atomic.Int64
 	retried      atomic.Int64
 	deadLettered atomic.Int64
+	// failedInARow counts the dead-lettered deliveries since the last one that succeeded.
+	failedInARow atomic.Int64
 }
 
 // Subscriptions collects subscriptions while modules start, then freezes into an O(1) topic routing table.

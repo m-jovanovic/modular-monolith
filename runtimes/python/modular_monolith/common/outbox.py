@@ -6,7 +6,7 @@ import logging
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -57,6 +57,17 @@ class FailedOutboxMessage:
 MAX_FAILED_LISTED = 100
 RETENTION_BATCH_SIZE = 1000
 RETENTION_INTERVAL_SECONDS = 3600.0
+MIN_RETRY_DELAY_SECONDS = 1.0
+
+
+def next_outbox_attempt(attempts: int, age_seconds: float, retry_delay_seconds: float) -> tuple[int, float]:
+    """The attempt count of a message that failed again, and how long it waits for the next attempt. A young
+    message waits a quarter of its age, so it is handled soon after a short outage. The quick retries count only
+    once per `retry_delay_seconds` of its age, so it is parked as late as if every wait were a full delay."""
+    delay = max(MIN_RETRY_DELAY_SECONDS, age_seconds / 4)
+    if delay < retry_delay_seconds:
+        return max(1, attempts, 1 + int(age_seconds // retry_delay_seconds)), delay
+    return attempts + 1, retry_delay_seconds
 
 
 def _purge_sql(messages: str, consumers: str, foreign_key: str) -> str:
@@ -267,13 +278,18 @@ class OutboxProcessor:
             if outcome.error is None:
                 continue
             metrics.add(OUTBOX_FAILED, 1, context)
-            if outcome.row["attempt_count"] + 1 >= self._options.max_attempts:
+            attempts, delay = next_outbox_attempt(
+                outcome.row["attempt_count"],
+                (datetime.now(UTC) - outcome.row["occurred_on_utc"]).total_seconds(),
+                self._options.retry_delay_seconds,
+            )
+            if attempts >= self._options.max_attempts:
                 metrics.add(OUTBOX_PARKED, 1, context)
-            self._log_failure(outcome.row, outcome.error)
+            self._log_failure(outcome.row, attempts, delay, outcome.error)
             await conn.execute(
-                f"UPDATE {self._messages} SET attempt_count = attempt_count + 1, error = %s, "
-                "next_attempt_on_utc = now() + make_interval(secs => %s) WHERE id = %s",
-                (outcome.error, self._options.retry_delay_seconds, outcome.row["id"]),
+                f"UPDATE {self._messages} SET attempt_count = %s, error = %s, "
+                "next_attempt_on_utc = clock_timestamp() + make_interval(secs => %s) WHERE id = %s",
+                (attempts, outcome.error, delay, outcome.row["id"]),
             )
         if processed or handled:
             await conn.execute(
@@ -316,25 +332,24 @@ class OutboxProcessor:
             return _DispatchOutcome(row, tuple(handlers_that_ran), str(exc)[:1900])
         return _DispatchOutcome(row, tuple(handlers_that_ran), None)
 
-    def _log_failure(self, row: dict[str, Any], error: str) -> None:
-        attempt = int(row["attempt_count"]) + 1
-        if attempt >= self._options.max_attempts:
+    def _log_failure(self, row: dict[str, Any], attempts: int, delay: float, error: str) -> None:
+        if attempts >= self._options.max_attempts:
             logger.error(
                 "Outbox message %s (%s) in %s exhausted %d attempts and stays parked: %s",
                 row["id"],
                 row["type"],
                 self._db.db_context_name,
-                attempt,
+                attempts,
                 error,
             )
         else:
             logger.warning(
-                "Outbox message %s (%s) in %s failed attempt %d; retrying in %ds: %s",
+                "Outbox message %s (%s) in %s failed attempt %d; retrying in %.1fs: %s",
                 row["id"],
                 row["type"],
                 self._db.db_context_name,
-                attempt,
-                self._options.retry_delay_seconds,
+                attempts,
+                delay,
                 error,
             )
 

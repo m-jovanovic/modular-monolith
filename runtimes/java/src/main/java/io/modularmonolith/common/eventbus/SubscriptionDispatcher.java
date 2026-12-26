@@ -25,6 +25,12 @@ import org.slf4j.LoggerFactory;
 public final class SubscriptionDispatcher {
     private static final Logger LOG = LoggerFactory.getLogger(SubscriptionDispatcher.class);
 
+    /**
+     * How many deliveries per consumer must be dead-lettered in a row before a subscription counts as failing. Under
+     * load that takes about 4.5 seconds with the default retries, so a short outage is still waited out.
+     */
+    private static final int FAIL_FAST_AFTER = 20;
+
     private record DeadLetterKey(UUID eventId, String subscription) {
     }
 
@@ -94,9 +100,20 @@ public final class SubscriptionDispatcher {
                 DomainError.conflict("EventBus.ReplayFailed", "The handler failed again: " + error)));
     }
 
+    /**
+     * How often a delivery is tried. The in-memory bus keeps the publisher, and so the event's other subscribers,
+     * waiting while a delivery is retried. A subscription that fails every event therefore gets one attempt per
+     * delivery until one succeeds; the outbox delivers the event again later. With RabbitMQ nobody waits for the
+     * handler, so it always gets every attempt.
+     */
+    private int attemptsFor(Subscription subscription, String transport) {
+        boolean failing = subscription.failedInARow() >= (long) FAIL_FAST_AFTER * options.consumerConcurrency();
+        return failing && transport.equals(InMemoryEventBus.TRANSPORT_NAME) ? 1 : options.maxDeliveryAttempts();
+    }
+
     private boolean deliverWithRetry(
             Subscription subscription, IIntegrationEvent event, String traceParent, String transport) {
-        int maxAttempts = Math.max(1, options.maxDeliveryAttempts());
+        int maxAttempts = attemptsFor(subscription, transport);
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             Map<String, String> attrs = Map.of(
                     "messaging.system", transport,
