@@ -63,8 +63,8 @@ impl GetPurchaseOrdersHandler {
             None => {}
         }
         let count_join = if search.is_some() {
-            // The last value is the number that the console shows for a purchase order: PO- and the start of its ID.
-            filters.push("(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8)) COLLATE pg_c_utf8 ILIKE $1");
+            // Search both the displayed PO-<first8>-<last8> and its original prefix.
+            filters.push("(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8) || '-' || right(p.id::text, 8)) COLLATE pg_c_utf8 ILIKE $1");
             "JOIN inventory.stock_items s ON s.product_id = p.product_id"
         } else {
             ""

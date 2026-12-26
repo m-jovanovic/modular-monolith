@@ -100,7 +100,7 @@ func (r *Router) OpenAPI(title, version string) map[string]any {
 		op := map[string]any{
 			"operationId": operationID(route),
 			"tags":        []string{tagFor(route.Path)},
-			"responses":   map[string]any{"200": map[string]any{"description": "Success"}},
+			"responses":   map[string]any{"2XX": map[string]any{"description": "Success"}},
 		}
 		if params := pathParam.FindAllStringSubmatch(route.Path, -1); len(params) > 0 {
 			list := make([]map[string]any, 0, len(params))

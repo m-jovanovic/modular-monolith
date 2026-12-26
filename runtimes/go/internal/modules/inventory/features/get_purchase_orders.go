@@ -45,8 +45,8 @@ func (h *GetPurchaseOrdersHandler) Handle(ctx context.Context, status, search st
 		filter.AddValue("p.status = $?", status)
 	}
 	if term := strings.TrimSpace(search); term != "" {
-		// The console shows a purchase order as PO- and the first eight characters of its id.
-		filter.AddValue("(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8)) COLLATE pg_c_utf8 ILIKE $?", "%"+term+"%")
+		// Search both the displayed PO-<first8>-<last8> and its original prefix.
+		filter.AddValue("(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8) || '-' || right(p.id::text, 8)) COLLATE pg_c_utf8 ILIKE $?", "%"+term+"%")
 		countSQL += ` JOIN inventory.stock_items s ON s.product_id=p.product_id`
 	}
 	countSQL += ` ` + filter.Where()
