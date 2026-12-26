@@ -125,36 +125,40 @@ public final class InventoryReadQueries {
             filters.and("p.status = ?", status);
         }
         if (search != null) {
-            // The last value is the number that the console shows for a purchase order: PO- and the start of its ID.
-            filters.and("(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8)) COLLATE pg_c_utf8 ILIKE ?",
+            // Match the console label and its original PO- prefix.
+            filters.and("(s.sku || ' ' || p.supplier || ' ' || s.product_name || ' PO-' || left(p.id::text, 8) || '-' || right(p.id::text, 8)) COLLATE pg_c_utf8 ILIKE ?",
                     "%" + search + "%");
         }
         return filters;
     }
 
-    public int countPurchaseOrders(String status, String search) {
+    public PagedList<PurchaseOrderResponse> findPurchaseOrders(String status, String search, PagedList.Paging paging) {
         SqlFilters filters = purchaseOrderFilters(status, search);
-        Integer total = jdbc.queryForObject(
-                "SELECT COUNT(*)::int FROM inventory.purchase_orders p "
-                        + (search == null ? "" : JOIN_STOCK) + filters.where(),
-                Integer.class,
-                filters.args());
-        return total == null ? 0 : total;
-    }
-
-    public List<PurchaseOrderResponse> findPurchaseOrders(String status, String search, int limit, long offset) {
-        SqlFilters filters = purchaseOrderFilters(status, search);
-        return jdbc.query("""
-                SELECT p.id, p.product_id, s.sku, s.product_name, p.supplier, p.ordered_quantity,
-                       p.received_quantity, p.status, p.created_at_utc, p.updated_at_utc
-                FROM inventory.purchase_orders p
-                """ + JOIN_STOCK + filters.where() + " ORDER BY p.created_at_utc DESC, p.id DESC LIMIT ? OFFSET ?",
-                (rs, n) -> new PurchaseOrderResponse(
-                        rs.getObject("id", UUID.class), rs.getObject("product_id", UUID.class),
-                        rs.getString("sku"), rs.getString("product_name"), rs.getString("supplier"),
-                        rs.getInt("ordered_quantity"), rs.getInt("received_quantity"), rs.getString("status"),
-                        rs.getTimestamp("created_at_utc").toInstant(), rs.getTimestamp("updated_at_utc").toInstant()),
-                filters.args(limit, offset));
+        String where = filters.where();
+        String countJoin = search == null ? "" : JOIN_STOCK;
+        List<Object> args = new ArrayList<>(List.of(filters.args()));
+        args.addAll(List.of(filters.args(paging.pageSize(), paging.offset())));
+        int[] totalCount = {0};
+        List<PurchaseOrderResponse> items = new ArrayList<>();
+        jdbc.query(
+                "SELECT t.total_count, po.* FROM (SELECT COUNT(*)::int AS total_count FROM inventory.purchase_orders p "
+                        + countJoin + where + ") t LEFT JOIN ("
+                        + "SELECT p.id, p.product_id, s.sku, s.product_name, p.supplier, p.ordered_quantity, "
+                        + "p.received_quantity, p.status, p.created_at_utc, p.updated_at_utc FROM inventory.purchase_orders p "
+                        + JOIN_STOCK + where + " ORDER BY p.created_at_utc DESC, p.id DESC LIMIT ? OFFSET ?) po ON true "
+                        + "ORDER BY po.created_at_utc DESC, po.id DESC",
+                (ResultSet rs) -> {
+                    totalCount[0] = rs.getInt("total_count");
+                    if (rs.getObject("id") != null) {
+                        items.add(new PurchaseOrderResponse(
+                                rs.getObject("id", UUID.class), rs.getObject("product_id", UUID.class),
+                                rs.getString("sku"), rs.getString("product_name"), rs.getString("supplier"),
+                                rs.getInt("ordered_quantity"), rs.getInt("received_quantity"), rs.getString("status"),
+                                rs.getTimestamp("created_at_utc").toInstant(), rs.getTimestamp("updated_at_utc").toInstant()));
+                    }
+                },
+                args.toArray());
+        return PagedList.of(items, paging, totalCount[0]);
     }
 
     private static StockItemResponse mapStockItemRow(ResultSet rs) throws SQLException {

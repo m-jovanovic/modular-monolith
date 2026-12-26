@@ -29,11 +29,7 @@ public final class GetUsers {
             String search = trimmed(query.search());
             String role = trimmed(query.role());
             String status = trimmed(query.status());
-            int total = readQueries.countUsers(search, role, status);
-            return Result.success(PagedList.of(
-                    readQueries.findUsersPage(search, role, status, paging.pageSize(), paging.offset()),
-                    paging,
-                    total));
+            return Result.success(readQueries.findUsersPage(search, role, status, paging));
         }
 
         private static String trimmed(String value) {

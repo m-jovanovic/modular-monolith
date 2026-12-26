@@ -2,11 +2,13 @@ package io.modularmonolith.integration;
 
 import io.modularmonolith.TestDatabase;
 import io.modularmonolith.api.ModularMonolithApplication;
+import io.modularmonolith.api.SystemEndpoints;
 import io.modularmonolith.api.WorkspaceBootstrap;
 import io.modularmonolith.common.AppEnvironmentConfig;
 import io.modularmonolith.common.ModuleSchemaMigration;
 import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.auth.AppJwtCodec;
+import io.modularmonolith.common.auth.Argon2idPasswordHasher;
 import io.modularmonolith.common.auth.IPermissionService.ExternalIdentityInfo;
 import io.modularmonolith.common.auth.IPermissionService.PermissionsResponse;
 import io.modularmonolith.common.auth.InMemoryCache;
@@ -77,6 +79,8 @@ import io.modularmonolith.modules.users.database.UsersSchemaMigration;
 import io.modularmonolith.modules.users.domain.users.Role;
 import io.modularmonolith.modules.users.domain.users.User;
 import io.modularmonolith.modules.users.domain.users.UserRegisteredDomainEvent;
+import io.modularmonolith.modules.users.features.LoginUser.LoginUserCommand;
+import io.modularmonolith.modules.users.features.LoginUser.LoginUserCommandHandler;
 import io.modularmonolith.modules.users.features.ProvisionExternalUser.ProvisionExternalUserCommand;
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -119,6 +123,7 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.test.context.bean.override.convention.TestBean;
 import org.springframework.test.web.servlet.client.EntityExchangeResult;
 import org.springframework.test.web.servlet.client.ExchangeResult;
@@ -189,6 +194,17 @@ class FullStackIntegrationTests {
 
     static AppEnvironmentConfig appConfig() {
         return TestDatabase.config(System.getenv());
+    }
+
+    @Test
+    void grpcOnlyConfigurationDoesNotReportAnActiveHttpExporter() {
+        AppEnvironmentConfig grpc = new AppEnvironmentConfig(Map.of(
+                "Jwt__SecretKey", appConfig.jwtSecretKey(),
+                "OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4317",
+                "OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"));
+        SystemEndpoints endpoints = new SystemEndpoints(grpc, jdbcTemplate, List.of(), eventBus, null, null);
+        Map<?, ?> telemetry = (Map<?, ?>) endpoints.architecture().get("openTelemetry");
+        assertEquals(false, telemetry.get("otlpExporterEnabled"));
     }
 
     @Test
@@ -1542,15 +1558,18 @@ class FullStackIntegrationTests {
                 Map.of("productId", product, "quantity", 1.5, "supplier", "North"),
                 Map.of("productId", product, "quantity", "5", "supplier", "North"),
                 Map.of("productId", product, "quantity", 5, "supplier", 123))) {
-            ResponseEntity<String> refused = postForEntity(route, authEntity(warehouse, wrongType), String.class);
-            assertEquals(HttpStatus.BAD_REQUEST, refused.getStatusCode());
-            assertTrue(refused.getBody().contains("Request.InvalidJson"), refused.getBody());
+            assertInvalidJson(postForEntity(route, authEntity(warehouse, wrongType), JsonNode.class));
         }
         assertEquals(HttpStatus.NOT_FOUND, postForEntity(route,
                 authEntity(warehouse, Map.of("productId", UUID.randomUUID(), "quantity", 3, "supplier", "North")), String.class).getStatusCode());
         ResponseEntity<JsonNode> created = postForEntity(route, authEntity(warehouse, payload), JsonNode.class);
         assertEquals(HttpStatus.CREATED, created.getStatusCode());
         String order = route + "/" + created.getBody().get("purchaseOrderId").asString();
+        for (Map<String, Object> wrongType : List.<Map<String, Object>>of(
+                Map.of("receiptReference", "Dock slip A", "quantity", 1.5),
+                Map.of("receiptReference", 123, "quantity", 3))) {
+            assertInvalidJson(postForEntity(order + "/receive", authEntity(warehouse, wrongType), JsonNode.class));
+        }
         Map<String, Object> receipt = Map.of("receiptReference", "  Dock slip A  ", "quantity", 3);
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
             var results = executor.invokeAll(java.util.Collections.nCopies(2, () ->
@@ -2525,10 +2544,7 @@ class FullStackIntegrationTests {
                 "name", "Optical adapter", "unitPrice", 20, "currency", "USD", "weightGrams", 10));
         body.put("publishImmediately", null);
         ResponseEntity<JsonNode> invalid = postForEntity("/api/catalog/products", authEntity(catalog, body), JsonNode.class);
-        assertProblem(HttpStatus.BAD_REQUEST, "General.Validation", invalid);
-        JsonNode errors = invalid.getBody().get("errors");
-        assertEquals(1, errors.size());
-        assertEquals("Request.InvalidJson", errors.get(0).get("code").asString());
+        assertInvalidJson(invalid);
         assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM catalog.products WHERE sku = ?", Integer.class, sku));
         String events = "SELECT COUNT(*) FROM catalog.outbox_messages WHERE content::jsonb ->> 'sku' = ?";
         assertEquals(0, jdbcTemplate.queryForObject(events, Integer.class, sku));
@@ -2540,6 +2556,13 @@ class FullStackIntegrationTests {
         assertEquals("Active", getForEntity("/api/catalog/products/" + id, JsonNode.class).getBody().get("status").asString());
         assertEquals(1, jdbcTemplate.queryForObject(events, Integer.class, sku));
         awaitAllMessagingIdle();
+    }
+
+    private static void assertInvalidJson(ResponseEntity<JsonNode> response) {
+        assertProblem(HttpStatus.BAD_REQUEST, "General.Validation", response);
+        JsonNode errors = response.getBody().get("errors");
+        assertEquals(1, errors.size());
+        assertEquals("Request.InvalidJson", errors.get(0).get("code").asString());
     }
 
     private static void assertProblem(HttpStatus status, String title, ResponseEntity<JsonNode> response) {
@@ -2680,21 +2703,94 @@ class FullStackIntegrationTests {
         return new HttpEntity<>(body, headers);
     }
 
+    @Test
+    @Order(30)
+    void loginRejectsDeactivationBetweenThePasswordAndPermissionReads() {
+        String email = "login-race-" + UUID.randomUUID() + "@example.com";
+        var registration = postForEntity("/api/users/register", Map.of(
+                "email", email, "password", "Demo!Race1234", "firstName", "Login", "lastName", "Race"), JsonNode.class);
+        assertEquals(HttpStatus.CREATED, registration.getStatusCode());
+        AtomicInteger reads = new AtomicInteger();
+        JdbcTemplate loginJdbc = new JdbcTemplate(new DelegatingDataSource(jdbcTemplate.getDataSource()) {
+            @Override
+            public java.sql.Connection getConnection() throws java.sql.SQLException {
+                if (reads.incrementAndGet() == 2) {
+                    // A separate transaction commits the change before the grant lookup gets its connection.
+                    assertEquals(1, jdbcTemplate.update("UPDATE users.users SET is_active = false WHERE email = ?", email));
+                }
+                return super.getConnection();
+            }
+        });
+        UsersDb db = new UsersDb(loginJdbc, transactionTemplate, new ModuleOutboxSupport(
+                loginJdbc, outboxSerializer, new OutboxWakeupSignal(), "users"));
+        try (Argon2idPasswordHasher hasher = new Argon2idPasswordHasher()) {
+            var handler = new LoginUserCommandHandler(hasher, new AppJwtCodec(appConfig), db);
+            var login = new LoginUserCommand(email, "Demo!Race1234");
+            assertEquals("Users.Deactivated", handler.handle(login).error().code());
+            jdbcTemplate.update("UPDATE users.users SET is_active = true WHERE email = ?", email);
+            jdbcTemplate.update("DELETE FROM users.user_roles WHERE user_id = (SELECT id FROM users.users WHERE email = ?)", email);
+            var active = handler.handle(login).value();
+            assertTrue(active.roles().isEmpty());
+            assertTrue(active.permissions().isEmpty());
+        }
+    }
+
+    @Test
+    @Order(31)
+    void userAndPurchasePagesReadTotalsAndItemsInOneSnapshotEvenPastTheLastPage() {
+        AtomicInteger reads = new AtomicInteger();
+        JdbcTemplate counting = new JdbcTemplate(new DelegatingDataSource(jdbcTemplate.getDataSource()) {
+            @Override
+            public java.sql.Connection getConnection() throws java.sql.SQLException {
+                reads.incrementAndGet();
+                return super.getConnection();
+            }
+        });
+        UsersDb users = new UsersDb(counting, transactionTemplate, new ModuleOutboxSupport(
+                counting, outboxSerializer, new OutboxWakeupSignal(), "users"));
+        var inventory = new InventoryReadQueries(counting);
+        var beyond = PagedList.normalize(100000, 100);
+        var userPage = users.findUsersPage("admin@example.com", null, null, beyond);
+        assertEquals(1, reads.getAndSet(0));
+        assertTrue(userPage.items().isEmpty());
+        assertEquals(1, userPage.totalCount());
+        var orderPage = inventory.findPurchaseOrders(null, null, beyond);
+        assertEquals(1, reads.get());
+        assertTrue(orderPage.items().isEmpty());
+        assertEquals(jdbcTemplate.queryForObject("SELECT COUNT(*)::int FROM inventory.purchase_orders", Integer.class),
+                orderPage.totalCount());
+    }
+
+    @Test
+    void interruptedWaitCannotReportAnIdleBus() {
+        Thread.currentThread().interrupt();
+        try {
+            org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, this::awaitAllMessagingIdle);
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
     private void awaitAllMessagingIdle() {
         long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
         String sql = "SELECT "
-                + "(SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < 10) + "
-                + "(SELECT COUNT(*) FROM catalog.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < 10) + "
-                + "(SELECT COUNT(*) FROM inventory.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < 10) + "
-                + "(SELECT COUNT(*) FROM orders.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < 10) + "
-                + "(SELECT COUNT(*) FROM shipments.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < 10)";
+                + "(SELECT COUNT(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < ?) + "
+                + "(SELECT COUNT(*) FROM catalog.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < ?) + "
+                + "(SELECT COUNT(*) FROM inventory.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < ?) + "
+                + "(SELECT COUNT(*) FROM orders.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < ?) + "
+                + "(SELECT COUNT(*) FROM shipments.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < ?)";
+        Object[] limits = java.util.Collections.nCopies(5, outboxOptions.maxAttempts()).toArray();
 
         while (System.nanoTime() < deadline) {
-            Long pending = jdbcTemplate.queryForObject(sql, Long.class);
+            if (Thread.currentThread().isInterrupted()) {
+                throw new AssertionError("Interrupted while waiting for messaging to drain.");
+            }
+            Long pending = jdbcTemplate.queryForObject(sql, Long.class, limits);
             if (pending != null && pending == 0L
                     && !outboxTracker.isBusy()
                     && eventBus.waitForIdle(Duration.ofMillis(120))) {
-                Long pendingAgain = jdbcTemplate.queryForObject(sql, Long.class);
+                Long pendingAgain = jdbcTemplate.queryForObject(sql, Long.class, limits);
                 if (pendingAgain != null && pendingAgain == 0L && !outboxTracker.isBusy()) {
                     return;
                 }
@@ -2703,7 +2799,7 @@ class FullStackIntegrationTests {
                 Thread.sleep(25);
             } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
-                return;
+                throw new AssertionError("Interrupted while waiting for messaging to drain.", ex);
             }
         }
         throw new AssertionError("Timed out waiting for all module outboxes and the event bus to drain.");

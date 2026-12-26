@@ -111,7 +111,7 @@ public class SystemEndpoints {
         auth.put("authorizationModel", "In-App RBAC (permissions resolved by the Users module)");
         auth.put("oidcAuthority", config.isOidcMode() ? config.oidcAuthority() : null);
 
-        String endpoint = config.otlpReportedEndpoint();
+        String endpoint = config.otlpHttpEndpoint();
         Map<String, Object> otel = new LinkedHashMap<>();
         otel.put("otlpExporterEnabled", endpoint != null && !endpoint.isBlank());
         otel.put("signals", OTEL_SIGNALS);
@@ -207,7 +207,7 @@ public class SystemEndpoints {
                     if (!parameters.isEmpty()) {
                         operation.put("parameters", parameters);
                     }
-                    operation.put("responses", Map.of("200", Map.of("description", "Success")));
+                    operation.put("responses", Map.of("2XX", Map.of("description", "Success")));
                     paths.computeIfAbsent(path, k -> new TreeMap<>()).put(verb.name().toLowerCase(), operation);
                 });
             }
