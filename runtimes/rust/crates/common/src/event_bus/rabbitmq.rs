@@ -849,6 +849,14 @@ mod broker_tests {
 
         let error = bus.redrive(&name).await.unwrap_err();
         assert_eq!(error.code, "EventBus.RedriveFailed");
+        // RabbitMQ can finish requeuing the original after the redrive channel has closed.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while existing_queue_depth(&channel, &source).await.unwrap() == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the original message was never requeued");
         assert_eq!(bus.dead_letter_count(&name).await, 1);
         let original = channel
             .basic_get(source.as_str().into(), BasicGetOptions::default())
