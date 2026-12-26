@@ -25,7 +25,7 @@ export class CreateFirstAdminCommandHandler {
 
   /** True when it created or promoted the administrator, false when there already is one. */
   public async handle(command: CreateFirstAdminCommand): Promise<Result<boolean>> {
-    if (await this.deps.db.runInTransaction((tx) => tx.adminExists())) {
+    if (await this.deps.db.adminExists()) {
       return Result.ok(false);
     }
 

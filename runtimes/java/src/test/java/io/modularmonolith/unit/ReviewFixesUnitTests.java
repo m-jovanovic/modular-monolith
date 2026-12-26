@@ -17,8 +17,6 @@ import io.modularmonolith.modules.shipments.domain.shipments.OrderCancellation;
 import io.modularmonolith.modules.shipments.domain.shipments.OrderCancellationAcceptedDomainEvent;
 import io.modularmonolith.modules.shipments.domain.shipments.Shipment;
 import io.modularmonolith.modules.shipments.domain.shipments.ShipmentStatus;
-import java.io.ByteArrayInputStream;
-import java.io.InputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -27,8 +25,8 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpInputMessage;
+import org.springframework.mock.http.MockHttpInputMessage;
 import tools.jackson.databind.json.JsonMapper;
 
 /** Exact money, column limits and the cancellation Shipments decides. */
@@ -40,18 +38,7 @@ class ReviewFixesUnitTests {
     }
 
     private static BigDecimal readPrice(String json) throws Exception {
-        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-        HttpInputMessage input = new HttpInputMessage() {
-            @Override
-            public InputStream getBody() {
-                return new ByteArrayInputStream(bytes);
-            }
-
-            @Override
-            public HttpHeaders getHeaders() {
-                return new HttpHeaders();
-            }
-        };
+        HttpInputMessage input = new MockHttpInputMessage(json.getBytes(StandardCharsets.UTF_8));
         HttpInputMessage rewritten = new MissingFieldDefaults(MAPPER).beforeBodyRead(input, null, PriceBody.class, null);
         return MAPPER.readValue(rewritten.getBody().readAllBytes(), PriceBody.class).unitPrice();
     }

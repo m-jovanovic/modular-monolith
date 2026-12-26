@@ -28,7 +28,6 @@ use features::start_shipment_picking::{
 };
 use modular_monolith_common::database::OutboxWakeupSignal;
 use modular_monolith_common::database::RegisteredModuleSchema;
-use modular_monolith_common::event_bus::EventBus;
 use modular_monolith_common::inbox::Inbox;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::module::ModuleContext;
@@ -37,7 +36,6 @@ use modular_monolith_common::outbox::OutboxRoutes;
 use modular_monolith_common::web::ApiRouter;
 use sqlx::PgPool;
 use std::sync::Arc;
-use std::sync::OnceLock;
 
 pub use database::migrate_shipments_schema;
 
@@ -46,27 +44,14 @@ pub struct ShipmentsModule {
     pub db: ShipmentsDb,
     pub pool: PgPool,
     pub clock: Clock,
-    pub event_bus: Arc<dyn EventBus>,
-    outbox: OnceLock<Arc<OutboxProcessor>>,
+    outbox: Arc<OutboxProcessor>,
 }
 
 impl ShipmentsModule {
     pub fn new(ctx: &ModuleContext) -> Arc<Self> {
         let wakeup = OutboxWakeupSignal::new();
-        let module = Arc::new(Self {
-            db: ShipmentsDb {
-                pool: ctx.pool.clone(),
-                wakeup: wakeup.clone(),
-            },
-            pool: ctx.pool.clone(),
-            clock: ctx.clock,
-            event_bus: Arc::clone(&ctx.event_bus),
-            outbox: OnceLock::new(),
-        });
-        module.subscribe(ctx, &wakeup);
-
         let mut routes = OutboxRoutes::default();
-        let bus = Arc::clone(&module.event_bus);
+        let bus = Arc::clone(&ctx.event_bus);
         routes.on(
             ShipmentDispatchedDomainEvent::EVENT_TYPE,
             "ShipmentDispatchedDomainEventHandler",
@@ -77,7 +62,7 @@ impl ShipmentsModule {
                 }
             },
         );
-        let bus = Arc::clone(&module.event_bus);
+        let bus = Arc::clone(&ctx.event_bus);
         routes.on(
             OrderCancellationAcceptedDomainEvent::EVENT_TYPE,
             "OrderCancellationAcceptedDomainEventHandler",
@@ -89,7 +74,7 @@ impl ShipmentsModule {
                 }
             },
         );
-        let bus = Arc::clone(&module.event_bus);
+        let bus = Arc::clone(&ctx.event_bus);
         routes.on(
             ShipmentDeliveredDomainEvent::EVENT_TYPE,
             "ShipmentDeliveredDomainEventHandler",
@@ -100,7 +85,7 @@ impl ShipmentsModule {
                 }
             },
         );
-        let bus = Arc::clone(&module.event_bus);
+        let bus = Arc::clone(&ctx.event_bus);
         routes.on(
             ShipmentFulfilmentStartedDomainEvent::EVENT_TYPE,
             "ShipmentFulfilmentStartedDomainEventHandler",
@@ -112,15 +97,26 @@ impl ShipmentsModule {
                 }
             },
         );
-        let _ = module.outbox.set(Arc::new(OutboxProcessor::new(
+        let outbox = Arc::new(OutboxProcessor::new(
             ctx.pool.clone(),
             SCHEMA,
             "ShipmentsDbContext",
             routes,
-            wakeup,
+            wakeup.clone(),
             ctx.outbox_options,
             ctx.span_sink.clone(),
-        )));
+        ));
+
+        let module = Arc::new(Self {
+            db: ShipmentsDb {
+                pool: ctx.pool.clone(),
+                wakeup: wakeup.clone(),
+            },
+            pool: ctx.pool.clone(),
+            clock: ctx.clock,
+            outbox,
+        });
+        module.subscribe(ctx, &wakeup);
         module
     }
 
@@ -165,7 +161,7 @@ impl ShipmentsModule {
     }
 
     pub fn outbox(&self) -> Arc<OutboxProcessor> {
-        Arc::clone(self.outbox.get().expect("outbox is built in new()"))
+        Arc::clone(&self.outbox)
     }
 
     pub fn schema_descriptor() -> RegisteredModuleSchema {

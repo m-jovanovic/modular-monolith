@@ -29,13 +29,6 @@ func NewProvisionStockItemHandler(db *database.DB, clock common.Clock, openingSt
 }
 
 func (h *ProvisionStockItemHandler) Handle(ctx context.Context, cmd ProvisionStockItemCommand) error {
-	existing, err := h.db.GetStockItem(ctx, cmd.ProductID)
-	if err != nil {
-		return err
-	}
-	if existing != nil {
-		return nil
-	}
 	quantity, reorderThreshold := h.openingStock.For(cmd.SKU)
 	now := h.clock.NowUTC()
 	item, mv := invdomain.ProvisionStockItem(cmd.ProductID, cmd.SKU, cmd.ProductName, quantity, reorderThreshold, now)

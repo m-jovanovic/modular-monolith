@@ -31,13 +31,9 @@ func DecideOrderCancellation(orderID uuid.UUID, orderNumber string, shipment *Sh
 	}
 	cancellation := &OrderCancellation{OrderID: orderID}
 	cancellation.Raise(OrderCancellationAcceptedDomainEvent{
-		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.Must(uuid.NewV7()),
-			OccurredAtUTC: now.UTC(),
-			Type:          EventTypeOrderCancellationAccepted,
-		},
-		OrderID:     orderID,
-		OrderNumber: orderNumber,
+		BaseDomainEvent: domain.NewBaseDomainEvent(EventTypeOrderCancellationAccepted, now),
+		OrderID:         orderID,
+		OrderNumber:     orderNumber,
 	})
 	return cancellation
 }

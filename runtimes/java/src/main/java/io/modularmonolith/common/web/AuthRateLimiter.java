@@ -41,10 +41,6 @@ public final class AuthRateLimiter extends OncePerRequestFilter {
     private final Map<String, Window> windows = new ConcurrentHashMap<>();
     private final TrustedProxies trustedProxies;
 
-    public AuthRateLimiter(int permits, Duration window) {
-        this(permits, window, TrustedProxies.loopbackOnly());
-    }
-
     public AuthRateLimiter(int permits, Duration window, TrustedProxies trustedProxies) {
         this.trustedProxies = trustedProxies;
         this.permits = Math.max(1, permits);

@@ -141,14 +141,13 @@ public sealed class Shipment : Entity
             return Result.Failure(ShipmentErrors.InvalidTransition(Status, "dispatch"));
         }
 
-        string cleanCarrier = string.IsNullOrWhiteSpace(carrier) ? "DHL Express" : carrier.Trim();
         string resolvedTracking = string.IsNullOrWhiteSpace(trackingCode)
             ? $"TRK-{Id.ToString("N")[^12..].ToUpperInvariant()}"
             : trackingCode.Trim().ToUpperInvariant();
 
         StartFulfilment();
         Status = ShipmentStatus.Dispatched;
-        Carrier = cleanCarrier;
+        Carrier = carrier.Trim();
         TrackingCode = resolvedTracking;
         DispatchedAtUtc = utcNow;
         UpdatedAtUtc = utcNow;

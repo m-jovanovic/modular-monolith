@@ -70,7 +70,7 @@ impl ShipmentsDb {
     }
 
     /// The order's shipment under a row lock, so a cancellation waits for a concurrent warehouse
-    /// transition and then sees its result. Only meaningful inside [`ShipmentsDb::in_tx`].
+    /// transition and then sees its result. The items are not loaded: no caller reads them. Only meaningful inside [`ShipmentsDb::in_tx`].
     pub async fn get_shipment_by_order_for_update(
         &self,
         order_id: Uuid,
@@ -97,18 +97,7 @@ impl ShipmentsDb {
         else {
             return Ok(None);
         };
-        let shipment_id: Uuid = head.get("id");
-        let item_rows = sqlx::query(
-            r#"SELECT id, shipment_id, product_id, sku, product_name, quantity
-               FROM shipments.shipment_items
-               WHERE shipment_id = $1
-               ORDER BY sku ASC"#,
-        )
-        .bind(shipment_id)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(|e| AppError::failure("Shipments.DbError", e.to_string()))?;
-        Ok(Some(map_shipment(&head, item_rows)))
+        Ok(Some(map_shipment(&head, Vec::new())))
     }
 
     /// Serializes the inbox handlers of one order and returns what Shipments already decided for it:
@@ -150,25 +139,13 @@ impl ShipmentsDb {
     }
 
     pub async fn insert(&self, shipment: &Shipment, customer_id: Option<Uuid>) -> AppResult<()> {
-        if let Some(shared) = try_active_module_tx("shipments") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
-            write_shipment_insert(tx, shipment, customer_id).await?;
-            return Ok(());
-        }
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| AppError::failure("Shipments.BeginTx", e.to_string()))?;
-        write_shipment_insert(&mut tx, shipment, customer_id).await?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::failure("Shipments.CommitTx", e.to_string()))?;
-        Ok(())
+        let shared = try_active_module_tx(SCHEMA)
+            .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
+        write_shipment_insert(tx, shipment, customer_id).await
     }
 
     /// Read and transition under one row lock, joining the caller's transaction when present.
@@ -213,30 +190,15 @@ impl ShipmentsDb {
         shipment: &Shipment,
         events: &[DomainEventEnvelope],
     ) -> AppResult<()> {
-        if let Some(shared) = try_active_module_tx("shipments") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
-            write_shipment_update(tx, shipment).await?;
-            if insert_outbox_events(tx, SCHEMA, events).await? {
-                shared.wrote_outbox.store(true, Ordering::SeqCst);
-            }
-            return Ok(());
-        }
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| AppError::failure("Shipments.BeginTx", e.to_string()))?;
-        write_shipment_update(&mut tx, shipment).await?;
-        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::failure("Shipments.CommitTx", e.to_string()))?;
-        if wrote {
-            self.wakeup.pulse();
+        let shared = try_active_module_tx(SCHEMA)
+            .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
+        write_shipment_update(tx, shipment).await?;
+        if insert_outbox_events(tx, SCHEMA, events).await? {
+            shared.wrote_outbox.store(true, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -248,40 +210,21 @@ impl ShipmentsDb {
         order_id: Uuid,
         events: &[DomainEventEnvelope],
     ) -> AppResult<()> {
-        const SQL: &str =
-            "INSERT INTO shipments.cancelled_orders (order_id) VALUES ($1) ON CONFLICT DO NOTHING";
-        if let Some(shared) = try_active_module_tx("shipments") {
-            let mut guard = shared.tx.lock().await;
-            let tx = guard
-                .as_mut()
-                .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
-            sqlx::query(SQL)
-                .bind(order_id)
-                .execute(&mut **tx)
-                .await
-                .map_err(|e| AppError::failure("Shipments.DbError", e.to_string()))?;
-            if insert_outbox_events(tx, SCHEMA, events).await? {
-                shared.wrote_outbox.store(true, Ordering::SeqCst);
-            }
-            return Ok(());
-        }
-
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| AppError::failure("Shipments.BeginTx", e.to_string()))?;
-        sqlx::query(SQL)
-            .bind(order_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| AppError::failure("Shipments.DbError", e.to_string()))?;
-        let wrote = insert_outbox_events(&mut tx, SCHEMA, events).await?;
-        tx.commit()
-            .await
-            .map_err(|e| AppError::failure("Shipments.CommitTx", e.to_string()))?;
-        if wrote {
-            self.wakeup.pulse();
+        let shared = try_active_module_tx(SCHEMA)
+            .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
+        let mut guard = shared.tx.lock().await;
+        let tx = guard
+            .as_mut()
+            .ok_or_else(|| AppError::failure("Shipments.TxClosed", "Active tx missing"))?;
+        sqlx::query(
+            "INSERT INTO shipments.cancelled_orders (order_id) VALUES ($1) ON CONFLICT DO NOTHING",
+        )
+        .bind(order_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| AppError::failure("Shipments.DbError", e.to_string()))?;
+        if insert_outbox_events(tx, SCHEMA, events).await? {
+            shared.wrote_outbox.store(true, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -301,25 +244,26 @@ fn map_shipment(head: &sqlx::postgres::PgRow, item_rows: Vec<sqlx::postgres::PgR
         })
         .collect();
 
-    Shipment::rehydrate(
-        head.get("id"),
-        head.get("shipment_number"),
-        head.get("order_id"),
-        head.get("order_number"),
-        head.get("recipient_name"),
-        head.get("shipping_street"),
-        head.get("shipping_city"),
-        head.get("shipping_country"),
-        head.get("shipping_postal_code"),
-        ShipmentStatus::parse(&status_raw),
-        head.get("carrier"),
-        head.get("tracking_code"),
-        head.get("created_at_utc"),
-        head.get("updated_at_utc"),
-        head.get("dispatched_at_utc"),
-        head.get("delivered_at_utc"),
+    Shipment {
+        id: head.get("id"),
+        shipment_number: head.get("shipment_number"),
+        order_id: head.get("order_id"),
+        order_number: head.get("order_number"),
+        recipient_name: head.get("recipient_name"),
+        shipping_street: head.get("shipping_street"),
+        shipping_city: head.get("shipping_city"),
+        shipping_country: head.get("shipping_country"),
+        shipping_postal_code: head.get("shipping_postal_code"),
+        status: ShipmentStatus::parse(&status_raw),
+        carrier: head.get("carrier"),
+        tracking_code: head.get("tracking_code"),
+        created_at_utc: head.get("created_at_utc"),
+        updated_at_utc: head.get("updated_at_utc"),
+        dispatched_at_utc: head.get("dispatched_at_utc"),
+        delivered_at_utc: head.get("delivered_at_utc"),
         items,
-    )
+        domain_events: Vec::new(),
+    }
 }
 
 async fn write_shipment_insert(
@@ -327,14 +271,13 @@ async fn write_shipment_insert(
     shipment: &Shipment,
     customer_id: Option<Uuid>,
 ) -> AppResult<()> {
-    let inserted = sqlx::query(
+    sqlx::query(
         r#"INSERT INTO shipments.shipments (
             id, shipment_number, order_id, order_number, recipient_name,
             shipping_street, shipping_city, shipping_country, shipping_postal_code,
             status, carrier, tracking_code, created_at_utc, updated_at_utc,
             dispatched_at_utc, delivered_at_utc, customer_id
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-        ON CONFLICT (order_id) DO NOTHING"#,
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)"#,
     )
     .bind(shipment.id)
     .bind(&shipment.shipment_number)
@@ -357,31 +300,29 @@ async fn write_shipment_insert(
     .await
     .map_err(|e| AppError::failure("Shipments.InsertFailed", e.to_string()))?;
 
-    if inserted.rows_affected() > 0 {
-        // All items in one statement: one round trip whatever the size of the shipment.
-        let items = &shipment.items;
-        sqlx::query(
-            r#"INSERT INTO shipments.shipment_items (
+    // All items in one statement: one round trip whatever the size of the shipment.
+    let items = &shipment.items;
+    sqlx::query(
+        r#"INSERT INTO shipments.shipment_items (
                 id, shipment_id, product_id, sku, product_name, quantity
             )
             SELECT unnest($1::uuid[]), unnest($2::uuid[]), unnest($3::uuid[]),
                    unnest($4::text[]), unnest($5::text[]), unnest($6::int4[])"#,
-        )
-        .bind(items.iter().map(|i| i.id).collect::<Vec<_>>())
-        .bind(items.iter().map(|i| i.shipment_id).collect::<Vec<_>>())
-        .bind(items.iter().map(|i| i.product_id).collect::<Vec<_>>())
-        .bind(items.iter().map(|i| i.sku.clone()).collect::<Vec<_>>())
-        .bind(
-            items
-                .iter()
-                .map(|i| i.product_name.clone())
-                .collect::<Vec<_>>(),
-        )
-        .bind(items.iter().map(|i| i.quantity).collect::<Vec<_>>())
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| AppError::failure("Shipments.ItemInsertFailed", e.to_string()))?;
-    }
+    )
+    .bind(items.iter().map(|i| i.id).collect::<Vec<_>>())
+    .bind(items.iter().map(|i| i.shipment_id).collect::<Vec<_>>())
+    .bind(items.iter().map(|i| i.product_id).collect::<Vec<_>>())
+    .bind(items.iter().map(|i| i.sku.clone()).collect::<Vec<_>>())
+    .bind(
+        items
+            .iter()
+            .map(|i| i.product_name.clone())
+            .collect::<Vec<_>>(),
+    )
+    .bind(items.iter().map(|i| i.quantity).collect::<Vec<_>>())
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| AppError::failure("Shipments.ItemInsertFailed", e.to_string()))?;
     Ok(())
 }
 

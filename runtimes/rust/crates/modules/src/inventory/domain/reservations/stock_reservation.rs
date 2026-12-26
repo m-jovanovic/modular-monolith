@@ -22,7 +22,7 @@ pub struct StockReservation {
     pub created_at_utc: DateTime<Utc>,
     pub updated_at_utc: DateTime<Utc>,
     pub lines: Vec<StockReservationLine>,
-    domain_events: Vec<DomainEventEnvelope>,
+    pub(crate) domain_events: Vec<DomainEventEnvelope>,
 }
 
 impl StockReservation {
@@ -117,40 +117,6 @@ impl StockReservation {
             updated_at_utc: utc_now,
             lines: Vec::new(),
             domain_events: vec![ev],
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn rehydrate(
-        id: Uuid,
-        order_id: Uuid,
-        order_number: String,
-        recipient_name: String,
-        shipping_street: String,
-        shipping_city: String,
-        shipping_country: String,
-        shipping_postal_code: String,
-        status: ReservationStatus,
-        rejection_reason: Option<String>,
-        created_at_utc: DateTime<Utc>,
-        updated_at_utc: DateTime<Utc>,
-        lines: Vec<StockReservationLine>,
-    ) -> Self {
-        Self {
-            id,
-            order_id,
-            order_number,
-            recipient_name,
-            shipping_street,
-            shipping_city,
-            shipping_country,
-            shipping_postal_code,
-            status,
-            rejection_reason,
-            created_at_utc,
-            updated_at_utc,
-            lines,
-            domain_events: Vec::new(),
         }
     }
 

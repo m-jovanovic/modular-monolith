@@ -4,6 +4,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal
 from enum import IntEnum
 from typing import ClassVar, Generic, TypeVar
 from uuid import UUID
@@ -23,6 +24,10 @@ def new_uuid(now_ms: int | None = None) -> UUID:
     value = (value & ~(0xF << 76)) | (0x7 << 76)
     value = (value & ~(0x3 << 62)) | (0x2 << 62)
     return UUID(int=value)
+
+
+def round_money(value: Decimal) -> Decimal:
+    return value.quantize(Decimal("0.01"))
 
 
 class ErrorType(IntEnum):

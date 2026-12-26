@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { beginSignIn, completeSignIn } from './oidc';
 
 const authority = 'https://identity.example';
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); sessionStorage.clear(); });
+afterEach(() => { sessionStorage.clear(); });
 
 it('uses the discovered authorization endpoint and a fresh S256 challenge for each sign-in', async () => {
   vi.stubGlobal('crypto', webcrypto);

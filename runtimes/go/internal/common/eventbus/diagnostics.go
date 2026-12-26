@@ -87,13 +87,11 @@ func (d *Diagnostics) ReplayDeadLetter(ctx context.Context, id uuid.UUID) (found
 
 // Redrive moves a subscription's broker dead letters back to its queue. found is false for an unknown name.
 func (d *Diagnostics) Redrive(ctx context.Context, subscription string) (moved int, found bool, err error) {
-	for _, sub := range d.subs.All() {
-		if sub.Name == subscription {
-			moved, err = d.bus.Redrive(ctx, subscription)
-			return moved, true, err
-		}
+	if d.subs.ByName(subscription) == nil {
+		return 0, false, nil
 	}
-	return 0, false, nil
+	moved, err = d.bus.Redrive(ctx, subscription)
+	return moved, true, err
 }
 
 // WaitForIdle waits until no handler runs and no subscription has pending messages.

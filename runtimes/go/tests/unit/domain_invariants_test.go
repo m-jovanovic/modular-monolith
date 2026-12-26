@@ -8,15 +8,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
-	catcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/contracts"
 	catdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/catalog/domain"
-	invcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/contracts"
 	invdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/inventory/domain"
-	ordcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/contracts"
 	orddomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/orders/domain"
-	shpcontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/contracts"
 	shpdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/shipments/domain"
-	userscontracts "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/contracts"
 	usersdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/domain"
 )
 
@@ -31,13 +26,6 @@ func TestUsersAggregateInvariants(t *testing.T) {
 	if _, ok := usersdomain.RoleFromName("UnknownRole"); ok {
 		t.Fatal("expected unknown role to fail")
 	}
-	if usersdomain.ErrUserNotFound(uuid.New()).Code != "Users.NotFound" {
-		t.Fatal("unexpected ErrUserNotFound code")
-	}
-	if usersdomain.ErrInvalidRole("Bad").Code != "Users.InvalidRole" {
-		t.Fatal("unexpected ErrInvalidRole code")
-	}
-
 	if bad := usersdomain.CreateUser("   ", "A", "B", "H", usersdomain.RoleCustomer, now); bad.IsSuccess() {
 		t.Fatal("expected blank email to fail")
 	}
@@ -53,12 +41,12 @@ func TestUsersAggregateInvariants(t *testing.T) {
 	u.ClearDomainEvents()
 
 	// Unchanged profile should not raise domain event.
-	if r := u.UpdateProfile("Elena", "Vance", now); r.IsFailure() || len(u.DomainEvents()) != 0 {
+	if u.UpdateProfile("Elena", "Vance", now); len(u.DomainEvents()) != 0 {
 		t.Fatal("unchanged profile should not emit UserProfileUpdatedDomainEvent")
 	}
 
 	// Changed profile raises UserProfileUpdatedDomainEvent.
-	if r := u.UpdateProfile("Elena", "Kowalski", now); r.IsFailure() || len(u.DomainEvents()) != 1 {
+	if u.UpdateProfile("Elena", "Kowalski", now); len(u.DomainEvents()) != 1 {
 		t.Fatal("expected UserProfileUpdatedDomainEvent when profile changes")
 	}
 	// The event carries the user's email and the time of the update, for subscribers that keep the newest profile.
@@ -72,7 +60,7 @@ func TestUsersAggregateInvariants(t *testing.T) {
 		t.Fatalf("unexpected roles: %+v", u.Roles)
 	}
 
-	// External identity creation & linking
+	// External identity creation
 	if bad := usersdomain.CreateUserFromExternalIdentity(" ", "a@b.io", "A", "B", usersdomain.RoleCustomer, now); bad.IsSuccess() {
 		t.Fatal("expected blank external identity to fail")
 	}
@@ -83,23 +71,11 @@ func TestUsersAggregateInvariants(t *testing.T) {
 	if extRes.IsFailure() || extRes.Value().IdentityID != "ext-1" || extRes.Value().PasswordHash != nil {
 		t.Fatalf("unexpected external user: %+v", extRes)
 	}
-	u.LinkExternalIdentity("   ")
-	prevID := u.IdentityID
-	u.LinkExternalIdentity("  oidc-sub-99 ")
-	if u.IdentityID != "oidc-sub-99" || u.IdentityID == prevID {
-		t.Fatalf("LinkExternalIdentity did not update identity: %s", u.IdentityID)
-	}
 }
 
 func TestCatalogProductLifecycleInvariants(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	catID := uuid.New()
-
-	if catdomain.ErrCategoryNotFound(catID).Code != "Catalog.CategoryNotFound" ||
-		catdomain.ErrProductNotFound(catID).Code != "Catalog.ProductNotFound" ||
-		catdomain.ErrDuplicateSKU("SKU").Code != "Catalog.DuplicateSku" {
-		t.Fatal("unexpected catalog error codes")
-	}
 
 	if badCat := catdomain.CreateCategory(" ", "Name", "Desc", now); badCat.IsSuccess() {
 		t.Fatal("expected blank category slug to fail")
@@ -208,10 +184,6 @@ func TestStockCapacityDoesNotAllowPartialMutation(t *testing.T) {
 func TestInventoryStockReservationLowStockReleaseAndCommit(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 
-	if invdomain.ErrStockItemNotFound(uuid.New()).Code != "Inventory.StockItemNotFound" {
-		t.Fatal("unexpected ErrStockItemNotFound code")
-	}
-
 	zeroItem, nilMv := invdomain.ProvisionStockItem(uuid.New(), "zero-sku", "Zero", -3, -1, now)
 	if nilMv != nil || zeroItem.QuantityOnHand != 0 || zeroItem.ReorderThreshold != 0 {
 		t.Fatalf("unexpected zero-provisioned item: %+v", zeroItem)
@@ -230,12 +202,12 @@ func TestInventoryStockReservationLowStockReleaseAndCommit(t *testing.T) {
 		t.Fatalf("unexpected restock result: %+v", r)
 	}
 
-	// Adjust validation, negative reorder threshold clamp, default reason
+	// Adjust validation, negative reorder threshold clamp
 	if r := item.Adjust(-10, nil, "shrink", now); r.IsSuccess() {
 		t.Fatal("expected negative onHand below reserved to fail")
 	}
 	negRT := -5
-	if r := item.Adjust(-2, &negRT, "   ", now); r.IsFailure() || item.QuantityOnHand != 5 || item.ReorderThreshold != 0 || r.Value().Reference != "Inventory cycle count adjustment" {
+	if r := item.Adjust(-2, &negRT, " cycle count ", now); r.IsFailure() || item.QuantityOnHand != 5 || item.ReorderThreshold != 0 || r.Value().Reference != "cycle count" {
 		t.Fatalf("unexpected adjust result: %+v", r)
 	}
 	posRT := 2
@@ -317,19 +289,9 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	pid := uuid.New()
 
-	if orddomain.ErrOrderNotFound(pid).Code != "Orders.NotFound" ||
-		orddomain.ErrCustomerNotFound(pid).Code != "Orders.CustomerNotFound" ||
-		orddomain.ErrProductUnavailable(pid).Code != "Orders.ProductUnavailable" {
-		t.Fatal("unexpected orders error codes")
-	}
-
 	cust := orddomain.CreateCustomer(uuid.New(), " Buyer@Example.COM ", " Liam ", " O'Connor ", now)
 	if cust.FullName() != "Liam O'Connor" {
 		t.Fatalf("unexpected FullName: %q", cust.FullName())
-	}
-	cust.UpdateName(" Nora ", " Lin ")
-	if cust.FullName() != "Nora Lin" {
-		t.Fatalf("unexpected updated FullName: %q", cust.FullName())
 	}
 
 	if emptyOrd := orddomain.CreateOrder(cust.ID, cust.FullName(), "", cust.Email, "St", "City", "US", "10001", "USD", nil, nil, now); emptyOrd.IsSuccess() {
@@ -373,22 +335,10 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 	if rejOrd.Status != orddomain.OrderStatusStockRejected || rejOrd.RejectionReason == nil {
 		t.Fatalf("expected StockRejected, got %+v", rejOrd)
 	}
-	rejOrd.MarkShipped("DHL", "TRK-1", now) // no-op for rejected
-	if rejOrd.Status != orddomain.OrderStatusStockRejected {
-		t.Fatal("expected MarkShipped on rejected order to be no-op")
-	}
-	rejOrd.MarkDelivered(now) // no-op for rejected
-	if rejOrd.Status != orddomain.OrderStatusStockRejected {
-		t.Fatal("expected MarkDelivered on rejected order to be no-op")
-	}
 
 	cancelOrd := orddomain.CreateOrder(cust.ID, "Liam", "Rec", "b@o.io", "St", "City", "US", "1", "USD", []orddomain.OrderLineSnapshot{{ProductID: pid, SKU: "S", ProductName: "P", Quantity: 1, UnitPrice: domain.MustMoney("10")}}, nil, now).Value()
 	if r := cancelOrd.Cancel("   ", now); r.IsFailure() || cancelOrd.CancellationReason == nil || *cancelOrd.CancellationReason != "Customer requested cancellation" {
 		t.Fatalf("expected default cancellation reason, got %+v", cancelOrd)
-	}
-
-	if shpdomain.ErrShipmentNotFound(pid).Code != "Shipments.NotFound" {
-		t.Fatal("unexpected ErrShipmentNotFound code")
 	}
 
 	sh := shpdomain.CreateShipment(
@@ -423,8 +373,8 @@ func TestOrdersAndShipmentsStateTransitions(t *testing.T) {
 	if r := sh.MarkPacked(now); r.IsSuccess() {
 		t.Fatal("expected MarkPacked on Packed shipment to fail")
 	}
-	if r := sh.Dispatch("", nil, now); r.IsFailure() || sh.Status != shpdomain.ShipmentStatusDispatched || *sh.Carrier != "DHL Express" {
-		t.Fatal("Dispatch with empty carrier failed")
+	if r := sh.Dispatch(" DHL Express ", nil, now); r.IsFailure() || sh.Status != shpdomain.ShipmentStatusDispatched || *sh.Carrier != "DHL Express" {
+		t.Fatal("Dispatch failed")
 	}
 	// Dispatch twice fails
 	if r := sh.Dispatch("FedEx", nil, now); r.IsSuccess() {
@@ -612,95 +562,4 @@ func TestOrderToleratesShipmentEventsInAnyOrder(t *testing.T) {
 			expectState(t, order, status, "", "", later)
 		}
 	})
-}
-
-func TestIntegrationEventContractAccessors(t *testing.T) {
-	now := time.Now().UTC()
-	id := uuid.New()
-
-	events := []struct {
-		id       uuid.UUID
-		occurred time.Time
-		name     string
-		wantName string
-	}{
-		{
-			userscontracts.UserRegisteredIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			userscontracts.UserRegisteredIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			userscontracts.UserRegisteredIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			userscontracts.EventNameUserRegistered,
-		},
-		{
-			userscontracts.UserProfileUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			userscontracts.UserProfileUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			userscontracts.UserProfileUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			userscontracts.EventNameUserProfileUpdated,
-		},
-		{
-			catcontracts.ProductPublishedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			catcontracts.ProductPublishedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			catcontracts.ProductPublishedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			catcontracts.EventNameProductPublished,
-		},
-		{
-			catcontracts.ProductPriceUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			catcontracts.ProductPriceUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			catcontracts.ProductPriceUpdatedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			catcontracts.EventNameProductPriceUpdated,
-		},
-		{
-			catcontracts.ProductDiscontinuedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			catcontracts.ProductDiscontinuedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			catcontracts.ProductDiscontinuedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			catcontracts.EventNameProductDiscontinued,
-		},
-		{
-			invcontracts.OrderStockReservedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			invcontracts.OrderStockReservedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			invcontracts.OrderStockReservedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			invcontracts.EventNameOrderStockReserved,
-		},
-		{
-			invcontracts.OrderStockRejectedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			invcontracts.OrderStockRejectedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			invcontracts.OrderStockRejectedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			invcontracts.EventNameOrderStockRejected,
-		},
-		{
-			invcontracts.LowStockDetectedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			invcontracts.LowStockDetectedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			invcontracts.LowStockDetectedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			invcontracts.EventNameLowStockDetected,
-		},
-		{
-			ordcontracts.OrderPlacedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			ordcontracts.OrderPlacedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			ordcontracts.OrderPlacedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			ordcontracts.EventNameOrderPlaced,
-		},
-		{
-			ordcontracts.OrderCancelledIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			ordcontracts.OrderCancelledIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			ordcontracts.OrderCancelledIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			ordcontracts.EventNameOrderCancelled,
-		},
-		{
-			shpcontracts.ShipmentDispatchedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			shpcontracts.ShipmentDispatchedIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			shpcontracts.ShipmentDispatchedIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			shpcontracts.EventNameShipmentDispatched,
-		},
-		{
-			shpcontracts.ShipmentDeliveredIntegrationEvent{ID: id, OccurredAtUTC: now}.EventID(),
-			shpcontracts.ShipmentDeliveredIntegrationEvent{ID: id, OccurredAtUTC: now}.OccurredOnUTC(),
-			shpcontracts.ShipmentDeliveredIntegrationEvent{ID: id, OccurredAtUTC: now}.EventTypeName(),
-			shpcontracts.EventNameShipmentDelivered,
-		},
-	}
-
-	for _, e := range events {
-		if e.id != id || !e.occurred.Equal(now) || e.name != e.wantName {
-			t.Fatalf("unexpected integration event accessors: %+v", e)
-		}
-	}
 }

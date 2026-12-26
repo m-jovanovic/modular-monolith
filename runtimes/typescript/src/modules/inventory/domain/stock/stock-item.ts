@@ -2,6 +2,7 @@ import { Entity, newUuid, Result } from "../../../../common/domain/index.js";
 import { InventoryErrors } from "./inventory-errors.js";
 import type { LowStockDetectedDomainEvent } from "./low-stock-detected-domain-event.js";
 import { StockMovement } from "./stock-movement.js";
+import type { StockMovementType } from "./stock-movement-type.js";
 
 const MAX_STOCK_QUANTITY = 2_147_483_647;
 
@@ -98,7 +99,7 @@ export class StockItem extends Entity {
   }
 
   public static rehydrate(props: StockItemProps): StockItem {
-    return new StockItem({ ...props });
+    return new StockItem(props);
   }
 
   public restock(quantity: number, reference: string, utcNow: Date): Result<StockMovement> {
@@ -116,18 +117,7 @@ export class StockItem extends Entity {
     this.props.quantityOnHand += quantity;
     this.props.updatedAtUtc = utcNow;
 
-    return Result.ok(
-      StockMovement.create({
-        stockItemId: this.props.id,
-        productId: this.props.productId,
-        sku: this.props.sku,
-        movementType: "Restock",
-        quantityDelta: quantity,
-        reference:
-          reference && reference.trim().length > 0 ? reference.trim() : "Manual warehouse restock",
-        occurredAtUtc: utcNow,
-      }),
-    );
+    return Result.ok(this.movement("Restock", quantity, reference && reference.trim().length > 0 ? reference.trim() : "Manual warehouse restock", utcNow));
   }
 
   public adjust(
@@ -152,18 +142,7 @@ export class StockItem extends Entity {
     this.props.updatedAtUtc = utcNow;
     this.checkLowStockThreshold(utcNow);
 
-    return Result.ok(
-      StockMovement.create({
-        stockItemId: this.props.id,
-        productId: this.props.productId,
-        sku: this.props.sku,
-        movementType: "Adjustment",
-        quantityDelta: Math.trunc(quantityDelta),
-        reference:
-          reason && reason.trim().length > 0 ? reason.trim() : "Inventory cycle count adjustment",
-        occurredAtUtc: utcNow,
-      }),
-    );
+    return Result.ok(this.movement("Adjustment", Math.trunc(quantityDelta), reason && reason.trim().length > 0 ? reason.trim() : "Inventory cycle count adjustment", utcNow));
   }
 
   public reserve(quantity: number, orderNumber: string, utcNow: Date): Result<StockMovement> {
@@ -180,17 +159,7 @@ export class StockItem extends Entity {
     this.props.updatedAtUtc = utcNow;
     this.checkLowStockThreshold(utcNow);
 
-    return Result.ok(
-      StockMovement.create({
-        stockItemId: this.props.id,
-        productId: this.props.productId,
-        sku: this.props.sku,
-        movementType: "Reserved",
-        quantityDelta: -quantity,
-        reference: `Reserved for order ${orderNumber}`,
-        occurredAtUtc: utcNow,
-      }),
-    );
+    return Result.ok(this.movement("Reserved", -quantity, `Reserved for order ${orderNumber}`, utcNow));
   }
 
   public releaseReservation(quantity: number, orderNumber: string, utcNow: Date): StockMovement {
@@ -198,15 +167,7 @@ export class StockItem extends Entity {
     this.props.quantityReserved -= released;
     this.props.updatedAtUtc = utcNow;
 
-    return StockMovement.create({
-      stockItemId: this.props.id,
-      productId: this.props.productId,
-      sku: this.props.sku,
-      movementType: "Released",
-      quantityDelta: released,
-      reference: `Released from cancelled order ${orderNumber}`,
-      occurredAtUtc: utcNow,
-    });
+    return this.movement("Released", released, `Released from cancelled order ${orderNumber}`, utcNow);
   }
 
   public commitDispatch(quantity: number, shipmentNumber: string, utcNow: Date): StockMovement {
@@ -215,15 +176,7 @@ export class StockItem extends Entity {
     this.props.quantityOnHand = Math.max(0, this.props.quantityOnHand - committed);
     this.props.updatedAtUtc = utcNow;
 
-    return StockMovement.create({
-      stockItemId: this.props.id,
-      productId: this.props.productId,
-      sku: this.props.sku,
-      movementType: "Dispatched",
-      quantityDelta: -committed,
-      reference: `Dispatched in shipment ${shipmentNumber}`,
-      occurredAtUtc: utcNow,
-    });
+    return this.movement("Dispatched", -committed, `Dispatched in shipment ${shipmentNumber}`, utcNow);
   }
 
   /**
@@ -235,20 +188,24 @@ export class StockItem extends Entity {
     this.props.quantityOnHand -= dispatched;
     this.props.updatedAtUtc = utcNow;
 
-    return StockMovement.create({
-      stockItemId: this.props.id,
-      productId: this.props.productId,
-      sku: this.props.sku,
-      movementType: "Dispatched",
-      quantityDelta: -dispatched,
-      reference: `Dispatched in shipment ${shipmentNumber} after its order was cancelled`,
-      occurredAtUtc: utcNow,
-    });
+    return this.movement("Dispatched", -dispatched, `Dispatched in shipment ${shipmentNumber} after its order was cancelled`, utcNow);
   }
 
   public markDiscontinued(utcNow: Date): void {
     this.props.isDiscontinued = true;
     this.props.updatedAtUtc = utcNow;
+  }
+
+  private movement(movementType: StockMovementType, quantityDelta: number, reference: string, utcNow: Date): StockMovement {
+    return StockMovement.create({
+      stockItemId: this.props.id,
+      productId: this.props.productId,
+      sku: this.props.sku,
+      movementType,
+      quantityDelta,
+      reference,
+      occurredAtUtc: utcNow,
+    });
   }
 
   private checkLowStockThreshold(utcNow: Date): void {

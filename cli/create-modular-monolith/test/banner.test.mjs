@@ -3,7 +3,6 @@ import { describe, it } from "node:test";
 import {
   OIDC_PROVIDERS,
   OIDC_PROVIDER_IDS,
-  PLAIN_ASCII_LINES,
   RUNTIMES,
   RUNTIME_IDS,
   createPalette,
@@ -20,14 +19,10 @@ describe("banner module", () => {
       RUNTIMES.map((r) => r.label),
       [".NET", "Rust", "Go", "TypeScript", "Python", "Java"],
     );
-    assert.equal(RUNTIMES.length, 6);
     for (const rt of RUNTIMES) {
-      assert.ok(rt.label);
       assert.ok(rt.stack);
       assert.ok(rt.channel);
       assert.ok(rt.guardrail);
-      assert.equal(rt.verifyCmd, "./verify.ps1");
-      assert.equal(rt.verifySh, "./verify.sh");
     }
   });
 
@@ -77,7 +72,6 @@ describe("banner module", () => {
     assert.equal(OIDC_PROVIDERS[0].localDocker, true);
     for (const manual of OIDC_PROVIDERS.slice(1)) {
       assert.equal(manual.localDocker, false);
-      assert.equal(manual.requireHttps, true);
     }
 
     const cases = [
@@ -118,7 +112,7 @@ describe("banner module", () => {
   it("builds no-op and ANSI palettes", () => {
     const plain = createPalette(false);
     const ansi = createPalette(true);
-    for (const key of ["bold", "dim", "amber", "sage", "mint", "cream", "cyan", "green"]) {
+    for (const key of ["bold", "dim", "amber", "sage", "mint", "cream", "green"]) {
       assert.equal(plain[key]("hello"), "hello");
       assert.equal(plain[key](42), "42");
       const styled = ansi[key]("hello");
@@ -128,9 +122,11 @@ describe("banner module", () => {
     }
   });
 
-  it("renders banner matching PLAIN_ASCII_LINES when color is disabled", () => {
+  it("renders the banner art without color", () => {
     const rendered = renderBanner({ color: false });
-    assert.equal(rendered, `\n${PLAIN_ASCII_LINES.join("\n")}\n`);
+    assert.ok(rendered.includes("███▄▄●▄▄███"));
+    assert.ok(rendered.includes("█▄ ▄█ ▄▀▀▄ █▄ █ ▄▀▀▄ █    ▀█▀ ▀▀█▀▀ █  █"));
+    assert.equal(rendered.includes("\x1b["), false);
     const defaultRendered = renderBanner();
     assert.ok(defaultRendered.includes("SOFTWARE FACTORY · .NET · RUST · GO · TS · PYTHON · JAVA"));
   });

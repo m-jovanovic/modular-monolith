@@ -30,7 +30,7 @@ func (d *DemoOpeningStock) Enable() { d.enabled.Store(true) }
 
 // For returns the opening quantity and reorder threshold for a SKU, or zeros.
 func (d *DemoOpeningStock) For(sku string) (int, int) {
-	if d == nil || !d.enabled.Load() {
+	if !d.enabled.Load() {
 		return 0, 0
 	}
 	stock := demoOpeningStockBySKU[strings.ToUpper(strings.TrimSpace(sku))]

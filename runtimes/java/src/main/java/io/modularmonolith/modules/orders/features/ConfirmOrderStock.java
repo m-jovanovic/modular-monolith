@@ -9,7 +9,6 @@ import io.modularmonolith.modules.orders.database.OrdersDb;
 import java.util.UUID;
 import java.util.function.Function;
 
-/** The ConfirmOrderStock use case: its request types, handler, endpoint and event handlers. */
 public final class ConfirmOrderStock {
     private ConfirmOrderStock() {
     }
@@ -18,7 +17,7 @@ public final class ConfirmOrderStock {
     }
 
     public static final class ConfirmOrderStockCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final OrdersDb uow;
 
         public ConfirmOrderStockCommandHandler(Clock clock, OrdersDb uow) {
@@ -26,13 +25,7 @@ public final class ConfirmOrderStock {
             this.uow = uow;
         }
         public Result<Void> handle(ConfirmOrderStockCommand cmd) {
-            return uow.inTransaction(() -> {
-                uow.getOrderForUpdate(cmd.orderId()).ifPresent(o -> {
-                    o.confirmStock(clock.utcNow());
-                    uow.update(o);
-                });
-                return Result.success();
-            });
+            return uow.applySagaChange(cmd.orderId(), o -> o.confirmStock(clock.utcNow()));
         }
     }
 

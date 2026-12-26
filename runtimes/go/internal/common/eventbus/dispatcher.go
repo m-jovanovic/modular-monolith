@@ -15,6 +15,11 @@ import (
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 )
 
+// failFastAfter is how many deliveries per consumer must be dead-lettered in a row before a subscription counts
+// as failing. Under load that takes about 4.5 seconds with the default retries, so a short outage is still
+// waited out.
+const failFastAfter = 20
+
 // Options configures channel capacity, the retry policy and the consumer concurrency shared by every transport.
 type Options struct {
 	ChannelCapacity     int
@@ -76,12 +81,24 @@ func (d *Dispatcher) count(name string, sub *Subscription) {
 	d.tracer.Metrics().Add(name, 1, map[string]string{"topic": sub.TopicName, "subscription": sub.Name})
 }
 
+// attemptsFor returns how often a delivery is tried. The in-memory bus keeps the publisher, and so the event's other
+// subscribers, waiting while a delivery is retried. A subscription that fails every event therefore gets one
+// attempt per delivery until one succeeds; the outbox delivers the event again later. With RabbitMQ nobody waits
+// for the handler, so it always gets every attempt.
+func (d *Dispatcher) attemptsFor(sub *Subscription, transport string) int {
+	if transport == inMemoryTransport && sub.failedInARow.Load() >= int64(failFastAfter*d.opts.ConsumerConcurrency) {
+		return 1
+	}
+	return d.opts.MaxDeliveryAttempts
+}
+
 // Deliver returns true once the handler succeeds, or false after the last attempt is dead-lettered.
 func (d *Dispatcher) Deliver(ctx context.Context, sub *Subscription, evt IntegrationEvent, traceParent, transport string) bool {
 	d.inFlight.Add(1)
 	defer d.inFlight.Add(-1)
 
 	key := deadLetterKey{eventID: evt.EventID(), subscription: sub.Name}
+	maxAttempts := d.attemptsFor(sub, transport)
 	for attempt := 1; ; attempt++ {
 		start := time.Now().UTC()
 		err := handleRecovering(common.WithTraceParent(ctx, traceParent), sub, evt)
@@ -101,6 +118,7 @@ func (d *Dispatcher) Deliver(ctx context.Context, sub *Subscription, evt Integra
 			d.mu.Lock()
 			delete(d.deadLetters, key)
 			d.mu.Unlock()
+			sub.failedInARow.Store(0)
 			sub.delivered.Add(1)
 			d.count(common.MetricEventBusDelivered, sub)
 			return true
@@ -108,10 +126,11 @@ func (d *Dispatcher) Deliver(ctx context.Context, sub *Subscription, evt Integra
 		if ctx.Err() != nil {
 			return false
 		}
-		if attempt >= d.opts.MaxDeliveryAttempts {
+		if attempt >= maxAttempts {
 			slog.ErrorContext(ctx, "subscription exhausted its attempts; dead-lettered",
 				"subscription", sub.Name, "eventId", evt.EventID(), "attempts", attempt, "error", err)
 			d.recordDeadLetter(key, sub, evt, attempt, err)
+			sub.failedInARow.Add(1)
 			sub.deadLettered.Add(1)
 			d.count(common.MetricEventBusDeadLettered, sub)
 			return false

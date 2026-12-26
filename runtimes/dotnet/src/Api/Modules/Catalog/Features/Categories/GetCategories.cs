@@ -1,8 +1,5 @@
 using System.Data.Common;
 using Dapper;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
 using Npgsql;
@@ -30,12 +27,7 @@ internal sealed class GetCategoriesQueryHandler(NpgsqlDataSource dataSource)
         const string sql =
             """
             SELECT
-                c.id AS Id,
-                c.slug AS Slug,
-                c.name AS Name,
-                c.description AS Description,
-                COALESCE(p.product_count, 0) AS ProductCount,
-                c.created_at_utc AS CreatedAtUtc
+                c.id, c.slug, c.name, c.description, COALESCE(p.product_count, 0) AS product_count, c.created_at_utc
             FROM catalog.categories c
             LEFT JOIN (
                 SELECT category_id, COUNT(*)::int AS product_count

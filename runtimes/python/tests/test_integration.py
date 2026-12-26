@@ -71,7 +71,6 @@ def _make_settings(
         auth_rate_limit_permits=10000,
         cors_allowed_origins=["http://localhost:3000"],
         otel_service_name="ModularMonolith.Api.Test",
-        otlp_endpoint=None,
         otlp_http_endpoint=None,
         oidc_require_https_metadata=oidc_require_https_metadata,
     )
@@ -163,7 +162,6 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         pool.close.assert_awaited_once()
 
 
-@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
 class PresentationAndExceptionHandlerTests(unittest.TestCase):
     def test_presentation_helpers_and_all_exception_handlers(self) -> None:
         from fastapi import FastAPI, HTTPException
@@ -223,7 +221,13 @@ class PresentationAndExceptionHandlerTests(unittest.TestCase):
 
             r_400 = client.get("/http-400")
             self.assertEqual(400, r_400.status_code)
-            self.assertEqual("General.BadRequest", r_400.json()["title"])
+            self.assertEqual("Request.InvalidJson", r_400.json()["errors"][0]["code"])
+
+            json_type = {"Content-Type": "application/json"}
+            for unreadable in (b'{"count":"\xff"}', b"[" * 200_000, b'{"count":' + b"9" * 5000 + b"}"):
+                response = client.post("/validate", content=unreadable, headers=json_type)
+                self.assertEqual(400, response.status_code)
+                self.assertEqual("Request.InvalidJson", response.json()["errors"][0]["code"])
 
             r_404 = client.get("/http-404")
             self.assertEqual(404, r_404.status_code)
@@ -509,12 +513,12 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             headers=self.admin_headers,
         )
         self.assertEqual(404, r_dl_404.status_code)
-        self.assertEqual(
-            404,
-            self.client.post(
-                "/api/system/event-bus/dead-letters/not-a-guid/replay", headers=self.admin_headers
-            ).status_code,
+        self.assertEqual("General.NotFound", r_dl_404.json()["title"])
+        r_dl_malformed = self.client.post(
+            "/api/system/event-bus/dead-letters/not-a-guid/replay", headers=self.admin_headers
         )
+        self.assertEqual(404, r_dl_malformed.status_code)
+        self.assertEqual("General.NotFound", r_dl_malformed.json()["title"])
 
         # The anonymous architecture view is redacted; dead letters need system:read.
         self.assertEqual("rabbitmq" if TEST_EVENT_BUS == "RabbitMq" else "in-memory", arch["eventBus"]["transport"])
@@ -1006,7 +1010,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertEqual("Inventory.DiscontinuedProduct", r_restock_disc.json()["title"])
 
     def test_04_inventory_restock_adjust_low_stock_and_movements(self) -> None:
-        product_id, _sku = self._create_active_product_and_wait_stock(
+        product_id, sku = self._create_active_product_and_wait_stock(
             sku_prefix="INV", initial_stock=10, reorder_threshold=4
         )
 
@@ -1015,6 +1019,45 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertTrue(all_stock["hasNextPage"])
         low = self.client.get("/api/inventory/stock", params={"lowStockOnly": True}).json()
         self.assertTrue(all(item["isLowStock"] for item in low["items"]))
+        found = self.client.get("/api/inventory/stock", params={"search": f" {sku.lower()} "}).json()
+        self.assertEqual([product_id], [item["productId"] for item in found["items"]])
+        for path in ("orders", "shipments", "inventory/stock", "inventory/purchase-orders", "users"):
+            none = self.client.get(f"/api/{path}", headers=self.admin_headers, params={"search": "no-such-row"})
+            self.assertEqual((200, 0, []), (none.status_code, none.json()["totalCount"], none.json()["items"]))
+        totals = {}
+        for query in (
+            "inventory/stock?status=Unknown",
+            "inventory/purchase-orders?status=Unknown",
+            "users?status=Unknown",
+            "users?role=Unknown",
+            "inventory/stock?status=Discontinued",
+            "inventory/stock?status=OutOfStock",
+            "inventory/stock?status=LowStock",
+            "inventory/stock?status=InStock",
+            "inventory/stock?status=",
+            "inventory/purchase-orders?status=Outstanding",
+            "users?role=Admin&status=Active",
+        ):
+            totals[query] = self.client.get(f"/api/{query}", headers=self.admin_headers).json()["totalCount"]
+        self.assertEqual([0, 0, 0, 0], list(totals.values())[:4])
+        self.assertEqual(totals["inventory/stock?status="], sum(list(totals.values())[4:8]))
+        self.assertGreaterEqual(totals["users?role=Admin&status=Active"], 1)
+        low_first = self.client.get("/api/inventory/stock", params={"lowStockFirst": True}).json()["items"]
+        low = [item["isLowStock"] for item in low_first]
+        self.assertEqual(sorted(low, reverse=True), low)
+        staff_totals = self.client.get("/api/inventory/overview", headers=self.admin_headers).json()
+        self.assertEqual(
+            staff_totals["availableQuantity"], staff_totals["quantityOnHand"] - staff_totals["quantityReserved"]
+        )
+        self.assertIsInstance(staff_totals["quantityOnOrder"], int)
+        self.assertEqual(
+            staff_totals["outstandingPurchaseOrderCount"], totals["inventory/purchase-orders?status=Outstanding"]
+        )
+        for headers in ({}, {"Authorization": "Bearer invalid"}, self.buyer_headers):
+            self.assertEqual(
+                staff_totals | {"outstandingPurchaseOrderCount": None, "quantityOnOrder": None},
+                self.client.get("/api/inventory/overview", headers=headers).json(),
+            )
         self.assertEqual(404, self.client.get(f"/api/inventory/stock/{uuid4()}").status_code)
 
         # Restock RBAC + validation + 404 + success
@@ -2304,9 +2347,7 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
             sequence: int
 
         total = 60  # more than two batches
-        runtime = create_event_bus(
-            EventBusConfig(options=EventBusOptions(channel_capacity=16, consumer_concurrency=1))
-        )
+        runtime = create_event_bus(EventBusConfig(options=EventBusOptions(channel_capacity=16, consumer_concurrency=1)))
         handled: list[int] = []
         in_flight = peak = 0
 
@@ -2794,7 +2835,7 @@ class CustomerProjectionOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
             # No order-placed outbox row: the other modules must not start a saga for this order.
             cursor = await scope.conn.execute(
                 "DELETE FROM orders.outbox_messages WHERE content->>'orderId' = %s "
-                "RETURNING content->>'customerName' AS recipient",
+                "RETURNING content->>'recipientName' AS recipient",
                 (str(placed.value),),
             )
             self.assertEqual(recipient, (await cursor.fetchone())["recipient"])
@@ -3807,12 +3848,21 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                 lines=(ReserveOrderStockLine(uuid4(), "MISSING-SKU", "Missing", 1),),
             )
             async with inv_db.transaction_scope():
-                await resv_h.handle(reserve_cmd)
-                await resv_h.handle(reserve_cmd)
-                # Release & Commit on rejected / missing reservation are no-ops
-                await rel_h.handle(ReleaseOrderStockCommand(rej_order_id, "ORD-UNP"))
-                await com_h.handle(CommitDispatchedStockCommand(rej_order_id, "SHP-1"))
-                await disc_h.handle(MarkStockDiscontinuedCommand(uuid4()))
+                for no_op in (
+                    await resv_h.handle(reserve_cmd),
+                    await resv_h.handle(reserve_cmd),
+                    # Release & Commit on rejected / missing reservation are no-ops
+                    await rel_h.handle(ReleaseOrderStockCommand(rej_order_id, "ORD-UNP")),
+                    await com_h.handle(CommitDispatchedStockCommand(rej_order_id, "SHP-1")),
+                    await disc_h.handle(MarkStockDiscontinuedCommand(uuid4())),
+                ):
+                    self.assertTrue(no_op.is_success)
+            rejected = await qe.fetch_all(
+                "SELECT status, rejection_reason FROM inventory.stock_reservations WHERE order_id = %s",
+                (rej_order_id,),
+            )
+            self.assertEqual(["Rejected"], [row["status"] for row in rejected])
+            self.assertIn("'MISSING-SKU' has not been provisioned", rejected[0]["rejection_reason"])
 
             # A dispatch that lands after the cancellation released the hold still takes the goods off the shelf,
             # and leaves what another order holds reserved untouched.

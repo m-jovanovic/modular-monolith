@@ -32,6 +32,7 @@ type Module struct {
 	openPurchaseOrder    *features.OpenPurchaseOrderHandler
 	receivePurchaseOrder *features.ReceivePurchaseOrderHandler
 	cancelPurchaseOrder  *features.CancelPurchaseOrderHandler
+	getInventoryOverview *features.GetInventoryOverviewHandler
 	getStockItems        *features.GetStockItemsHandler
 	getStockByProduct    *features.GetStockByProductHandler
 	restockItem          *features.RestockItemHandler
@@ -87,6 +88,7 @@ func New(
 		openPurchaseOrder:    features.NewOpenPurchaseOrderHandler(db, clock),
 		receivePurchaseOrder: features.NewReceivePurchaseOrderHandler(db, clock),
 		cancelPurchaseOrder:  features.NewCancelPurchaseOrderHandler(db, clock),
+		getInventoryOverview: features.NewGetInventoryOverviewHandler(pool),
 		getStockItems:        features.NewGetStockItemsHandler(pool),
 		getStockByProduct:    features.NewGetStockByProductHandler(pool),
 		restockItem:          features.NewRestockItemHandler(db, clock),
@@ -104,6 +106,7 @@ func (m *Module) MapEndpoints(mux *web.Router, guard *auth.Guard) {
 	mux.Handle("POST /api/inventory/purchase-orders", guard.RequirePermission(features.PermInventoryModify, features.OpenPurchaseOrderEndpoint(m.openPurchaseOrder)))
 	mux.Handle("POST /api/inventory/purchase-orders/{id}/receive", guard.RequirePermission(features.PermInventoryModify, features.ReceivePurchaseOrderEndpoint(m.receivePurchaseOrder)))
 	mux.Handle("POST /api/inventory/purchase-orders/{id}/cancel", guard.RequirePermission(features.PermInventoryModify, features.CancelPurchaseOrderEndpoint(m.cancelPurchaseOrder)))
+	mux.Handle("GET /api/inventory/overview", guard.Identify(features.GetInventoryOverviewEndpoint(m.getInventoryOverview)))
 	mux.Handle("GET /api/inventory/stock", features.GetStockItemsEndpoint(m.getStockItems))
 	mux.Handle("GET /api/inventory/stock/{productId}", features.GetStockByProductEndpoint(m.getStockByProduct))
 	mux.Handle("POST /api/inventory/stock/{productId}/restock", guard.RequirePermission(features.PermInventoryModify, features.RestockItemEndpoint(m.restockItem)))

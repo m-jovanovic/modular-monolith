@@ -7,12 +7,10 @@ from uuid import UUID
 from fastapi import APIRouter, Response
 
 from modular_monolith.common.database import PostgresQueryExecutor, Query, where_clause
-from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import PagedList, normalize_paging
-from modular_monolith.common.web import ExactJSONResponse, QueryText, problem_response
+from modular_monolith.common.web import ExactJSONResponse, QueryText
 from modular_monolith.modules.catalog.features.get_product_by_id import (
     ProductResponse,
-    map_product_row,
     serialize_product,
 )
 
@@ -61,7 +59,7 @@ class SearchProductsQueryHandler:
     def __init__(self, db: PostgresQueryExecutor) -> None:
         self._db = db
 
-    async def handle(self, query: SearchProductsQuery) -> Result[PagedList[ProductResponse]]:
+    async def handle(self, query: SearchProductsQuery) -> PagedList[ProductResponse]:
         page, page_size, offset = normalize_paging(query.page, query.page_size)
 
         status = query.status.strip() if query.status and query.status.strip() else None
@@ -79,12 +77,12 @@ class SearchProductsQueryHandler:
             (self._ITEMS_SQL + where + self._PAGE_SQL, (*filter_params, page_size, offset)),
             plan_per_call=pattern is not None,
         )
-        items = [map_product_row(r) for r in rows]
-        return Result.success(PagedList(items=items, page=page, page_size=page_size, total_count=total))
+        items = [ProductResponse(**r) for r in rows]
+        return PagedList(items=items, page=page, page_size=page_size, total_count=total)
 
 
 def register_search_products_endpoint(
-    router: APIRouter, handler: Callable[[SearchProductsQuery], Awaitable[Result[PagedList[ProductResponse]]]]
+    router: APIRouter, handler: Callable[[SearchProductsQuery], Awaitable[PagedList[ProductResponse]]]
 ) -> None:
     @router.get("/api/catalog/products")
     async def search_products(
@@ -94,7 +92,7 @@ def register_search_products_endpoint(
         page: int = 1,
         pageSize: int = 25,
     ) -> Response:
-        res = await handler(
+        products = await handler(
             SearchProductsQuery(
                 search_term=search,
                 category_id=categoryId,
@@ -103,6 +101,4 @@ def register_search_products_endpoint(
                 page_size=pageSize,
             )
         )
-        if res.is_failure:
-            return problem_response(res.error)
-        return ExactJSONResponse(status_code=200, content=res.value.to_json(serialize_product))
+        return ExactJSONResponse(status_code=200, content=products.to_json(serialize_product))

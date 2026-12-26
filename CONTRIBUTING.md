@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - **.NET 11 SDK** (`11.0.100`+, pinned via [runtimes/dotnet/global.json](runtimes/dotnet/global.json))
-- **Node.js 22+** and **npm**
+- **Node.js 24+** and **npm**
 - **Docker** (for `docker-compose.yml` and `Testcontainers.PostgreSql` integration tests)
 
 ## Workflow

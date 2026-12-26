@@ -44,6 +44,24 @@ struct Connected {
     publish: Channel,
     inspect: Channel,
     consumers: Vec<(Channel, ShortString)>,
+    /// Set when a consumer stream ends, for example because its queue was deleted.
+    consumer_ended: Arc<AtomicBool>,
+}
+
+impl Connected {
+    /// False once the connection, one of its channels or a consumer is gone.
+    fn is_healthy(&self) -> bool {
+        self.connection.status().connected()
+            && self.publish.status().connected()
+            && self.inspect.status().connected()
+            && !self.consumer_ended.load(Ordering::SeqCst)
+    }
+
+    /// Closes what is left of the connection, so the broker requeues its unacked deliveries.
+    async fn close(self) {
+        let closing = self.connection.close(200, "reconnecting".into());
+        let _ = tokio::time::timeout(Duration::from_secs(2), closing).await;
+    }
 }
 
 struct Inner {
@@ -112,7 +130,8 @@ impl Inner {
         self.subs.get().map(Vec::as_slice).unwrap_or_default()
     }
 
-    /// Keeps a connection open, reconnecting every 2 s while the broker is unreachable.
+    /// Keeps a connection open, reconnecting every 2 s while the broker is unreachable. A lost channel
+    /// or consumer also reconnects, which declares the exchange and queues again.
     async fn supervise(self: Arc<Self>) {
         while !self.stopping.load(Ordering::SeqCst) {
             match self.connect().await {
@@ -127,15 +146,12 @@ impl Inner {
                         if self.stopping.load(Ordering::SeqCst) {
                             return;
                         }
-                        let connected = self
-                            .state
-                            .lock()
-                            .await
-                            .as_ref()
-                            .is_some_and(|s| s.connection.status().connected());
-                        if !connected {
-                            tracing::warn!("RabbitMQ connection lost; reconnecting");
-                            self.state.lock().await.take();
+                        let lost = self.state.lock().await.take_if(|s| !s.is_healthy());
+                        if let Some(lost) = lost {
+                            tracing::warn!(
+                                "RabbitMQ connection, channel or consumer lost; reconnecting"
+                            );
+                            lost.close().await;
                             break;
                         }
                     }
@@ -163,6 +179,7 @@ impl Inner {
         self.declare_topology(&publish).await?;
         let inspect = connection.create_channel().await?;
 
+        let consumer_ended = Arc::new(AtomicBool::new(false));
         let mut consumers = Vec::new();
         for sub in self.subs() {
             let channel = connection.create_channel().await?;
@@ -186,6 +203,7 @@ impl Inner {
                 let inner = Arc::clone(self);
                 let sub = Arc::clone(sub);
                 let consumer = Arc::clone(&consumer);
+                let consumer_ended = Arc::clone(&consumer_ended);
                 tokio::spawn(async move {
                     loop {
                         let Some(Ok(delivery)) = consumer.lock().await.next().await else {
@@ -193,6 +211,7 @@ impl Inner {
                         };
                         inner.handle(&sub, delivery).await;
                     }
+                    consumer_ended.store(true, Ordering::SeqCst);
                 });
             }
             consumers.push((channel, tag));
@@ -203,6 +222,7 @@ impl Inner {
             publish,
             inspect,
             consumers,
+            consumer_ended,
         });
         Ok(())
     }
@@ -485,11 +505,7 @@ impl EventBus for RabbitMqEventBus {
     async fn publish_raw(&self, event: RawIntegrationEvent) -> AppResult<()> {
         let inner = &self.inner;
         inner.dispatcher.record_published(&event.topic_name);
-        let parent = event
-            .trace_parent
-            .as_deref()
-            .and_then(W3cTraceContext::parse_traceparent)
-            .unwrap_or_else(W3cTraceContext::generate_root);
+        let parent = W3cTraceContext::from_parent(event.trace_parent.as_deref());
         let traceparent = record_publish_span(
             inner.dispatcher.span_sink(),
             &parent,
@@ -609,6 +625,78 @@ impl EventBus for RabbitMqEventBus {
                 format!("Stopped after moving {moved} messages: {error}"),
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod broker_tests {
+    use super::*;
+    use crate::event_bus::{EventBusOptions, IntegrationEvent};
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Shipped;
+
+    impl IntegrationEvent for Shipped {
+        const EVENT_TYPE_NAME: &'static str = "ShippedIntegrationEvent";
+        fn event_id(&self) -> Uuid {
+            Uuid::nil()
+        }
+        fn occurred_on_utc(&self) -> DateTime<Utc> {
+            DateTime::UNIX_EPOCH
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs APP_TEST_RABBITMQ_URL"]
+    async fn a_deleted_queue_is_declared_and_consumed_again() {
+        let connection_string =
+            std::env::var("APP_TEST_RABBITMQ_URL").expect("APP_TEST_RABBITMQ_URL is set");
+        let queue = format!("test-{}.deleted", Uuid::now_v7().simple());
+        let subscriptions = Arc::new(Subscriptions::default());
+        subscriptions.subscribe::<Shipped, _, _>(&queue, "Deleted", |_| async { Ok(()) });
+        let options = RabbitMqOptions {
+            connection_string,
+            exchange: queue.clone(),
+        };
+        let dispatcher = Arc::new(SubscriptionDispatcher::new(
+            EventBusOptions::default(),
+            None,
+        ));
+        let bus = RabbitMqEventBus::new(options, subscriptions, dispatcher, 1);
+        bus.start().await.unwrap();
+        let channel = bus
+            .inner
+            .publish_channel(Duration::from_secs(10))
+            .await
+            .unwrap();
+        channel
+            .queue_delete(queue.as_str().into(), Default::default())
+            .await
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let state = bus.inner.state.lock().await;
+            if let Some(connected) = state.as_ref().filter(|s| s.is_healthy()) {
+                let passive = QueueDeclareOptions {
+                    passive: true,
+                    ..QueueDeclareOptions::default()
+                };
+                let found = connected
+                    .inspect
+                    .queue_declare(queue.as_str().into(), passive, FieldTable::default())
+                    .await;
+                if found.is_ok_and(|q| q.consumer_count() == 1) {
+                    break;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the queue was not consumed again"
+            );
+        }
+        bus.stop().await;
     }
 }
 

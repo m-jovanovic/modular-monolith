@@ -13,7 +13,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use uuid::Uuid;
 
 use crate::domain::{AppError, AppResult};
@@ -33,8 +33,7 @@ pub trait IntegrationEvent: Serialize + DeserializeOwned + Send + Sync + 'static
 }
 
 /// An integration event as it travels: the JSON payload plus routing and tracing metadata.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct RawIntegrationEvent {
     pub id: Uuid,
     pub event_type_name: String,

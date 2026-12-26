@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
-from pydantic import ConfigDict, StrictBool, StrictInt, StrictStr
+from pydantic import StrictBool, StrictInt, StrictStr
 
 from modular_monolith.common.auth import AuthContext
 from modular_monolith.common.database import is_unique_violation
@@ -111,7 +111,6 @@ class CreateProductCommandHandler:
 
 
 class CreateProductRequest(RequestModel):
-    model_config = ConfigDict(populate_by_name=True)
     categoryId: UUID = EMPTY_UUID
     sku: str = ""
     name: str = ""
@@ -127,8 +126,8 @@ def register_create_product_endpoint(
 ) -> None:
     @router.post("/api/catalog/products", status_code=201)
     async def create_product(
-        body: CreateProductRequest = Depends(exact_json_body(CreateProductRequest)),
         _auth: AuthContext = Depends(require_permission(CATALOG_MODIFY)),
+        body: CreateProductRequest = Depends(exact_json_body(CreateProductRequest)),
     ) -> Response:
         res = await handler(
             CreateProductCommand(

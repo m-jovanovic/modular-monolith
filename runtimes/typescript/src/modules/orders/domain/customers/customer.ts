@@ -46,7 +46,7 @@ export class Customer extends Entity {
   }
 
   public static rehydrate(props: CustomerProps): Customer {
-    return new Customer({ ...props });
+    return new Customer(props);
   }
 
   public updateName(firstName: string, lastName: string): void {

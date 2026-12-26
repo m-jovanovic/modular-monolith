@@ -5,7 +5,9 @@ use modular_monolith_common::domain::AppResult;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use super::inventory_db::{map_stock_item, write_movement_insert, write_stock_update, InventoryDb};
+use super::inventory_db::{
+    map_stock_item, write_movements_insert, write_stock_updates, InventoryDb,
+};
 
 fn database_error(error: sqlx::Error) -> AppError {
     AppError::failure("Inventory.DatabaseError", error.to_string())
@@ -104,8 +106,8 @@ impl InventoryDb {
         PurchaseOrder::ensure_stock_capacity(stock.quantity_on_hand, receipt.quantity)?;
         order.receive(receipt, now)?;
         let movement = stock.restock(receipt.quantity, &receipt.reference, now)?;
-        write_stock_update(&mut tx, &stock).await?;
-        write_movement_insert(&mut tx, &movement).await?;
+        write_stock_updates(&mut tx, std::slice::from_ref(&stock)).await?;
+        write_movements_insert(&mut tx, std::slice::from_ref(&movement)).await?;
         sqlx::query(
             r#"INSERT INTO inventory.purchase_order_receipts
             (purchase_order_id, receipt_reference, quantity) VALUES ($1,$2,$3)"#,

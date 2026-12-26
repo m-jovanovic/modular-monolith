@@ -4,7 +4,6 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub struct OrderItem {
     pub id: Uuid,
-    pub order_id: Uuid,
     pub product_id: Uuid,
     pub sku: String,
     pub product_name: String,

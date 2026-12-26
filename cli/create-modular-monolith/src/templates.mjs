@@ -1,106 +1,12 @@
 import { getOidcProviderDescriptor } from "./banner.mjs";
 
-export function buildKeycloakRealmJson() {
-  return `${JSON.stringify(
-    {
-      realm: "modular-monolith",
-      displayName: "Modular Monolith",
-      enabled: true,
-      sslRequired: "none",
-      registrationAllowed: true,
-      loginWithEmailAllowed: true,
-      duplicateEmailsAllowed: false,
-      resetPasswordAllowed: true,
-      editUsernameAllowed: false,
-      accessTokenLifespan: 3600,
-      clients: [
-        {
-          clientId: "modular-monolith-web",
-          name: "Operations Console & Local CLI",
-          enabled: true,
-          protocol: "openid-connect",
-          publicClient: true,
-          standardFlowEnabled: true,
-          implicitFlowEnabled: false,
-          directAccessGrantsEnabled: false,
-          serviceAccountsEnabled: false,
-          fullScopeAllowed: true,
-          rootUrl: "http://localhost:3000",
-          baseUrl: "http://localhost:3000",
-          redirectUris: [
-            "http://localhost:3000/*",
-            "http://127.0.0.1:3000/*",
-            "http://localhost:5173/*",
-            "http://127.0.0.1:5173/*",
-          ],
-          webOrigins: [
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-          ],
-          attributes: {
-            "pkce.code.challenge.method": "S256",
-            "post.logout.redirect.uris": "+",
-          },
-          protocolMappers: [
-            {
-              name: "modular-monolith-api-audience",
-              protocol: "openid-connect",
-              protocolMapper: "oidc-audience-mapper",
-              consentRequired: false,
-              config: {
-                "included.custom.audience": "modular-monolith-api",
-                "id.token.claim": "false",
-                "access.token.claim": "true",
-                "lightweight.claim": "false",
-              },
-            },
-          ],
-        },
-      ],
-      users: [
-        {
-          username: "admin@example.com",
-          email: "admin@example.com",
-          firstName: "Elena",
-          lastName: "Vance",
-          enabled: true,
-          emailVerified: true,
-          credentials: [{ type: "password", value: "Demo!Admin123", temporary: false }],
-        },
-        {
-          username: "catalog@example.com",
-          email: "catalog@example.com",
-          firstName: "Marcus",
-          lastName: "Chen",
-          enabled: true,
-          emailVerified: true,
-          credentials: [{ type: "password", value: "Demo!Catalog123", temporary: false }],
-        },
-        {
-          username: "warehouse@example.com",
-          email: "warehouse@example.com",
-          firstName: "Sora",
-          lastName: "Takahashi",
-          enabled: true,
-          emailVerified: true,
-          credentials: [{ type: "password", value: "Demo!Warehouse123", temporary: false }],
-        },
-        {
-          username: "buyer@example.com",
-          email: "buyer@example.com",
-          firstName: "Liam",
-          lastName: "O'Connor",
-          enabled: true,
-          emailVerified: true,
-          credentials: [{ type: "password", value: "Demo!Buyer123", temporary: false }],
-        },
-      ],
-    },
-    null,
-    2,
-  )}\n`;
+export function projectSlug(projectName) {
+  return (
+    projectName
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "modular-monolith"
+  );
 }
 
 /** The gateway's upstream variables: one per module, plus the shared system routes. */
@@ -111,15 +17,13 @@ function upstreamNames(mode) {
 
 export function buildDockerCompose({
   projectName,
-  runtime,
   mode = "reference",
   includeUi,
   authMode = "local-jwt",
   oidcProvider = null,
   eventBus = "in-memory",
 }) {
-  const safeSlug = projectName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "modular-monolith";
-  const webContext = "./web";
+  const safeSlug = projectSlug(projectName);
   const useLocalKeycloak = authMode === "oidc" && (oidcProvider ?? "keycloak") === "keycloak";
 
   const keycloakBlock = useLocalKeycloak
@@ -136,6 +40,7 @@ export function buildDockerCompose({
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       KC_HTTP_ENABLED: "true"
       KC_HEALTH_ENABLED: "true"
+      WEB_PORT: \${WEB_PORT:-3000}
     volumes:
       - ./infra/keycloak:/opt/keycloak/data/import:ro
     ports:
@@ -159,7 +64,7 @@ export function buildDockerCompose({
       - "127.0.0.1:\${RABBITMQ_PORT:-5672}:5672"
       - "127.0.0.1:\${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      test: ["CMD", "su-exec", "rabbitmq", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -195,7 +100,7 @@ export function buildDockerCompose({
     ? `
   web:
     build:
-      context: ${webContext}
+      context: ./web
       dockerfile: Dockerfile
       args:
         VITE_OIDC_CLIENT_ID: \${OIDC_CLIENT_ID:-modular-monolith-web}
@@ -211,7 +116,7 @@ export function buildDockerCompose({
 `
     : "";
 
-  return `name: ${safeSlug}
+  return `name: "${safeSlug}"
 
 services:
   postgres:
@@ -411,7 +316,7 @@ FORWARDED_TRUSTED_PROXIES=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 # --- Event Bus: InMemory (bounded channels in the process) or RabbitMq (durable broker) ---
 EVENTBUS_TRANSPORT=${eventBus === "rabbitmq" ? "RabbitMq" : "InMemory"}
 EVENTBUS_RABBITMQ_CONNECTION_STRING=amqp://guest:guest@rabbitmq:5672/
-EVENTBUS_CHANNEL_CAPACITY=1024
+${eventBus === "rabbitmq" ? "RABBITMQ_PORT=5672\nRABBITMQ_MANAGEMENT_PORT=15672\n" : ""}EVENTBUS_CHANNEL_CAPACITY=1024
 EVENTBUS_MAX_DELIVERY_ATTEMPTS=3
 EVENTBUS_INITIAL_RETRY_DELAY_MS=75
 # Concurrent deliveries per subscription and outbox workers per module; 1 and 1 keep strict event order.
@@ -484,7 +389,6 @@ http:
 }
 
 export function buildCiWorkflow({ runtime, includeUi, eventBus = "in-memory" }) {
-  const webDir = "web";
   // Every gate runs the full suite: the job's PostgreSQL 18 service backs the integration tests
   // (APP_TEST_DATABASE_URL; .NET starts its own with Testcontainers), and the RabbitMQ service runs
   // them over the broker when the project uses it.
@@ -520,7 +424,7 @@ export function buildCiWorkflow({ runtime, includeUi, eventBus = "in-memory" }) 
         image: rabbitmq:4.4-alpine
         ports: ["5672:5672"]
         options: >-
-          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-cmd "su-exec rabbitmq rabbitmq-diagnostics -q ping"
           --health-interval 5s --health-timeout 5s --health-retries 20`
     : "";
   const rabbitMqEnv = useRabbitMq
@@ -537,7 +441,7 @@ export function buildCiWorkflow({ runtime, includeUi, eventBus = "in-memory" }) 
           POSTGRES_DB: modular_monolith_test
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U modular_monolith -d modular_monolith_test"
+          --health-cmd "pg_isready -h 127.0.0.1 -U modular_monolith -d modular_monolith_test"
           --health-interval 3s --health-timeout 3s --health-retries 20${rabbitMqService}
     env:
       APP_TEST_DATABASE_URL: postgres://modular_monolith:modular_monolith_ci@localhost:5432/modular_monolith_test${rabbitMqEnv}
@@ -559,11 +463,11 @@ ${setupStepsByRuntime[runtime]}
         with:
           node-version: "26"
           cache: "npm"
-          cache-dependency-path: ${webDir}/package-lock.json
+          cache-dependency-path: web/package-lock.json
       - name: Build Production Web Bundle
         run: |
-          npm --prefix ${webDir} ci
-          npm --prefix ${webDir} run build
+          npm --prefix web ci
+          npm --prefix web run build
 `
     : "";
 
@@ -770,10 +674,10 @@ A new project has no administrator, and everyone who signs in starts as a Custom
 A new project has no users. Set \`FIRST_ADMIN_EMAIL\` and \`FIRST_ADMIN_PASSWORD\` in \`.env\` before you start it, and the API creates that administrator. Everyone who registers starts as a Customer, and the administrator gives them their roles. If the account is missing, look for "first administrator" in \`docker compose logs api\`.
 `;
 
-  const receivingQuickstart = mode === "reference" && includeUi ? `
+  const receivingQuickstart = mode === "reference" && includeUi && !provider ? `
 ### Receive a supplier delivery
 
-In a seeded workspace, open your account at the bottom of the sidebar and switch to **Warehouse Operator** under **Sample accounts**. From **Inventory**, open a SKU and choose **Order stock**. Order 10 units from a supplier, then open the order under **Purchase orders** and record a delivery of 4 units with its packing slip reference. The stock ledger gains 4 units and the order shows 6 outstanding. Receive the balance later or cancel the outstanding units.
+Set \`DATABASE_SEED_DEMO_DATA=true\` in \`.env\` before the first start to get a workspace with sample products and accounts. Then open your account at the bottom of the sidebar and switch to **Warehouse Operator** under **Sample accounts**. From **Inventory**, open a SKU and choose **Order stock**. Order 10 units from a supplier, then open the order under **Purchase orders** and record a delivery of 4 units with its packing slip reference. The stock ledger gains 4 units and the order shows 6 outstanding. Receive the balance later or cancel the outstanding units.
 ` : "";
 
   return `<p align="center">
@@ -794,7 +698,7 @@ ${eventBusBullet}
 ## Quickstart
 
 \`\`\`sh
-# 1. Verify compiler, architecture & SQL schema guardrails, and unit tests
+# 1. Verify compiler, architecture & SQL schema guardrails, unit and integration tests (needs Docker; --fast leaves the integration tests out)
 ./verify.sh          # Windows PowerShell: ./verify.ps1
 
 # 2. Boot PostgreSQL 18 + Monolith + Traefik v3 + Grafana OpenTelemetry${useRabbitMq ? " + RabbitMQ" : ""}${isLocalKeycloak ? " + Keycloak OIDC" : ""}${includeUi ? " + React 19 UI" : ""}

@@ -2,7 +2,7 @@ import { InventoryDb } from "../database/inventory-db.js";
 import { type Clock, AppError } from "../../../common/kernel.js";
 import { type IIntegrationEventHandler } from "../../../common/event-bus/events.js";
 import { Result } from "../../../common/domain/index.js";
-import type { StockItem, StockMovement } from "../domain/index.js";
+import type { StockMovement } from "../domain/index.js";
 import type { ShipmentDispatchedIntegrationEvent } from "../../shipments/contracts/index.js";
 
 export interface CommitDispatchedStockCommand {
@@ -31,11 +31,8 @@ export class CommitDispatchedStockCommandHandler {
       const utcNow = this.deps.clock();
       const lockedItems = await tx.getByProductIdsForUpdate(reservation.lines.map((line) => line.productId));
 
-      if (!reservation.markCommitted(utcNow)) {
-        return Result.ok();
-      }
+      reservation.markCommitted(utcNow);
 
-      const changedItems = new Set<StockItem>();
       const movements: StockMovement[] = [];
       for (const line of reservation.lines) {
         const stockItem = lockedItems.get(line.productId.toLowerCase());
@@ -45,10 +42,9 @@ export class CommitDispatchedStockCommandHandler {
               ? stockItem.dispatchReleased(line.quantity, command.shipmentNumber, utcNow)
               : stockItem.commitDispatch(line.quantity, command.shipmentNumber, utcNow),
           );
-          changedItems.add(stockItem);
         }
       }
-      await tx.saveStock([...changedItems], movements);
+      await tx.saveStock([...lockedItems.values()], movements);
 
       await tx.updateReservation(reservation);
       return Result.ok();

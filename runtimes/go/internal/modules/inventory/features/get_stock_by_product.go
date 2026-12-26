@@ -58,15 +58,7 @@ func GetStockByProductEndpoint(h *GetStockByProductHandler) http.HandlerFunc {
 			return
 		}
 		res, err := h.Handle(r.Context(), GetStockByProductQuery{ProductID: productID})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		web.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteOK(w, res, err)
 	}
 }
 

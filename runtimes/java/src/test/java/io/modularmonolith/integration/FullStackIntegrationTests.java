@@ -220,7 +220,7 @@ class FullStackIntegrationTests {
         for (JsonNode pathItem : openapi.getBody().get("paths")) {
             operations += pathItem.size();
         }
-        assertEquals(46, operations, "36 module routes + 9 system routes + the OpenAPI document");
+        assertEquals(47, operations, "37 module routes + 9 system routes + the OpenAPI document");
 
         // Dead letters: listing needs system:read, replay needs system:manage; 401 -> 403 -> 404
         assertEquals(HttpStatus.UNAUTHORIZED,
@@ -408,7 +408,11 @@ class FullStackIntegrationTests {
         assertEquals(HttpStatus.NOT_FOUND, putUser(UUID.randomUUID() + "/status", adminToken, Map.of("isActive", false)));
         assertEquals(HttpStatus.CONFLICT, putUser(adminId + "/status", adminToken, Map.of("isActive", false)));
         assertEquals(HttpStatus.CONFLICT, putUser(adminId + "/role", adminToken, Map.of("roleName", "Customer")));
+        jdbcTemplate.update("INSERT INTO users.roles (name) VALUES ('Auditor')");
+        jdbcTemplate.update("INSERT INTO users.user_roles (user_id, role_name) VALUES (?, 'Auditor')", aliceId);
         assertEquals(HttpStatus.NO_CONTENT, putUser(aliceId + "/status", adminToken, Map.of("isActive", false)));
+        assertEquals(1, jdbcTemplate.update("DELETE FROM users.user_roles WHERE role_name = 'Auditor'"));
+        jdbcTemplate.update("DELETE FROM users.roles WHERE name = 'Auditor'");
         assertEquals(HttpStatus.UNAUTHORIZED,
                 exchange("/api/users/me", HttpMethod.GET, authEntity(aliceToken, null), String.class).getStatusCode());
         assertEquals(HttpStatus.NO_CONTENT, putUser(aliceId + "/status", adminToken, Map.of("isActive", true)));
@@ -507,7 +511,6 @@ class FullStackIntegrationTests {
                         "name", "Smart PDU 30A",
                         "description", "Metered rack PDU",
                         "unitPrice", 450.00,
-                        "currency", "USD",
                         "weightGrams", 2500,
                         "publishImmediately", false)), JsonNode.class);
         assertEquals(HttpStatus.CREATED, draftResp.getStatusCode());
@@ -531,6 +534,7 @@ class FullStackIntegrationTests {
         ResponseEntity<JsonNode> byId = getForEntity("/api/catalog/products/" + productId, JsonNode.class);
         assertEquals(HttpStatus.OK, byId.getStatusCode());
         assertEquals("Draft", byId.getBody().get("status").asString());
+        assertEquals("USD", byId.getBody().get("currency").asString());
         assertEquals(HttpStatus.NOT_FOUND,
                 getForEntity("/api/catalog/products/" + UUID.randomUUID(), JsonNode.class).getStatusCode());
 
@@ -769,7 +773,9 @@ class FullStackIntegrationTests {
         // Orders queries & overview
         assertEquals(HttpStatus.OK, exchange("/api/orders?mineOnly=true&status=Confirmed&page=1&pageSize=10",
                 HttpMethod.GET, authEntity(buyerToken, null), JsonNode.class).getStatusCode());
-        assertEquals(HttpStatus.OK, exchange("/api/orders?page=bad&pageSize=bad",
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/orders?page=bad&pageSize=bad",
+                HttpMethod.GET, authEntity(adminToken, null), JsonNode.class).getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/orders?mineOnly=maybe",
                 HttpMethod.GET, authEntity(adminToken, null), JsonNode.class).getStatusCode());
         ResponseEntity<JsonNode> overview = exchange("/api/orders/overview", HttpMethod.GET,
                 authEntity(adminToken, null), JsonNode.class);
@@ -1430,8 +1436,14 @@ class FullStackIntegrationTests {
         assertEquals(HttpStatus.UNAUTHORIZED, getForEntity(route, String.class).getStatusCode());
         assertEquals(HttpStatus.FORBIDDEN, exchange(route, HttpMethod.GET, authEntity(catalog, null), String.class).getStatusCode());
         assertEquals(HttpStatus.FORBIDDEN, postForEntity(route, authEntity(catalog, payload), String.class).getStatusCode());
-        assertEquals(HttpStatus.BAD_REQUEST, postForEntity(route,
-                authEntity(warehouse, Map.of("productId", product, "quantity", 1.5, "supplier", "North")), String.class).getStatusCode());
+        for (Map<String, Object> wrongType : List.<Map<String, Object>>of(
+                Map.of("productId", product, "quantity", 1.5, "supplier", "North"),
+                Map.of("productId", product, "quantity", "5", "supplier", "North"),
+                Map.of("productId", product, "quantity", 5, "supplier", 123))) {
+            ResponseEntity<String> refused = postForEntity(route, authEntity(warehouse, wrongType), String.class);
+            assertEquals(HttpStatus.BAD_REQUEST, refused.getStatusCode());
+            assertTrue(refused.getBody().contains("Request.InvalidJson"), refused.getBody());
+        }
         assertEquals(HttpStatus.NOT_FOUND, postForEntity(route,
                 authEntity(warehouse, Map.of("productId", UUID.randomUUID(), "quantity", 3, "supplier", "North")), String.class).getStatusCode());
         ResponseEntity<JsonNode> created = postForEntity(route, authEntity(warehouse, payload), JsonNode.class);
@@ -2150,44 +2162,53 @@ class FullStackIntegrationTests {
         }
         assertEquals(0, catalogQueries.searchProducts(null, stranger, null, 1, 100).totalCount());
 
+        String orderNumber = jdbcTemplate.queryForObject(
+                "SELECT order_number FROM orders.orders WHERE id = ?", String.class, orderId);
         OrdersReadQueries ordersQueries = new OrdersReadQueries(jdbcTemplate);
         for (UUID customer : unsetAnd(customerId)) {
             for (String status : unsetAnd("Confirmed")) {
-                List<UUID> expected = jdbcTemplate.queryForList(
-                        "SELECT id FROM orders.orders WHERE (CAST(? AS uuid) IS NULL OR customer_id = ?) "
-                                + "AND (CAST(? AS text) IS NULL OR status = ?)",
-                        UUID.class, customer, customer, status, status);
-                PagedList<OrderRow> found = ordersQueries.findOrders(customer, status, 1, 100);
-                assertSamePage(expected, found.totalCount(), found.items().stream().map(OrderRow::id).toList());
-                assertTrue(expected.contains(orderId));
-                assertTrue(found.items().stream().allMatch(o -> customer == null || customer.equals(o.customerId())));
-                assertTrue(found.items().stream().allMatch(o -> status == null || status.equals(o.status())));
+                for (String search : unsetAnd(orderNumber.toLowerCase(java.util.Locale.ROOT))) {
+                    List<UUID> expected = jdbcTemplate.queryForList(
+                            "SELECT id FROM orders.orders WHERE (CAST(? AS uuid) IS NULL OR customer_id = ?) "
+                                    + "AND (CAST(? AS text) IS NULL OR status = ?) "
+                                    + "AND (CAST(? AS text) IS NULL OR order_number = upper(?))",
+                            UUID.class, customer, customer, status, status, search, search);
+                    PagedList<OrderRow> found = ordersQueries.findOrders(customer, status, search, 1, 100);
+                    assertSamePage(expected, found.totalCount(), found.items().stream().map(OrderRow::id).toList());
+                    assertTrue(expected.contains(orderId));
+                    assertTrue(found.items().stream().allMatch(o -> customer == null || customer.equals(o.customerId())));
+                    assertTrue(found.items().stream().allMatch(o -> status == null || status.equals(o.status())));
+                }
             }
             Integer orders = jdbcTemplate.queryForObject(
                     "SELECT COUNT(*)::int FROM orders.orders WHERE CAST(? AS uuid) IS NULL OR customer_id = ?",
                     Integer.class, customer, customer);
             assertEquals(orders, ordersQueries.computeOverview(customer).totalOrders());
         }
-        assertEquals(0, ordersQueries.findOrders(stranger, null, 1, 100).totalCount());
+        assertEquals(0, ordersQueries.findOrders(stranger, null, null, 1, 100).totalCount());
+        assertEquals(0, ordersQueries.findOrders(stranger, null, orderNumber, 1, 100).totalCount());
         assertEquals(0, ordersQueries.computeOverview(stranger).totalOrders());
         assertEquals(List.of(), ordersQueries.computeOverview(stranger).confirmedRevenueByCurrency());
 
         ShipmentsReadQueries shipmentsQueries = new ShipmentsReadQueries(jdbcTemplate);
         for (UUID customer : unsetAnd(customerId)) {
             for (String status : unsetAnd("Pending")) {
-                List<UUID> expected = jdbcTemplate.queryForList(
-                        "SELECT id FROM shipments.shipments WHERE (CAST(? AS uuid) IS NULL OR customer_id = ?) "
-                                + "AND (CAST(? AS text) IS NULL OR status = ?)",
-                        UUID.class, customer, customer, status, status);
-                PagedList<ShipmentRow> found = shipmentsQueries.findShipments(status, customer, 1, 100);
-                assertSamePage(expected, found.totalCount(), found.items().stream().map(ShipmentRow::id).toList());
-                assertTrue(expected.contains(shipmentId));
-                assertTrue(found.items().stream().allMatch(s -> status == null || status.equals(s.status())));
+                for (String search : unsetAnd(orderNumber.toLowerCase(java.util.Locale.ROOT))) {
+                    List<UUID> expected = jdbcTemplate.queryForList(
+                            "SELECT id FROM shipments.shipments WHERE (CAST(? AS uuid) IS NULL OR customer_id = ?) "
+                                    + "AND (CAST(? AS text) IS NULL OR status = ?) "
+                                    + "AND (CAST(? AS text) IS NULL OR order_number = upper(?))",
+                            UUID.class, customer, customer, status, status, search, search);
+                    PagedList<ShipmentRow> found = shipmentsQueries.findShipments(status, customer, search, 1, 100);
+                    assertSamePage(expected, found.totalCount(), found.items().stream().map(ShipmentRow::id).toList());
+                    assertTrue(expected.contains(shipmentId));
+                    assertTrue(found.items().stream().allMatch(s -> status == null || status.equals(s.status())));
+                }
             }
             assertEquals(shipmentId, shipmentsQueries.findShipmentById(shipmentId, customer).orElseThrow().id());
         }
-        assertEquals(0, shipmentsQueries.findShipments(null, stranger, 1, 100).totalCount());
-        assertTrue(shipmentsQueries.findShipments(null, stranger, 1, 100).items().isEmpty());
+        assertEquals(0, shipmentsQueries.findShipments(null, stranger, orderNumber, 1, 100).totalCount());
+        assertTrue(shipmentsQueries.findShipments(null, stranger, null, 1, 100).items().isEmpty());
         assertTrue(shipmentsQueries.findShipmentById(shipmentId, stranger).isEmpty());
         assertTrue(shipmentsQueries.findShipmentById(UUID.randomUUID(), null).isEmpty());
 
@@ -2208,11 +2229,27 @@ class FullStackIntegrationTests {
                     "SELECT id FROM inventory.stock_items WHERE NOT ? "
                             + "OR ((quantity_on_hand - quantity_reserved) <= reorder_threshold AND NOT is_discontinued)",
                     UUID.class, lowStockOnly);
-            PagedList<StockItemRow> page = inventoryQueries.findStockItems(lowStockOnly, PagedList.normalize(1, 100));
+            PagedList<StockItemRow> page = inventoryQueries.findStockItems(
+                    lowStockOnly, null, null, false, PagedList.normalize(1, 100));
             assertSamePage(expected, page.totalCount(), page.items().stream().map(StockItemRow::id).toList());
             assertTrue(page.items().stream().allMatch(item -> !lowStockOnly || item.isLowStock()));
         }
-        assertTrue(inventoryQueries.findStockItems(true, PagedList.normalize(1, 1)).totalCount() >= 1);
+        assertTrue(inventoryQueries.findStockItems(true, null, null, true, PagedList.normalize(1, 1)).totalCount() >= 1);
+        assertEquals(List.of(productId), inventoryQueries
+                .findStockItems(false, null, sku.toLowerCase(java.util.Locale.ROOT), false, PagedList.normalize(1, 100))
+                .items().stream()
+                .map(StockItemRow::productId)
+                .toList());
+        PagedList.Paging page = PagedList.normalize(1, 100);
+        assertEquals(inventoryQueries.findStockItems(false, null, null, false, page).totalCount(),
+                java.util.stream.Stream.of("Discontinued", "OutOfStock", "LowStock", "InStock")
+                        .mapToInt(status -> inventoryQueries.findStockItems(false, status, null, false, page).totalCount())
+                        .sum());
+        List<Boolean> low = inventoryQueries.findStockItems(false, null, null, true, page).items().stream()
+                .map(StockItemRow::isLowStock)
+                .toList();
+        assertEquals(low.stream().sorted(java.util.Comparator.reverseOrder()).toList(), low);
+        assertTrue(low.getFirst());
     }
 
     private static <T> List<T> unsetAnd(T value) {
@@ -2261,6 +2298,10 @@ class FullStackIntegrationTests {
                 postForEntity(order + "/receive", authEntity(warehouse, receipt), JsonNode.class));
         assertProblem(HttpStatus.CONFLICT, "Inventory.ProductDiscontinued",
                 postForEntity(route, authEntity(warehouse, five), JsonNode.class));
+        assertEquals(HttpStatus.NO_CONTENT,
+                postForEntity(order + "/cancel", authEntity(warehouse, null), Void.class).getStatusCode());
+        assertProblem(HttpStatus.CONFLICT, "Inventory.ProductDiscontinued",
+                postForEntity(order + "/receive", authEntity(warehouse, receipt), JsonNode.class));
 
         // Every refusal rolled back: nothing was received and the reference is still free.
         assertEquals(0, jdbcTemplate.queryForObject("SELECT received_quantity FROM inventory.purchase_orders WHERE id = ?",

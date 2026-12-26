@@ -30,8 +30,6 @@ export class InventoryDb {
 
 /** Reads and writes for one open `inventory` schema transaction. */
 export class InventoryTransaction {
-  private readonly schemaName = INVENTORY_SCHEMA;
-
   public constructor(
     private readonly tx: SchemaTransactionContext,
     private readonly wakeupSignal: OutboxWakeupSignal,
@@ -200,7 +198,7 @@ export class InventoryTransaction {
         item.updatedAtUtc,
       ],
     );
-    await insertOutboxMessages(this.tx, this.schemaName, [item], this.wakeupSignal);
+    await insertOutboxMessages(this.tx, INVENTORY_SCHEMA, [item], this.wakeupSignal);
   }
 
   public async updateStockItem(item: StockItem): Promise<void> {
@@ -221,7 +219,7 @@ export class InventoryTransaction {
         item.updatedAtUtc,
       ],
     );
-    await insertOutboxMessages(this.tx, this.schemaName, [item], this.wakeupSignal);
+    await insertOutboxMessages(this.tx, INVENTORY_SCHEMA, [item], this.wakeupSignal);
   }
 
   /**
@@ -271,7 +269,7 @@ export class InventoryTransaction {
         movements.map((m) => m.occurredAtUtc),
       ],
     );
-    await insertOutboxMessages(this.tx, this.schemaName, items, this.wakeupSignal);
+    await insertOutboxMessages(this.tx, INVENTORY_SCHEMA, items, this.wakeupSignal);
   }
 
   public async insertMovement(movement: StockMovement): Promise<void> {
@@ -332,7 +330,7 @@ export class InventoryTransaction {
       );
     }
 
-    await insertOutboxMessages(this.tx, this.schemaName, [reservation], this.wakeupSignal);
+    await insertOutboxMessages(this.tx, INVENTORY_SCHEMA, [reservation], this.wakeupSignal);
   }
 
   public async updateReservation(reservation: StockReservation): Promise<void> {
@@ -344,7 +342,7 @@ export class InventoryTransaction {
        WHERE id = $1::uuid`,
       [reservation.id, reservation.status, reservation.rejectionReason, reservation.updatedAtUtc],
     );
-    await insertOutboxMessages(this.tx, this.schemaName, [reservation], this.wakeupSignal);
+    await insertOutboxMessages(this.tx, INVENTORY_SCHEMA, [reservation], this.wakeupSignal);
   }
 
   private mapStockItem(row: StockItemDbRow): StockItem {

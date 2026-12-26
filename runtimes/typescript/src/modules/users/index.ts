@@ -2,14 +2,13 @@ import { UsersDb } from "./database/users-db.js";
 import { Hono, type MiddlewareHandler } from "hono";
 import type { InMemoryCacheService } from "../../common/auth/cache.js";
 import type { Clock, DomainEventHandler } from "../../common/kernel.js";
-import type { DbQueryExecutor } from "../../common/database.js";
+import type { DbQueryExecutor, PgPool } from "../../common/database.js";
 import type { IEventBus } from "../../common/event-bus/events.js";
 import type { IPermissionService } from "../../common/auth/auth.js";
 import type { HmacJwtProvider } from "../../common/auth/jwt.js";
 import type { Argon2idPasswordHasher } from "../../common/auth/crypto.js";
 import { ModuleOutboxProcessor, type OutboxActivityTracker, type OutboxOptions, OutboxSerializerRegistry, OutboxWakeupSignal } from "../../common/outbox/outbox.js";
 import { type ModuleSchemaRegistry } from "../../common/migration.js";
-import { type PgPool } from "../../common/database.js";
 import type { AppHttpEnv } from "../../common/web/api-results.js";
 import { type RegisterUserCommand, RegisterUserCommandHandler, createUserRegisteredDomainEventHandler, registerRegisterUserEndpoint } from "./features/register-user.js";
 import { ChangeUserRoleCommandHandler, registerChangeUserRoleEndpoint } from "./features/change-user-role.js";
@@ -34,7 +33,6 @@ export interface UsersModuleRegistration {
   readonly router: Hono<AppHttpEnv>;
   readonly outboxProcessor: ModuleOutboxProcessor;
   readonly permissionService: IPermissionService;
-  readonly registerUserHandler: RegisterUserCommandHandler;
   /** Seeder-only: registers an account with a named role. Not reachable over HTTP. */
   seedUserWithRole(command: RegisterUserCommand, roleName: string): Promise<Result<string>>;
   /**
@@ -140,23 +138,21 @@ export function registerUsersModule(deps: {
     options: deps.outboxOptions,
   });
 
-  const router = createUsersRouter({
-    isOidcMode: deps.isOidcMode,
-    registerUserHandler,
-    loginUserHandler,
-    getUserHandler,
-    getUsersHandler,
-    updateProfileHandler,
-    changeRoleHandler,
-    changeStatusHandler,
-    authRateLimit: deps.authRateLimit,
-  });
+  const router = new Hono<AppHttpEnv>();
+  router.use("/api/users/register", deps.authRateLimit);
+  router.use("/api/users/login", deps.authRateLimit);
+  registerRegisterUserEndpoint(router, { isOidcMode: deps.isOidcMode, registerUserHandler });
+  registerLoginUserEndpoint(router, { isOidcMode: deps.isOidcMode, loginUserHandler });
+  registerGetCurrentUserEndpoint(router, { getUserHandler });
+  registerGetUsersEndpoint(router, { getUsersHandler });
+  registerUpdateUserProfileEndpoint(router, { updateProfileHandler });
+  registerChangeUserRoleEndpoint(router, { changeRoleHandler });
+  registerChangeUserStatusEndpoint(router, { changeStatusHandler });
 
   return {
     router,
     outboxProcessor,
     permissionService,
-    registerUserHandler,
     seedUserWithRole: async (command, roleName) => {
       const role = Role.fromName(roleName);
       if (!role) {
@@ -196,32 +192,4 @@ export function createUsersOutboxSerializer(): OutboxSerializerRegistry {
     lastName: String(raw["lastName"]),
   }));
   return serializer;
-}
-
-export interface UsersEndpointsDeps {
-  readonly isOidcMode: boolean;
-  readonly registerUserHandler: RegisterUserCommandHandler;
-  readonly loginUserHandler: LoginUserCommandHandler;
-  readonly getUserHandler: GetUserQueryHandler;
-  readonly getUsersHandler: GetUsersQueryHandler;
-  readonly updateProfileHandler: UpdateUserProfileCommandHandler;
-  readonly changeRoleHandler: ChangeUserRoleCommandHandler;
-  readonly changeStatusHandler: ChangeUserStatusCommandHandler;
-  readonly authRateLimit: MiddlewareHandler<AppHttpEnv>;
-}
-
-export function createUsersRouter(deps: UsersEndpointsDeps): Hono<AppHttpEnv> {
-  const router = new Hono<AppHttpEnv>();
-
-  router.use("/api/users/register", deps.authRateLimit);
-  router.use("/api/users/login", deps.authRateLimit);
-  registerRegisterUserEndpoint(router, deps);
-  registerLoginUserEndpoint(router, deps);
-  registerGetCurrentUserEndpoint(router, deps);
-  registerGetUsersEndpoint(router, deps);
-  registerUpdateUserProfileEndpoint(router, deps);
-  registerChangeUserRoleEndpoint(router, deps);
-  registerChangeUserStatusEndpoint(router, deps);
-
-  return router;
 }

@@ -1,12 +1,15 @@
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::in_memory::IN_MEMORY_TRANSPORT;
 use super::{RawIntegrationEvent, Subscription};
 use crate::domain::iso_utc;
 use crate::metrics::{
@@ -15,6 +18,11 @@ use crate::metrics::{
 use crate::telemetry::{
     unix_time_nanos, with_trace_parent, RecordedSpan, SpanKind, SpanSink, W3cTraceContext,
 };
+
+/// How many deliveries per consumer must be dead-lettered in a row before a subscription counts as
+/// failing. Under load that takes about 4.5 seconds with the default retries, so a short outage is
+/// still waited out.
+const FAIL_FAST_AFTER: u64 = 20;
 
 #[derive(Debug, Clone)]
 pub struct EventBusOptions {
@@ -66,6 +74,22 @@ pub struct SubscriptionDispatcher {
     published: AtomicU64,
 }
 
+/// Counts one delivery as in flight until dropped, also when the caller gives up on it.
+struct InFlight<'a>(&'a AtomicUsize);
+
+impl<'a> InFlight<'a> {
+    fn enter(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl SubscriptionDispatcher {
     pub fn new(options: EventBusOptions, span_sink: Option<SpanSink>) -> Self {
         Self {
@@ -110,12 +134,23 @@ impl SubscriptionDispatcher {
         event: RawIntegrationEvent,
         transport: &str,
     ) -> Result<(), String> {
-        self.in_flight.fetch_add(1, Ordering::SeqCst);
-        let delivered = self
-            .deliver_with_retry(subscription, &event, transport)
-            .await;
-        self.in_flight.fetch_sub(1, Ordering::SeqCst);
-        delivered
+        let _in_flight = InFlight::enter(&self.in_flight);
+        self.deliver_with_retry(subscription, &event, transport)
+            .await
+    }
+
+    /// How often a delivery is tried. The in-memory bus keeps the publisher, and so the event's other
+    /// subscribers, waiting while a delivery is retried. A subscription that fails every event
+    /// therefore gets one attempt per delivery until one succeeds; the outbox delivers the event again
+    /// later. With RabbitMQ nobody waits for the handler, so it always gets every attempt.
+    fn attempts_for(&self, sub: &Subscription, transport: &str) -> u32 {
+        let failing_from = FAIL_FAST_AFTER * self.options.consumer_concurrency.max(1) as u64;
+        if transport == IN_MEMORY_TRANSPORT
+            && sub.failed_in_a_row.load(Ordering::SeqCst) >= failing_from
+        {
+            return 1;
+        }
+        self.options.max_delivery_attempts.max(1)
     }
 
     async fn deliver_with_retry(
@@ -124,7 +159,7 @@ impl SubscriptionDispatcher {
         event: &RawIntegrationEvent,
         transport: &str,
     ) -> Result<(), String> {
-        let max_attempts = self.options.max_delivery_attempts.max(1);
+        let max_attempts = self.attempts_for(sub, transport);
         let mut attempt = 1;
         loop {
             let parent = event
@@ -134,8 +169,12 @@ impl SubscriptionDispatcher {
                 .unwrap_or_else(W3cTraceContext::generate_root);
             let (ctx, parent_span_id) = parent.child_span();
             let start_ns = unix_time_nanos();
-            let result =
-                with_trace_parent(Some(ctx.to_traceparent()), (sub.handler)(event.clone())).await;
+            // A panic counts as a failed attempt, so it cannot end the consumer.
+            let handling = async { (sub.handler)(event.clone()).await };
+            let result = AssertUnwindSafe(with_trace_parent(Some(ctx.to_traceparent()), handling))
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| Err("The subscription handler panicked.".into()));
             if let Some(sink) = &self.span_sink {
                 sink.record_span(RecordedSpan {
                     trace_id: ctx.trace_id,
@@ -158,6 +197,7 @@ impl SubscriptionDispatcher {
 
             match result {
                 Ok(()) => {
+                    sub.failed_in_a_row.store(0, Ordering::SeqCst);
                     sub.delivered.fetch_add(1, Ordering::SeqCst);
                     Self::count(EVENT_BUS_DELIVERED, sub);
                     if let Ok(mut letters) = self.dead_letters.lock() {
@@ -184,6 +224,7 @@ impl SubscriptionDispatcher {
                     attempt += 1;
                 }
                 Err(error) => {
+                    sub.failed_in_a_row.fetch_add(1, Ordering::SeqCst);
                     sub.dead_lettered.fetch_add(1, Ordering::SeqCst);
                     Self::count(EVENT_BUS_DEAD_LETTERED, sub);
                     tracing::error!(
@@ -258,5 +299,69 @@ impl SubscriptionDispatcher {
                 .map(|entry| (Arc::clone(&entry.subscription), entry.event.clone()))
         })?;
         Some(self.deliver(&subscription, event, transport).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event_bus::{IntegrationEvent, Subscriptions};
+
+    #[derive(Serialize, Deserialize)]
+    struct Shipped;
+
+    impl IntegrationEvent for Shipped {
+        const EVENT_TYPE_NAME: &'static str = "ShippedIntegrationEvent";
+        fn event_id(&self) -> Uuid {
+            Uuid::nil()
+        }
+        fn occurred_on_utc(&self) -> DateTime<Utc> {
+            DateTime::UNIX_EPOCH
+        }
+    }
+
+    fn event() -> RawIntegrationEvent {
+        RawIntegrationEvent {
+            id: Uuid::now_v7(),
+            event_type_name: Shipped::EVENT_TYPE_NAME.into(),
+            topic_name: "shipped".into(),
+            occurred_on_utc: DateTime::UNIX_EPOCH,
+            payload: serde_json::Value::Null,
+            trace_parent: None,
+        }
+    }
+
+    fn dispatcher() -> SubscriptionDispatcher {
+        let options = EventBusOptions {
+            max_delivery_attempts: 2,
+            initial_retry_delay_ms: 1,
+            ..EventBusOptions::default()
+        };
+        SubscriptionDispatcher::new(options, None)
+    }
+
+    #[tokio::test]
+    async fn a_panicking_handler_is_retried_and_dead_lettered() {
+        let subscriptions = Subscriptions::default();
+        subscriptions
+            .subscribe::<Shipped, _, _>("panics", "Panics", |_| async { panic!("handler bug") });
+        let dispatcher = dispatcher();
+        let subscription = subscriptions.freeze().remove(0);
+        let result = dispatcher.deliver(&subscription, event(), "test").await;
+        assert!(result.unwrap_err().contains("panicked"));
+        assert_eq!(dispatcher.dead_letters()[0].attempts, 2);
+        assert_eq!(dispatcher.in_flight(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_delivery_is_no_longer_in_flight() {
+        let subscriptions = Subscriptions::default();
+        subscriptions.subscribe::<Shipped, _, _>("hangs", "Hangs", |_| std::future::pending());
+        let dispatcher = dispatcher();
+        let subscription = subscriptions.freeze().remove(0);
+        let delivery = dispatcher.deliver(&subscription, event(), "test");
+        let abandoned = tokio::time::timeout(Duration::from_millis(5), delivery).await;
+        assert!(abandoned.is_err());
+        assert_eq!(dispatcher.in_flight(), 0);
     }
 }

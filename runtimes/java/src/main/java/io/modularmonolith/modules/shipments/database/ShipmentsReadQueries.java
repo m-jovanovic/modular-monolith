@@ -2,6 +2,7 @@ package io.modularmonolith.modules.shipments.database;
 
 import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.SqlFilters;
+import io.modularmonolith.common.TableScans;
 import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -54,13 +55,16 @@ public final class ShipmentsReadQueries {
 
     private static final String HEAD_COLUMNS = "s.id, s.shipment_number, s.order_id, s.order_number, s.recipient_name, s.shipping_street, s.shipping_city, s.shipping_country, s.shipping_postal_code, s.status, s.carrier, s.tracking_code, s.created_at_utc, s.dispatched_at_utc, s.delivered_at_utc";
 
-    public PagedList<ShipmentRow> findShipments(String status, UUID customerId, int page, int pageSize) {
+    public PagedList<ShipmentRow> findShipments(String status, UUID customerId, String search, int page, int pageSize) {
         SqlFilters filters = new SqlFilters();
         if (customerId != null) {
             filters.and("customer_id = ?", customerId);
         }
         if (status != null) {
             filters.and("status = ?", status);
+        }
+        if (search != null) {
+            filters.and("(order_number || ' ' || shipment_number || ' ' || recipient_name) COLLATE pg_c_utf8 ILIKE ?", "%" + search + "%");
         }
         String where = filters.where();
 
@@ -74,20 +78,42 @@ public final class ShipmentsReadQueries {
         System.arraycopy(whereArgs, 0, args, whereArgs.length, whereArgs.length);
         args[args.length - 2] = pageSize;
         args[args.length - 1] = (long) (page - 1) * pageSize;
-        jdbc.query(
-                "SELECT t.total_count, " + HEAD_COLUMNS + ", i.* "
-                        + "FROM (SELECT COUNT(*)::int AS total_count FROM shipments.shipments" + where + ") t "
-                        + "LEFT JOIN (SELECT * FROM shipments.shipments" + where
-                        + " ORDER BY created_at_utc DESC, id DESC LIMIT ? OFFSET ?) s ON true"
-                        + ITEMS_LATERAL
-                        + " ORDER BY s.created_at_utc DESC, s.id DESC",
+        String sql = "SELECT t.total_count, " + HEAD_COLUMNS + ", i.* "
+                + "FROM (SELECT COUNT(*)::int AS total_count FROM shipments.shipments" + where + ") t "
+                + "LEFT JOIN (SELECT * FROM shipments.shipments" + where
+                + " ORDER BY created_at_utc DESC, id DESC LIMIT ? OFFSET ?) s ON true";
+        if (search != null) {
+            // No index serves a search, so it reads every row that the other filters leave. It does that once, for the
+            // count and the page together. A page query of its own would walk the rows newest first until the page is
+            // full, which is much slower than a parallel scan when few rows match.
+            sql = """
+                    SELECT t.total_count, %s, i.*
+                    FROM (
+                        SELECT COUNT(*)::int AS total_count, array_agg(id ORDER BY created_at_utc DESC, id DESC) AS ids
+                        FROM shipments.shipments%s
+                    ) t
+                    LEFT JOIN LATERAL (
+                        SELECT * FROM shipments.shipments WHERE id = ANY(ARRAY(SELECT unnest(t.ids) LIMIT ? OFFSET ?))
+                    ) s ON true""".formatted(HEAD_COLUMNS, where);
+            args = filters.args(pageSize, (long) (page - 1) * pageSize);
+        }
+        String statement = sql + ITEMS_LATERAL
+                + " ORDER BY s.created_at_utc DESC, s.id DESC";
+        Object[] values = args;
+        Runnable read = () -> jdbc.query(
+                statement,
                 (ResultSet rs) -> {
                     totalCount[0] = rs.getInt("total_count");
                     if (rs.getObject("id") != null) {
                         shipments.add(toRow(mapHead(rs), mapItems(rs)));
                     }
                 },
-                args);
+                values);
+        if (search != null && customerId == null) {
+            TableScans.run(read);
+        } else {
+            read.run();
+        }
         return PagedList.of(shipments, page, pageSize, totalCount[0]);
     }
     public Optional<ShipmentRow> findShipmentById(UUID shipmentId, UUID customerId) {

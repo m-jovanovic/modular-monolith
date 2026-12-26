@@ -19,6 +19,7 @@ use axum::response::Response;
 use axum::Json;
 use chrono::DateTime;
 use chrono::Utc;
+use modular_monolith_common::domain::AppError;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::event_bus::publish_integration_event;
 use modular_monolith_common::event_bus::EventBus;
@@ -30,12 +31,10 @@ use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiJson;
 use modular_monolith_common::web::AuthOutcome;
 use serde::Deserialize;
-use std::collections::hash_map::Entry;
-use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaceOrderLineRequest {
     #[serde(default)]
@@ -165,17 +164,13 @@ impl PlaceOrderHandler {
         // Consolidate duplicate product_id lines while preserving request order. The line cap and
         // the per-line quantity cap keep the merged quantity far inside i32.
         let mut consolidated: Vec<PlaceOrderLineRequest> = Vec::with_capacity(cmd.items.len());
-        let mut index_by_product: HashMap<Uuid, usize> = HashMap::with_capacity(cmd.items.len());
         for item in &cmd.items {
-            match index_by_product.entry(item.product_id) {
-                Entry::Occupied(index) => consolidated[*index.get()].quantity += item.quantity,
-                Entry::Vacant(slot) => {
-                    slot.insert(consolidated.len());
-                    consolidated.push(PlaceOrderLineRequest {
-                        product_id: item.product_id,
-                        quantity: item.quantity,
-                    });
-                }
+            match consolidated
+                .iter_mut()
+                .find(|line| line.product_id == item.product_id)
+            {
+                Some(line) => line.quantity += item.quantity,
+                None => consolidated.push(item.clone()),
             }
         }
 
@@ -295,8 +290,39 @@ pub(crate) struct PlaceOrderRequest {
     shipping_country: String,
     #[serde(default, deserialize_with = "null_as_empty")]
     shipping_postal_code: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_lines_as_empty")]
     items: Vec<PlaceOrderLineRequest>,
+}
+
+/// A `null` list has no lines and a `null` line has no values, so both reach the item validation.
+fn null_lines_as_empty<'de, D>(deserializer: D) -> Result<Vec<PlaceOrderLineRequest>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let lines = Option::<Vec<Option<PlaceOrderLineRequest>>>::deserialize(deserializer)?;
+    Ok(lines
+        .unwrap_or_default()
+        .into_iter()
+        .map(Option::unwrap_or_default)
+        .collect())
+}
+
+/// The `Idempotency-Key` header, which may hold any UTF-8 text. An unreadable key is refused: ignoring
+/// it would let a retry place a second order.
+fn idempotency_key(headers: &HeaderMap) -> AppResult<Option<String>> {
+    headers
+        .get("Idempotency-Key")
+        .map(|value| {
+            std::str::from_utf8(value.as_bytes())
+                .map(str::to_string)
+                .map_err(|_| {
+                    AppError::single_validation(
+                        "IdempotencyKey.InvalidFormat",
+                        "'IdempotencyKey' must be valid UTF-8 text.",
+                    )
+                })
+        })
+        .transpose()
 }
 
 pub(crate) async fn place_order(
@@ -304,13 +330,11 @@ pub(crate) async fn place_order(
     auth: Option<Extension<AuthOutcome>>,
     headers: HeaderMap,
     ApiJson(req): ApiJson<PlaceOrderRequest>,
-) -> Response {
-    let principal = match require_permission(auth.as_ref().map(|e| &e.0), PERM_CREATE_ORDERS) {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
+) -> Result<Response, Response> {
+    let principal = require_permission(auth.as_ref().map(|e| &e.0), PERM_CREATE_ORDERS)?;
+    let idempotency_key = idempotency_key(&headers).map_err(api_problem)?;
 
-    match PlaceOrderHandler::handle(
+    let order_id = PlaceOrderHandler::handle(
         &module.db,
         module.catalog_public_api.as_ref(),
         &module.clock,
@@ -323,22 +347,17 @@ pub(crate) async fn place_order(
             shipping_country: req.shipping_country,
             shipping_postal_code: req.shipping_postal_code,
             items: req.items,
-            idempotency_key: headers
-                .get("Idempotency-Key")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string),
+            idempotency_key,
         },
     )
     .await
-    {
-        Ok(order_id) => (
-            StatusCode::CREATED,
-            [(header::LOCATION, format!("/api/orders/{order_id}"))],
-            Json(serde_json::json!({ "orderId": order_id })),
-        )
-            .into_response(),
-        Err(err) => api_problem(err),
-    }
+    .map_err(api_problem)?;
+    Ok((
+        StatusCode::CREATED,
+        [(header::LOCATION, format!("/api/orders/{order_id}"))],
+        Json(serde_json::json!({ "orderId": order_id })),
+    )
+        .into_response())
 }
 
 #[cfg(test)]
@@ -348,6 +367,32 @@ mod tests {
     use modular_monolith_common::database::OutboxWakeupSignal;
     use modular_monolith_common::domain::ErrorType;
     use std::collections::HashMap;
+
+    #[test]
+    fn null_items_and_null_lines_reach_the_item_validation() {
+        let parse = |json: &str| serde_json::from_str::<PlaceOrderRequest>(json).expect("readable");
+        assert!(parse(r#"{"items":null}"#).items.is_empty());
+        let lines = parse(r#"{"items":[null]}"#).items;
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].product_id.is_nil());
+    }
+
+    #[test]
+    fn idempotency_key_header_keeps_utf8_and_refuses_other_bytes() {
+        let headers = |value: &[u8]| {
+            HeaderMap::from_iter([(
+                header::HeaderName::from_static("idempotency-key"),
+                header::HeaderValue::from_bytes(value).expect("header value"),
+            )])
+        };
+        assert_eq!(idempotency_key(&HeaderMap::new()).unwrap(), None);
+        assert_eq!(
+            idempotency_key(&headers("clé-1".as_bytes())).unwrap(),
+            Some("clé-1".to_string())
+        );
+        let error = idempotency_key(&headers(b"cl\xe9")).expect_err("not UTF-8");
+        assert_eq!(error.error_type, ErrorType::Validation);
+    }
 
     struct UnusedCatalog;
 

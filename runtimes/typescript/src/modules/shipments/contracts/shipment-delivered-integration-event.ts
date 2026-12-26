@@ -8,21 +8,6 @@ export interface ShipmentDeliveredIntegrationEvent extends IIntegrationEvent {
   readonly deliveredAtUtc: Date;
 }
 
-export function createShipmentDeliveredIntegrationEvent(params: {
-  id: string;
-  occurredOnUtc: Date;
-  shipmentId: string;
-  shipmentNumber: string;
-  orderId: string;
-  deliveredAtUtc: Date;
-}): ShipmentDeliveredIntegrationEvent {
-  return {
-    id: params.id,
-    eventTypeName: "ShipmentDeliveredIntegrationEvent",
-    occurredOnUtc: params.occurredOnUtc,
-    shipmentId: params.shipmentId,
-    shipmentNumber: params.shipmentNumber,
-    orderId: params.orderId,
-    deliveredAtUtc: params.deliveredAtUtc,
-  };
+export function createShipmentDeliveredIntegrationEvent(params: Omit<ShipmentDeliveredIntegrationEvent, "eventTypeName">): ShipmentDeliveredIntegrationEvent {
+  return { ...params, eventTypeName: "ShipmentDeliveredIntegrationEvent" };
 }

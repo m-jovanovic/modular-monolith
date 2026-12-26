@@ -21,15 +21,7 @@ function hydrateUserFromRows(rows: readonly UserDbRow[]): User | null {
 }
 
 function hydrateUser(row: Omit<UserDbRow, "role_name">, roleNames: readonly (string | null)[]): User {
-  const roles: Role[] = [];
-  for (const name of roleNames) {
-    if (name) {
-      const parsed = Role.fromName(name);
-      if (parsed && !roles.some((x) => x.name === parsed.name)) {
-        roles.push(parsed);
-      }
-    }
-  }
+  const roles = roleNames.map((name) => (name ? Role.fromName(name) : null)).filter((role) => role !== null);
   return User.rehydrate({
     id: row.id,
     email: row.email,
@@ -74,6 +66,19 @@ export class UsersDb {
     return hydrateUserFromRows(res.rows);
   }
 
+  /** Tells whether any active user has the Admin role. */
+  public async adminExists(): Promise<boolean> {
+    const res = await this.pool.query(
+      `SELECT 1
+       FROM users.user_roles ur
+       JOIN users.users u ON u.id = ur.user_id
+       WHERE ur.role_name = $1 AND u.is_active = TRUE
+       LIMIT 1`,
+      [Role.Admin.name],
+    );
+    return Boolean(res.rowCount && res.rowCount > 0);
+  }
+
   public async findUserIdByIdentity(identityId: string): Promise<string | null> {
     const result = await this.pool.query<{ id: string }>(
       "SELECT id FROM users.users WHERE identity_id = $1", [identityId],
@@ -84,8 +89,6 @@ export class UsersDb {
 
 /** Reads and writes for one open `users` schema transaction. */
 export class UsersTransaction {
-  private readonly schemaName = USERS_SCHEMA;
-
   public constructor(
     private readonly tx: SchemaTransactionContext,
     private readonly wakeupSignal: OutboxWakeupSignal,
@@ -122,19 +125,6 @@ export class UsersTransaction {
     return Boolean(res.rowCount && res.rowCount > 0);
   }
 
-  /** Tells whether any active user has the Admin role. */
-  public async adminExists(): Promise<boolean> {
-    const res = await this.tx.client.query(
-      `SELECT 1
-       FROM users.user_roles ur
-       JOIN users.users u ON u.id = ur.user_id
-       WHERE ur.role_name = $1 AND u.is_active = TRUE
-       LIMIT 1`,
-      [Role.Admin.name],
-    );
-    return Boolean(res.rowCount && res.rowCount > 0);
-  }
-
   /**
    * Locks every active administrator until the transaction ends and tells whether one besides `userId` remains.
    * Call it before `getUser`: every caller then takes the row locks in the same order, and two administrators who
@@ -154,9 +144,7 @@ export class UsersTransaction {
   }
 
   public async insertUser(user: User): Promise<void> {
-    const activeTx = this.tx;
-
-    await activeTx.client.query(
+    await this.tx.client.query(
       `INSERT INTO users.users (id, email, first_name, last_name, password_hash, identity_id, is_active, created_at_utc)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [
@@ -171,14 +159,9 @@ export class UsersTransaction {
       ],
     );
 
-    for (const role of user.roles) {
-      await activeTx.client.query(
-        "INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, $2)",
-        [user.id, role.name],
-      );
-    }
+    await this.insertRoles(user);
 
-    await insertOutboxMessages(activeTx, this.schemaName, [user], this.wakeupSignal);
+    await insertOutboxMessages(this.tx, USERS_SCHEMA, [user], this.wakeupSignal);
   }
 
   /** Writes only the names and the profile event: a concurrent role change is never overwritten. */
@@ -188,7 +171,7 @@ export class UsersTransaction {
       [user.id, user.firstName, user.lastName],
     );
 
-    await insertOutboxMessages(this.tx, this.schemaName, [user], this.wakeupSignal);
+    await insertOutboxMessages(this.tx, USERS_SCHEMA, [user], this.wakeupSignal);
   }
 
   /** Writes only whether the user is active. */
@@ -198,13 +181,14 @@ export class UsersTransaction {
 
   /** Rewrites only the user's roles; the user row itself is left untouched. */
   public async replaceRoles(user: User): Promise<void> {
-    const activeTx = this.tx;
-    await activeTx.client.query("DELETE FROM users.user_roles WHERE user_id = $1::uuid", [user.id]);
-    for (const role of user.roles) {
-      await activeTx.client.query(
-        "INSERT INTO users.user_roles (user_id, role_name) VALUES ($1, $2)",
-        [user.id, role.name],
-      );
-    }
+    await this.tx.client.query("DELETE FROM users.user_roles WHERE user_id = $1::uuid", [user.id]);
+    await this.insertRoles(user);
+  }
+
+  private async insertRoles(user: User): Promise<void> {
+    await this.tx.client.query(
+      "INSERT INTO users.user_roles (user_id, role_name) SELECT $1::uuid, unnest($2::varchar[])",
+      [user.id, user.roles.map((role) => role.name)],
+    );
   }
 }

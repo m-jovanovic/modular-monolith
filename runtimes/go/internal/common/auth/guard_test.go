@@ -198,6 +198,35 @@ func TestGuardAuthRBACAndOIDCJIT(t *testing.T) {
 	}
 }
 
+func TestGuardIdentifyKeepsAPublicEndpointPublic(t *testing.T) {
+	known := domain.Success(UserPermissions{UserID: uuid.New(), Permissions: map[string]struct{}{"inventory:modify": {}}})
+	for name, c := range map[string]struct {
+		header     string
+		verifier   stubVerifier
+		service    *stubPermSvc
+		wantCode   int
+		identified bool
+	}{
+		"no token":      {"", stubVerifier{}, &stubPermSvc{getRes: known}, http.StatusOK, false},
+		"invalid token": {"Bearer x", stubVerifier{err: errors.New("expired")}, &stubPermSvc{getRes: known}, http.StatusOK, false},
+		"valid token":   {"Bearer x", stubVerifier{claims: TokenClaims{IdentityID: "id"}}, &stubPermSvc{getRes: known}, http.StatusOK, true},
+		"failed lookup": {"Bearer x", stubVerifier{claims: TokenClaims{IdentityID: "id"}}, &stubPermSvc{getErr: errors.New("db down")}, http.StatusInternalServerError, false},
+	} {
+		identified := false
+		handler := newStubGuard(c.verifier, c.service, NewCache(), false).Identify(func(_ http.ResponseWriter, r *http.Request) {
+			principal, _ := PrincipalFromContext(r.Context())
+			identified = principal.HasPermission("inventory:modify")
+		})
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Authorization", c.header)
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		if rec.Code != c.wantCode || identified != c.identified {
+			t.Fatalf("%s: expected %d and identified=%v, got %d and %v", name, c.wantCode, c.identified, rec.Code, identified)
+		}
+	}
+}
+
 func TestGuardFirstAdministratorIsOrdinaryOnceThereIsAnAdministrator(t *testing.T) {
 	status := func(svc *stubPermSvc) int {
 		claims := TokenClaims{IdentityID: "oidc-1", Email: "owner@example.com", IsOIDC: true, FirstAdmin: true}

@@ -15,9 +15,9 @@ import {
   buildDotnetRootVerifyPs1,
   buildDotnetRootVerifySh,
   buildEnvExample,
-  buildKeycloakRealmJson,
   buildProjectReadme,
   buildSkeletonTraefikRoutes,
+  projectSlug,
 } from "./templates.mjs";
 
 const DEFAULT_REPO = "m-jovanovic/modular-monolith";
@@ -57,35 +57,6 @@ function promoteSingleRuntimeDockerfile(rawDockerfile, runtime) {
     default:
       return rawDockerfile;
   }
-}
-
-function rewriteSkillPaths(dir, rewrite) {
-  if (!fs.existsSync(dir)) return;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      rewriteSkillPaths(full, rewrite);
-    } else if (entry.name.endsWith(".md")) {
-      const text = fs.readFileSync(full, "utf8");
-      const next = rewrite(text);
-      if (next !== text) fs.writeFileSync(full, next, "utf8");
-    }
-  }
-}
-
-function buildDotnetReferenceSlnx() {
-  return `<Solution>
-  <Folder Name="/src/">
-    <Project Path="src/Api/ModularMonolith.Api.csproj" />
-    <Project Path="src/Common/ModularMonolith.Common/ModularMonolith.Common.csproj" />
-  </Folder>
-  <Folder Name="/Tests/">
-    <Project Path="tests/ModularMonolith.ArchitectureTests/ModularMonolith.ArchitectureTests.csproj" />
-    <Project Path="tests/ModularMonolith.UnitTests/ModularMonolith.UnitTests.csproj" />
-    <Project Path="tests/ModularMonolith.IntegrationTests/ModularMonolith.IntegrationTests.csproj" />
-  </Folder>
-</Solution>
-`;
 }
 
 function buildDockerignore(runtime) {
@@ -146,15 +117,6 @@ Thumbs.db
 `;
 }
 
-export function projectSlug(projectName) {
-  return (
-    projectName
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "modular-monolith"
-  );
-}
-
 function walkFiles(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (entry.name === "node_modules" || entry.name === ".git" || entry.name === "target") continue;
@@ -191,6 +153,8 @@ function takeOwnershipOfSchemaFiles(root) {
   }
 }
 
+const escapeXml = (text) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
 /** Gives the generated project the chosen name instead of the template's package and module names. */
 function applyProjectIdentity(root, runtime, projectName) {
   const slug = projectSlug(projectName);
@@ -217,7 +181,7 @@ function applyProjectIdentity(root, runtime, projectName) {
       break;
     case "java":
       replaceInFile(path.join(root, "pom.xml"), "<artifactId>modular-monolith</artifactId>", `<artifactId>${slug}</artifactId>`);
-      replaceInFile(path.join(root, "pom.xml"), "<name>Modular Monolith (Java 27)</name>", `<name>${projectName}</name>`);
+      replaceInFile(path.join(root, "pom.xml"), "<name>Modular Monolith (Java 27)</name>", `<name>${escapeXml(projectName)}</name>`);
       break;
     default:
       // .NET and Rust keep their solution/crate names; the project name appears in compose, docs and telemetry.
@@ -254,6 +218,9 @@ export async function scaffoldProject({
   }
   if (mode !== "reference" && mode !== "skeleton") {
     throw new Error(`Unknown mode '${mode}'. Expected 'reference' or 'skeleton'.`);
+  }
+  if (mode === "skeleton" && includeUi) {
+    throw new Error("The operations UI needs mode 'reference': its pages are for the commerce modules that 'skeleton' removes.");
   }
   if (!EVENT_BUS_IDS.includes(eventBus)) {
     throw new Error(`Unknown event bus '${eventBus}'. Expected one of: ${EVENT_BUS_IDS.join(", ")}.`);
@@ -313,7 +280,7 @@ export async function scaffoldProject({
         [dotnetSource, path.join(".config", "dotnet-tools.json")],
         [dotnetSource, "Directory.Build.props"],
         [dotnetSource, "Directory.Packages.props"],
-        [dotnetSource, path.join(".config", "dotnet-tools.json")],
+        [dotnetSource, "ModularMonolith.slnx"],
         [sourceRoot, ".editorconfig"],
       ]) {
         const src = path.join(base, topFile);
@@ -338,7 +305,12 @@ export async function scaffoldProject({
         promoteSingleRuntimeDockerfile(dotnetDockerfile, "dotnet"),
         "utf8",
       );
-      fs.writeFileSync(path.join(absTarget, "ModularMonolith.slnx"), buildDotnetReferenceSlnx(), "utf8");
+      // The conformance suite compares the six runtimes, so it stays in the template.
+      replaceInFile(
+        path.join(absTarget, "ModularMonolith.slnx"),
+        '    <Project Path="../../tests/ModularMonolith.ConformanceTests/ModularMonolith.ConformanceTests.csproj" />\n',
+        "",
+      );
 
       for (const scriptName of ["new-module.ps1", "new-module.sh"]) {
         const srcScript = path.join(sourceRoot, "scripts", scriptName);
@@ -351,18 +323,6 @@ export async function scaffoldProject({
       const verifySh = buildDotnetRootVerifySh({ includeUi });
       writeExecutable(path.join(absTarget, "verify.ps1"), verifyPs1);
       writeExecutable(path.join(absTarget, "verify.sh"), verifySh);
-      writeExecutable(
-        path.join(absTarget, "scripts", "verify.ps1"),
-        '#!/usr/bin/env pwsh\n& "$PSScriptRoot/../verify.ps1" @args\nexit $LASTEXITCODE\n',
-      );
-      writeExecutable(
-        path.join(absTarget, "scripts", "verify.sh"),
-        '#!/usr/bin/env bash\nexec "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/verify.sh" "$@"\n',
-      );
-
-      if (includeUi) {
-        copyCleanDirectory(path.join(sourceRoot, "web"), path.join(absTarget, "web"));
-      }
     } else {
       const rtSource = path.join(sourceRoot, "runtimes", runtimeDescriptor.id);
       copyCleanDirectory(rtSource, absTarget);
@@ -378,19 +338,19 @@ export async function scaffoldProject({
       if (process.platform !== "win32" && fs.existsSync(path.join(absTarget, "verify.sh"))) {
         fs.chmodSync(path.join(absTarget, "verify.sh"), 0o755);
       }
+    }
 
-      writeExecutable(
-        path.join(absTarget, "scripts", "verify.ps1"),
-        '#!/usr/bin/env pwsh\n& "$PSScriptRoot/../verify.ps1" @args\nexit $LASTEXITCODE\n',
-      );
-      writeExecutable(
-        path.join(absTarget, "scripts", "verify.sh"),
-        '#!/usr/bin/env bash\nexec "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/verify.sh" "$@"\n',
-      );
+    writeExecutable(
+      path.join(absTarget, "scripts", "verify.ps1"),
+      '#!/usr/bin/env pwsh\n& "$PSScriptRoot/../verify.ps1" @args\nexit $LASTEXITCODE\n',
+    );
+    writeExecutable(
+      path.join(absTarget, "scripts", "verify.sh"),
+      '#!/usr/bin/env bash\nexec "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/verify.sh" "$@"\n',
+    );
 
-      if (includeUi) {
-        copyCleanDirectory(path.join(sourceRoot, "web"), path.join(absTarget, "web"));
-      }
+    if (includeUi) {
+      copyCleanDirectory(path.join(sourceRoot, "web"), path.join(absTarget, "web"));
     }
 
     if (mode === "skeleton") {
@@ -417,18 +377,7 @@ export async function scaffoldProject({
     }
 
     if (oidcProviderDescriptor?.localDocker) {
-      const srcKeycloak = path.join(sourceRoot, "infra", "keycloak");
-      const dstKeycloak = path.join(absTarget, "infra", "keycloak");
-      if (fs.existsSync(path.join(srcKeycloak, "modular-monolith-realm.json"))) {
-        copyCleanDirectory(srcKeycloak, dstKeycloak);
-      } else {
-        fs.mkdirSync(dstKeycloak, { recursive: true });
-        fs.writeFileSync(
-          path.join(dstKeycloak, "modular-monolith-realm.json"),
-          buildKeycloakRealmJson(),
-          "utf8",
-        );
-      }
+      copyCleanDirectory(path.join(sourceRoot, "infra", "keycloak"), path.join(absTarget, "infra", "keycloak"));
     }
 
     // Copy docs assets + architectural guides
@@ -459,15 +408,11 @@ export async function scaffoldProject({
         }
       }
     }
-    // The template repository keeps the .NET runtime under runtimes/dotnet; a generated .NET project has it at the root.
-    rewriteSkillPaths(path.join(absTarget, ".agents", "skills"), (text) => text.replaceAll("cd runtimes/dotnet && ", "").replaceAll("runtimes/dotnet/", ""));
-
     // Write tailored single-language Compose, .env.example, CI, AGENTS.md, CLAUDE.md, README.md
     fs.writeFileSync(
       path.join(absTarget, "docker-compose.yml"),
       buildDockerCompose({
         projectName,
-        runtime: runtimeDescriptor.id,
         mode,
         includeUi,
         authMode,
@@ -526,27 +471,15 @@ export async function scaffoldProject({
       );
     }
 
-    let gitInitialized = false;
     if (initGit) {
       try {
         execFileSync("git", ["init", "-b", "main"], { cwd: absTarget, stdio: "ignore" });
-        gitInitialized = true;
       } catch {
-        // Ignore if git is not installed in container/minimal environment
+        onStep("Could not create a git repository. Run 'git init' in the project yourself.");
       }
     }
 
-    return {
-      targetDir: absTarget,
-      projectName,
-      runtime: runtimeDescriptor,
-      mode,
-      authMode,
-      oidcProvider: oidcProviderDescriptor?.id ?? null,
-      includeUi,
-      eventBus,
-      gitInitialized,
-    };
+    return absTarget;
   } finally {
     if (tempStageDir && fs.existsSync(tempStageDir)) {
       fs.rmSync(tempStageDir, { recursive: true, force: true });

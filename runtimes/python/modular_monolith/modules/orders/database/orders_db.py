@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -54,13 +53,12 @@ class OrdersDb(ModuleDatabase):
         if row is None:
             return None
         c = Customer(
-            customer_id=row["id"],
+            id=row["id"],
             email=row["email"],
             first_name=row["first_name"],
             last_name=row["last_name"],
             created_at_utc=row["created_at_utc"],
         )
-        scope.track(c)
         return c
 
     _CUSTOMER_AND_REPLAYED_ORDER_SELECT = """
@@ -83,7 +81,7 @@ class OrdersDb(ModuleDatabase):
             None
             if row["id"] is None
             else Customer(
-                customer_id=row["id"],
+                id=row["id"],
                 email=row["email"],
                 first_name=row["first_name"],
                 last_name=row["last_name"],
@@ -93,45 +91,31 @@ class OrdersDb(ModuleDatabase):
         return customer, row["replayed_order_id"]
 
     def insert_fallback_customer(self, customer: Customer) -> None:
-        scope = self.require_scope()
-        scope.track(customer)
-
-        async def _op(conn: Any) -> None:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    self._CUSTOMER_INSERT_FALLBACK,
-                    (
-                        customer.id,
-                        customer.email,
-                        customer.first_name,
-                        customer.last_name,
-                        customer.created_at_utc,
-                    ),
-                )
-
-        scope.stage(_op)
+        self.write(
+            self._CUSTOMER_INSERT_FALLBACK,
+            (
+                customer.id,
+                customer.email,
+                customer.first_name,
+                customer.last_name,
+                customer.created_at_utc,
+            ),
+        )
 
     def upsert_customer_profile(self, customer: Customer, profile_updated_at_utc: datetime) -> None:
         """Writes the profile a Users event carried, unless the row already holds a newer one.
         `profile_updated_at_utc` is when that event occurred."""
-        scope = self.require_scope()
-        scope.track(customer)
-
-        async def _op(conn: Any) -> None:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    self._CUSTOMER_UPSERT_PROFILE,
-                    (
-                        customer.id,
-                        customer.email,
-                        customer.first_name,
-                        customer.last_name,
-                        customer.created_at_utc,
-                        profile_updated_at_utc,
-                    ),
-                )
-
-        scope.stage(_op)
+        self.write(
+            self._CUSTOMER_UPSERT_PROFILE,
+            (
+                customer.id,
+                customer.email,
+                customer.first_name,
+                customer.last_name,
+                customer.created_at_utc,
+                profile_updated_at_utc,
+            ),
+        )
 
     _ORDER_SELECT_HEAD = """
         SELECT id, order_number, customer_id, customer_name, customer_email,
@@ -197,7 +181,7 @@ class OrdersDb(ModuleDatabase):
             shipping_country=head["shipping_country"],
             shipping_postal_code=head["shipping_postal_code"],
             currency=head["currency"],
-            total_amount=Decimal(str(head["total_amount"])),
+            total_amount=head["total_amount"],
             status=OrderStatus(head["status"]),
             carrier=head["carrier"],
             tracking_code=head["tracking_code"],
@@ -223,66 +207,53 @@ class OrdersDb(ModuleDatabase):
         return None if row is None else row["id"]
 
     def insert_order(self, order: Order) -> None:
-        scope = self.require_scope()
-        scope.track(order)
-
-        async def _op(conn: Any) -> None:
-            async with conn.cursor() as cur:
-                items = order.items
-                await cur.execute(
-                    self._ORDER_INSERT,
-                    (
-                        order.id,
-                        order.order_number,
-                        order.customer_id,
-                        order.customer_name,
-                        order.customer_email,
-                        order.shipping_street,
-                        order.shipping_city,
-                        order.shipping_country,
-                        order.shipping_postal_code,
-                        order.currency,
-                        order.total_amount,
-                        str(order.status),
-                        order.carrier,
-                        order.tracking_code,
-                        order.rejection_reason,
-                        order.cancellation_reason,
-                        order.idempotency_key,
-                        order.fulfilment_started_at_utc,
-                        order.created_at_utc,
-                        order.updated_at_utc,
-                        [item.id for item in items],
-                        order.id,
-                        [item.product_id for item in items],
-                        [item.sku for item in items],
-                        [item.product_name for item in items],
-                        [item.quantity for item in items],
-                        [item.unit_price for item in items],
-                        [item.line_total for item in items],
-                    ),
-                )
-
-        scope.stage(_op)
+        self.write(
+            self._ORDER_INSERT,
+            (
+                order.id,
+                order.order_number,
+                order.customer_id,
+                order.customer_name,
+                order.customer_email,
+                order.shipping_street,
+                order.shipping_city,
+                order.shipping_country,
+                order.shipping_postal_code,
+                order.currency,
+                order.total_amount,
+                str(order.status),
+                order.carrier,
+                order.tracking_code,
+                order.rejection_reason,
+                order.cancellation_reason,
+                order.idempotency_key,
+                order.fulfilment_started_at_utc,
+                order.created_at_utc,
+                order.updated_at_utc,
+                [item.id for item in order.items],
+                order.id,
+                [item.product_id for item in order.items],
+                [item.sku for item in order.items],
+                [item.product_name for item in order.items],
+                [item.quantity for item in order.items],
+                [item.unit_price for item in order.items],
+                [item.line_total for item in order.items],
+            ),
+            order,
+        )
 
     def update_order(self, order: Order) -> None:
-        scope = self.require_scope()
-        scope.track(order)
-
-        async def _op(conn: Any) -> None:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    self._ORDER_UPDATE_HEAD,
-                    (
-                        str(order.status),
-                        order.carrier,
-                        order.tracking_code,
-                        order.rejection_reason,
-                        order.cancellation_reason,
-                        order.fulfilment_started_at_utc,
-                        order.updated_at_utc,
-                        order.id,
-                    ),
-                )
-
-        scope.stage(_op)
+        self.write(
+            self._ORDER_UPDATE_HEAD,
+            (
+                str(order.status),
+                order.carrier,
+                order.tracking_code,
+                order.rejection_reason,
+                order.cancellation_reason,
+                order.fulfilment_started_at_utc,
+                order.updated_at_utc,
+                order.id,
+            ),
+            order,
+        )

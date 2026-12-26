@@ -1,5 +1,4 @@
 use crate::orders::database::OrdersDb;
-use crate::shipments::contracts::ShipmentFulfilmentStartedIntegrationEvent;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::Clock;
 use uuid::Uuid;
@@ -12,17 +11,5 @@ impl MarkOrderFulfilmentStartedHandler {
             order.mark_fulfilment_started(clock.utc_now())
         })
         .await
-    }
-}
-
-pub struct ShipmentFulfilmentStartedIntegrationEventHandler;
-
-impl ShipmentFulfilmentStartedIntegrationEventHandler {
-    pub async fn handle(
-        db: &OrdersDb,
-        clock: &Clock,
-        ev: ShipmentFulfilmentStartedIntegrationEvent,
-    ) -> AppResult<()> {
-        MarkOrderFulfilmentStartedHandler::handle(db, clock, ev.order_id).await
     }
 }

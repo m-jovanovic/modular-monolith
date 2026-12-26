@@ -15,11 +15,15 @@ namespace ModularMonolith.UnitTests.Common;
 
 public sealed class PermissionCacheTests
 {
+    private static readonly IConfiguration Configuration = new ConfigurationBuilder()
+        .AddInMemoryCollection(new Dictionary<string, string?> { ["Jwt:SecretKey"] = new('k', 64) })
+        .Build();
+
     [Fact]
     public async Task ResolvingPermissions_PreservesRegisteredPoliciesWithoutMutatingSharedOptions()
     {
         ServiceCollection services = new();
-        services.AddCommonInfrastructure(new ConfigurationBuilder().Build(), "permission-tests");
+        services.AddCommonInfrastructure(Configuration, "permission-tests", isDevelopment: false);
         services.AddAuthorization(options => options.AddPolicy("configured", policy => policy.RequireAuthenticatedUser()));
         await using ServiceProvider provider = services.BuildServiceProvider();
         var policies = provider.GetRequiredService<IAuthorizationPolicyProvider>();
@@ -34,7 +38,7 @@ public sealed class PermissionCacheTests
     public async Task ALookupStartedBeforeEviction_CannotRestoreRevokedPermissions()
     {
         ServiceCollection services = new();
-        services.AddCommonInfrastructure(new ConfigurationBuilder().Build(), "permission-tests");
+        services.AddCommonInfrastructure(Configuration, "permission-tests", isDevelopment: false);
         services.AddSingleton<IPermissionService, ChangingPermissions>();
         await using ServiceProvider provider = services.BuildServiceProvider();
         IClaimsTransformation transform = provider.GetRequiredService<IClaimsTransformation>();

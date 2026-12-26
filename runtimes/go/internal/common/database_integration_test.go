@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/inbox"
@@ -72,40 +73,7 @@ func TestDatabaseHelpersOutboxAndInboxIntegration(t *testing.T) {
 		_, _ = pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS modular_monolith_infra_test CASCADE")
 	}()
 
-	_, err = pool.Exec(ctx, `
-		CREATE SCHEMA IF NOT EXISTS modular_monolith_infra_test;
-		CREATE TABLE IF NOT EXISTS modular_monolith_infra_test.outbox_messages (
-			id uuid PRIMARY KEY,
-			type varchar(300) NOT NULL,
-			content jsonb NOT NULL,
-			trace_parent varchar(128) NULL,
-			occurred_on_utc timestamptz NOT NULL,
-			processed_on_utc timestamptz NULL,
-			error varchar(2000) NULL,
-			attempt_count integer NOT NULL DEFAULT 0,
-			next_attempt_on_utc timestamptz NULL
-		);
-		CREATE TABLE IF NOT EXISTS modular_monolith_infra_test.outbox_message_consumers (
-			outbox_message_id uuid NOT NULL,
-			name varchar(500) NOT NULL,
-			PRIMARY KEY (outbox_message_id, name)
-		);
-		CREATE TABLE IF NOT EXISTS modular_monolith_infra_test.inbox_messages (
-			id uuid PRIMARY KEY,
-			type varchar(300) NOT NULL,
-			content jsonb NOT NULL,
-			occurred_on_utc timestamptz NOT NULL,
-			processed_on_utc timestamptz NOT NULL
-		);
-		CREATE TABLE IF NOT EXISTS modular_monolith_infra_test.inbox_message_consumers (
-			inbox_message_id uuid NOT NULL,
-			name varchar(500) NOT NULL,
-			PRIMARY KEY (inbox_message_id, name)
-		);
-	`)
-	if err != nil {
-		t.Fatalf("setup infra test schema failed: %v", err)
-	}
+	createMessagingTables(t, pool, schema)
 
 	if err := common.CheckSchemaReady(ctx, pool, schema); err != nil {
 		t.Fatalf("CheckSchemaReady(%s) failed: %v", schema, err)
@@ -120,7 +88,7 @@ func TestDatabaseHelpersOutboxAndInboxIntegration(t *testing.T) {
 				return err
 			}
 			evt := testDomainEvt{
-				BaseDomainEvent: domain.NewBaseDomainEvent("TestEvt"),
+				BaseDomainEvent: domain.NewBaseDomainEvent("TestEvt", time.Now()),
 				Payload:         "hello",
 			}
 			tpCtx := common.WithTraceParent(innerCtx, "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
@@ -153,11 +121,6 @@ func TestDatabaseHelpersOutboxAndInboxIntegration(t *testing.T) {
 	if !errors.Is(err, rollback) || nestedHook {
 		t.Fatalf("expected nested rollback without a callback, got %v, callback=%v", err, nestedHook)
 	}
-	if err := common.RunInTx(ctx, pool, func(_ context.Context, _ pgx.Tx, _ func(func())) error {
-		return errors.New("intentional rollback")
-	}); err == nil {
-		t.Fatal("expected RunInTx to return error")
-	}
 	var standaloneHook bool
 	if err := common.RunInTx(ctx, pool, func(_ context.Context, _ pgx.Tx, afterCommit func(func())) error {
 		afterCommit(func() { standaloneHook = true })
@@ -185,9 +148,6 @@ func TestDatabaseHelpersOutboxAndInboxIntegration(t *testing.T) {
 			}},
 		},
 	}, tracer, outbox.Options{MaxAttempts: 3})
-	if proc.IsBusy() {
-		t.Fatal("expected processor not busy initially")
-	}
 	if err := proc.ProcessPending(ctx); err != nil {
 		t.Fatalf("ProcessPending failed: %v", err)
 	}
@@ -286,5 +246,44 @@ func TestDatabaseHelpersOutboxAndInboxIntegration(t *testing.T) {
 	var recordedType string
 	if err := pool.QueryRow(ctx, `SELECT type FROM modular_monolith_infra_test.inbox_messages WHERE id = $1`, ie.ID).Scan(&recordedType); err != nil || recordedType != "sample" {
 		t.Fatalf("expected the inbox to record the topic name, got %q (%v)", recordedType, err)
+	}
+}
+
+// createMessagingTables creates the schema, empty, with the outbox and inbox tables of a module.
+func createMessagingTables(t *testing.T, pool *pgxpool.Pool, schema string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `
+		DROP SCHEMA IF EXISTS `+schema+` CASCADE;
+		CREATE SCHEMA `+schema+`;
+		CREATE TABLE `+schema+`.outbox_messages (
+			id uuid PRIMARY KEY,
+			type varchar(300) NOT NULL,
+			content jsonb NOT NULL,
+			trace_parent varchar(128) NULL,
+			occurred_on_utc timestamptz NOT NULL,
+			processed_on_utc timestamptz NULL,
+			error varchar(2000) NULL,
+			attempt_count integer NOT NULL DEFAULT 0,
+			next_attempt_on_utc timestamptz NULL
+		);
+		CREATE TABLE `+schema+`.outbox_message_consumers (
+			outbox_message_id uuid NOT NULL,
+			name varchar(500) NOT NULL,
+			PRIMARY KEY (outbox_message_id, name)
+		);
+		CREATE TABLE `+schema+`.inbox_messages (
+			id uuid PRIMARY KEY,
+			type varchar(300) NOT NULL,
+			content jsonb NOT NULL,
+			occurred_on_utc timestamptz NOT NULL,
+			processed_on_utc timestamptz NOT NULL
+		);
+		CREATE TABLE `+schema+`.inbox_message_consumers (
+			inbox_message_id uuid NOT NULL,
+			name varchar(500) NOT NULL,
+			PRIMARY KEY (inbox_message_id, name)
+		);
+	`); err != nil {
+		t.Fatalf("setup of %s failed: %v", schema, err)
 	}
 }

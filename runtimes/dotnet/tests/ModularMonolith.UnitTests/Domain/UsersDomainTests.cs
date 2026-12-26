@@ -1,5 +1,7 @@
+using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Modules.Users.Domain.Users;
+using ModularMonolith.Modules.Users.Features.Authentication;
 using Xunit;
 
 namespace ModularMonolith.UnitTests.Domain;
@@ -9,7 +11,7 @@ public sealed class UsersDomainTests
     private static readonly DateTime Now = new(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
 
     [Fact]
-    public void Role_Permission_And_UserErrors_CoverAllMembers()
+    public void Role_FromName_FindsEveryRole_AndFirstAdminEmailTakenIsAConflict()
     {
         Assert.Same(Role.Admin, Role.FromName("Admin"));
         Assert.Same(Role.CatalogManager, Role.FromName("CatalogManager"));
@@ -17,16 +19,7 @@ public sealed class UsersDomainTests
         Assert.Same(Role.Customer, Role.FromName("Customer"));
         Assert.Null(Role.FromName("SuperHero"));
 
-        Permission custom = new("custom:read");
-        Assert.Equal("custom:read", custom.Code);
-        Assert.Equal("system:read", Permission.ReadSystem.Code);
-
-        Assert.Equal(ErrorType.NotFound, UserErrors.NotFound(Guid.NewGuid()).Type);
-        Assert.Equal(ErrorType.Conflict, UserErrors.EmailAlreadyInUse.Type);
         Assert.Equal(("Users.FirstAdminEmailTaken", ErrorType.Conflict), (UserErrors.FirstAdminEmailTaken.Code, UserErrors.FirstAdminEmailTaken.Type));
-        Assert.Equal(ErrorType.Problem, UserErrors.InvalidCredentials.Type);
-        Assert.Equal(ErrorType.Problem, UserErrors.Deactivated.Type);
-        Assert.Equal(ErrorType.Problem, UserErrors.InvalidRole("BadRole").Type);
     }
 
     [Fact]
@@ -45,11 +38,11 @@ public sealed class UsersDomainTests
 
         // UpdateProfile with identical names is a no-op
         local.ClearDomainEvents();
-        Assert.True(local.UpdateProfile(" Alice ", " Smith ").IsSuccess);
+        Assert.False(local.UpdateProfile(" Alice ", " Smith "));
         Assert.Empty(local.DomainEvents);
 
         // UpdateProfile with changed names raises UserProfileUpdatedDomainEvent
-        Assert.True(local.UpdateProfile(" Alicia ", " Jones ").IsSuccess);
+        Assert.True(local.UpdateProfile(" Alicia ", " Jones "));
         Assert.Equal("Alicia", local.FirstName);
         Assert.Equal("Jones", local.LastName);
         Assert.Equal(
@@ -68,5 +61,18 @@ public sealed class UsersDomainTests
         Assert.Equal("clerk|u1", external.IdentityId);
         Assert.Equal("ext@acme.io", external.Email);
         Assert.Null(external.PasswordHash);
+    }
+
+    [Fact]
+    public async Task RegisterUser_CountsCharactersNotUtf16Units()
+    {
+        RegisterUserCommandValidator validator = new();
+        string name = string.Concat(Enumerable.Repeat("😀", 60));
+
+        Assert.Null(await validator.ValidateToErrorAsync(new RegisterUserCommand("a@b.io", "Passw0rd!", name, "Smith")));
+
+        ValidationError error = Assert.IsType<ValidationError>(
+            await validator.ValidateToErrorAsync(new RegisterUserCommand("a@b.io", "😀😀😀😀", "Ann", "Smith")));
+        Assert.Equal("Password.MinLength", Assert.Single(error.Errors).Code);
     }
 }

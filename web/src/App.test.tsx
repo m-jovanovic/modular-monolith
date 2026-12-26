@@ -92,11 +92,11 @@ describe('workspace account and navigation', () => {
     });
     visit('purchasing');
     render(<App />);
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load stock');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load stock items');
     unavailable = false;
     click('Retry');
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-    expect(screen.getByText('Tensor GPU Rack')).toBeInTheDocument();
+    expect(await screen.findByText('Tensor GPU Rack')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Guest/ }));
     click('Close dialog');
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -183,12 +183,26 @@ describe('workspace account and navigation', () => {
       unavailable && url.startsWith('/api/inventory/stock') ? jsonResponse({}, 503) : undefined
     );
     await boot();
+    await screen.findByText('Tensor GPU Rack');
     unavailable = true;
     click('Refresh workspace');
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Could not load stock. Showing the last loaded data.'
+      'Could not load stock items, low stock. Showing the last loaded data.'
     );
-    expect(screen.getByRole('heading', { name: 'Warehouse overview' })).toBeVisible();
+    expect(screen.getByText('Tensor GPU Rack')).toBeVisible();
+  });
+
+  it('drops an expired session, shows public data and asks to sign in again', async () => {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(ADMIN_SESSION));
+    installFetchMock((_, init) =>
+      new Headers(init?.headers).has('Authorization') ? jsonResponse({}, 401) : undefined
+    );
+    await boot();
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByRole('alert')).toHaveTextContent('Your session has expired. Sign in again.');
+    expect(localStorage.getItem(SESSION_KEY)).toBeNull();
+    expect(screen.getByRole('button', { name: /Guest/ })).toBeVisible();
+    expect(screen.queryByText(/Could not load/)).toBeNull();
   });
 
   it('ignores a slow read of a page the user has already left', async () => {
@@ -200,7 +214,7 @@ describe('workspace account and navigation', () => {
     );
     await boot();
     visit('orders');
-    await screen.findByText('Loading workspace…');
+    await screen.findByText('Loading sales orders…');
     visit('catalog');
     await screen.findByRole('heading', { level: 1, name: /catalog/i });
     await act(async () => {
@@ -237,12 +251,14 @@ describe('event delivery and recovery', () => {
     expect(screen.queryByText('Category created.')).toBeNull();
   });
 
-  it('loads the catalog on demand and follows its continuation pages', async () => {
+  it('loads the catalog on demand, one page at a time', async () => {
     const requests = installFetchMock((url) => {
       if (!url.startsWith('/api/catalog/products?')) return undefined;
       const page = new URL(url, 'http://localhost').searchParams.get('page');
       return jsonResponse({
         page: Number(page),
+        pageSize: 1,
+        totalCount: 2,
         hasNextPage: page === '1',
         items: [
           {
@@ -263,15 +279,28 @@ describe('event delivery and recovery', () => {
     ).toBe(false);
     visit('catalog');
     expect(await screen.findByText('Switch 1')).toBeVisible();
-    expect(screen.getByText('Switch 2')).toBeVisible();
+    expect(screen.queryByText('Switch 2')).toBeNull();
+    click('Load more');
+    expect(await screen.findByText('Switch 2')).toBeVisible();
+    expect(screen.getByText('Switch 1')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
   });
   it('shows readiness, replays a dead letter and recovers from a failed diagnostics read', async () => {
     let unavailable = false;
+    let unreachable = false;
     let dead = true;
     localStorage.setItem(SESSION_KEY, JSON.stringify(ADMIN_SESSION));
     const requests = installFetchMock((url) => {
       if (url === '/ready' && unavailable)
-        return jsonResponse({ detail: 'Readiness unavailable' }, 503);
+        return jsonResponse(
+          {
+            status: 'Unhealthy',
+            totalDurationMs: 4,
+            checks: [{ name: 'orders-schema', status: 'Unhealthy', durationMs: 4 }]
+          },
+          503
+        );
+      if (url === '/api/system/outbox/failed' && unreachable) return jsonResponse({}, 502);
       if (url === '/api/system/architecture')
         return jsonResponse({
           runtime: 'dotnet',
@@ -314,10 +343,17 @@ describe('event delivery and recovery', () => {
     click('Dismiss notification');
     unavailable = true;
     click('Refresh diagnostics');
-    await screen.findByText('Readiness unavailable');
+    expect(await screen.findByText('orders-schema')).toBeVisible();
+    expect(screen.getByText('Unhealthy')).toBeVisible();
+    expect(screen.getByText('inventory.order-placed')).toBeVisible();
+    expect(screen.queryByRole('alert')).toBeNull();
     unavailable = false;
+    unreachable = true;
     click('Refresh diagnostics');
-    await waitFor(() => expect(screen.queryByText('Readiness unavailable')).toBeNull());
+    expect(await screen.findByRole('alert')).toHaveTextContent('HTTP 502');
+    unreachable = false;
+    click('Refresh diagnostics');
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
 
   it('retries a parked event, moves broker dead letters back and shows why a replay failed again', async () => {

@@ -10,10 +10,7 @@ import io.modularmonolith.common.outbox.IDomainEventHandler;
 import io.modularmonolith.common.web.ApiResults;
 import io.modularmonolith.modules.inventory.contracts.LowStockDetectedIntegrationEvent;
 import io.modularmonolith.modules.inventory.database.InventoryDb;
-import io.modularmonolith.modules.inventory.domain.stock.InventoryErrors;
 import io.modularmonolith.modules.inventory.domain.stock.LowStockDetectedDomainEvent;
-import io.modularmonolith.modules.inventory.domain.stock.StockItem;
-import io.modularmonolith.modules.inventory.domain.stock.StockMovement;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
@@ -22,7 +19,6 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The AdjustStock use case: its request types, handler, endpoint and event handlers. */
 public final class AdjustStock {
     private AdjustStock() {
     }
@@ -35,7 +31,7 @@ public final class AdjustStock {
     }
 
     public static final class AdjustStockCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final InventoryDb uow;
 
         public AdjustStockCommandHandler(Clock clock, InventoryDb uow) {
@@ -50,20 +46,8 @@ public final class AdjustStock {
             if (err.isPresent()) {
                 return Result.failure(err.get());
             }
-            return uow.inTransaction(() -> {
-                Optional<StockItem> opt = uow.getByProductId(cmd.productId());
-                if (opt.isEmpty()) {
-                    return Result.failure(InventoryErrors.stockItemNotFound(cmd.productId()));
-                }
-                StockItem item = opt.get();
-                Result<StockMovement> res = item.adjust(cmd.quantityDelta(), cmd.reorderThreshold(), cmd.reason(), clock.utcNow());
-                if (res.isFailure()) {
-                    return Result.failure(res.error());
-                }
-                uow.updateStockItem(item);
-                uow.insertMovement(res.value());
-                return Result.success();
-            });
+            return uow.changeStock(cmd.productId(), item -> item.adjust(
+                    cmd.quantityDelta(), cmd.reorderThreshold(), cmd.reason(), clock.utcNow()));
         }
     }
 

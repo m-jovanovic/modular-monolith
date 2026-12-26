@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{AssertSqlSafe, PgPool, Postgres, Row, Transaction};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, Semaphore};
 
 use crate::domain::{AppError, AppResult, DomainEventEnvelope};
 use crate::telemetry::current_trace_parent;
@@ -141,11 +141,12 @@ pub fn parse_pg_connect_options(raw: &str) -> Result<PgConnectOptions, String> {
             "ssl mode" | "sslmode" => {
                 let mode = match val.to_ascii_lowercase().as_str() {
                     "disable" => PgSslMode::Disable,
+                    "allow" => PgSslMode::Allow,
                     "prefer" => PgSslMode::Prefer,
                     "require" => PgSslMode::Require,
                     "verifyca" | "verify-ca" => PgSslMode::VerifyCa,
                     "verifyfull" | "verify-full" => PgSslMode::VerifyFull,
-                    _ => PgSslMode::Prefer,
+                    _ => return Err(format!("Unknown SSL Mode '{val}' in connection string.")),
                 };
                 opts = opts.ssl_mode(mode);
             }
@@ -185,6 +186,30 @@ pub async fn create_pg_pool(connection_string: &str) -> Result<PgPool, String> {
         .connect_with(options)
         .await
         .map_err(|e| format!("Failed to connect to PostgreSQL: {e}"))
+}
+
+/// Two searches that read a whole table run at the same time. The scan is parallel, so two of them already use
+/// most of a database server's processors, and more would only slow down everything else.
+static TABLE_SCANS: Semaphore = Semaphore::const_new(2);
+
+/// Runs a search that reads a whole table once it has a place. `scan` takes its connection after the wait, or
+/// waiting searches would empty the pool. A request that goes away leaves the queue, but PostgreSQL finishes a
+/// scan that has started, so that one keeps its place until then.
+pub async fn run_table_scan<T: Send + 'static>(
+    scan: impl Future<Output = T> + Send + 'static,
+) -> T {
+    let permit = TABLE_SCANS
+        .acquire()
+        .await
+        .expect("the table scan semaphore is never closed");
+    let job = tokio::spawn(async move {
+        let _permit = permit;
+        scan.await
+    });
+    match job.await {
+        Ok(value) => value,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
 }
 
 /// `WHERE a AND b` for the filters a list query applies, or nothing when it applies none.
@@ -252,7 +277,7 @@ pub async fn check_schema_health(pool: &PgPool, schema: &str) -> Result<f64, Str
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisteredModuleSchema {
     pub module_name: String,
@@ -272,15 +297,9 @@ tokio::task_local! {
 
 pub fn try_active_module_tx(schema: &str) -> Option<Arc<SharedModuleTx>> {
     ACTIVE_MODULE_TX
-        .try_with(|ctx| {
-            if ctx.schema == schema {
-                Some(Arc::clone(ctx))
-            } else {
-                None
-            }
-        })
+        .try_with(Arc::clone)
         .ok()
-        .flatten()
+        .filter(|ctx| ctx.schema == schema)
 }
 
 pub async fn run_in_module_tx<F, T>(
@@ -306,22 +325,18 @@ where
         wrote_outbox: AtomicBool::new(false),
     });
 
-    let result = ACTIVE_MODULE_TX.scope(Arc::clone(&shared), fut).await;
-    match result {
-        Ok(val) => {
-            let tx_opt = shared.tx.lock().await.take();
-            if let Some(tx) = tx_opt {
-                tx.commit()
-                    .await
-                    .map_err(|e| AppError::failure("Database.CommitTx", e.to_string()))?;
-            }
-            if shared.wrote_outbox.load(Ordering::SeqCst) {
-                wakeup.pulse();
-            }
-            Ok(val)
-        }
-        Err(err) => Err(err),
+    // An error drops the shared transaction, which rolls it back.
+    let val = ACTIVE_MODULE_TX.scope(Arc::clone(&shared), fut).await?;
+    let tx = shared.tx.lock().await.take();
+    if let Some(tx) = tx {
+        tx.commit()
+            .await
+            .map_err(|e| AppError::failure("Database.CommitTx", e.to_string()))?;
     }
+    if shared.wrote_outbox.load(Ordering::SeqCst) {
+        wakeup.pulse();
+    }
+    Ok(val)
 }
 
 /// Wakes a module's outbox workers after a commit that wrote outbox rows.
@@ -391,21 +406,29 @@ mod tests {
         assert!(parse_pg_connect_options("UnknownKey=abc;NoEquals").is_err());
         assert!(parse_pg_connect_options("Host=localhost;Port=abc").is_err());
 
-        for ssl in [
-            "disable",
-            "prefer",
-            "require",
-            "verify-ca",
-            "verify-full",
-            "other",
-        ] {
-            let conn = format!(
+        let with_ssl = |ssl: &str| {
+            parse_pg_connect_options(&format!(
                 "Server=db.local;Initial Catalog=modular_monolith;User Id=u;Pwd=p;SSL Mode={ssl};;Ignored"
-            );
-            let opts = parse_pg_connect_options(&conn).expect("valid conn");
+            ))
+        };
+        for (ssl, expected) in [
+            ("Disable", PgSslMode::Disable),
+            ("allow", PgSslMode::Allow),
+            ("prefer", PgSslMode::Prefer),
+            ("require", PgSslMode::Require),
+            ("VerifyCA", PgSslMode::VerifyCa),
+            ("verify-full", PgSslMode::VerifyFull),
+        ] {
+            let opts = with_ssl(ssl).expect("valid conn");
             assert_eq!(opts.get_host(), "db.local");
+            assert_eq!(
+                format!("{:?}", opts.get_ssl_mode()),
+                format!("{expected:?}")
+            );
         }
+        assert!(with_ssl("Verify_Full").unwrap_err().contains("SSL Mode"));
     }
+
     #[tokio::test]
     async fn identifiers_wire_names_scope_and_wakeup_behave() {
         assert_eq!(

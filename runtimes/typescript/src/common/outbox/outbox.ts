@@ -99,14 +99,15 @@ export class OutboxSerializerRegistry {
     this.deserializers.set(outboxWireName(eventType), deserializer);
   }
 
-  public deserialize(wireName: string, rawContent: unknown): IDomainEvent {
+  public deserialize(wireName: string, content: string): IDomainEvent {
     const deserializer = this.deserializers.get(wireName);
     if (!deserializer) {
       throw new Error(`Unsupported outbox event type '${wireName}'.`);
     }
-    const parsed =
-      typeof rawContent === "string" ? (JSON.parse(rawContent) as Record<string, unknown>) : (rawContent as Record<string, unknown>);
-    return deserializer(parsed);
+    // A decimal keeps its exact text, so a price never passes through a binary double.
+    const payload = JSON.parse(content, (_key: string, value: unknown, context?: { source?: string }) =>
+      typeof value === "number" && !Number.isSafeInteger(value) ? (context?.source ?? value) : value) as Record<string, unknown>;
+    return deserializer(payload);
   }
 }
 
@@ -115,21 +116,14 @@ export async function insertOutboxMessages(
   schemaName: string,
   entities: readonly Entity[],
   wakeupSignal: OutboxWakeupSignal,
-): Promise<number> {
+): Promise<void> {
   if (!VALID_SCHEMA_REGEX.test(schemaName)) {
     throw new Error(`Invalid schema name '${schemaName}'.`);
   }
 
-  const events: IDomainEvent[] = [];
-  for (const entity of entities) {
-    const pulled = entity.pullDomainEvents();
-    for (const ev of pulled) {
-      events.push(ev);
-    }
-  }
-
+  const events = entities.flatMap((entity) => entity.pullDomainEvents());
   if (events.length === 0) {
-    return 0;
+    return;
   }
 
   const traceParent = getCurrentTraceParent();
@@ -161,16 +155,33 @@ export async function insertOutboxMessages(
   tx.onAfterCommit(() => {
     wakeupSignal.pulse();
   });
-
-  return events.length;
 }
 
 interface OutboxRow {
   readonly id: string;
   readonly type: string;
-  readonly content: unknown;
+  readonly content: string;
   readonly trace_parent: string | null;
+  readonly occurred_on_utc: Date;
   readonly attempt_count: number;
+}
+
+const MIN_RETRY_DELAY_SECONDS = 1;
+
+/**
+ * The attempt count of a message that failed again, and how long it waits for the next attempt. A young message
+ * waits a quarter of its age, so it is handled soon after a short outage. The quick retries count only once per
+ * `retryDelaySeconds` of its age, so it is parked as late as if every wait were a full `retryDelaySeconds`.
+ */
+export function nextOutboxAttempt(
+  attempts: number,
+  ageSeconds: number,
+  retryDelaySeconds: number,
+): { readonly attempts: number; readonly delaySeconds: number } {
+  const delaySeconds = Math.max(MIN_RETRY_DELAY_SECONDS, ageSeconds / 4);
+  return delaySeconds < retryDelaySeconds
+    ? { attempts: Math.max(1, attempts, 1 + Math.floor(ageSeconds / retryDelaySeconds)), delaySeconds }
+    : { attempts: attempts + 1, delaySeconds: retryDelaySeconds };
 }
 
 const MAX_FAILED_LISTED = 100;
@@ -403,7 +414,7 @@ export class ModuleOutboxProcessor {
       await client.query("BEGIN");
       // Several instances can poll together: SKIP LOCKED hands each one a disjoint batch.
       const res = await client.query<OutboxRow>(
-        `SELECT id, type, content, trace_parent, attempt_count
+        `SELECT id, type, content::text AS content, trace_parent, occurred_on_utc, attempt_count
          FROM ${this.schemaName}.outbox_messages
          WHERE processed_on_utc IS NULL
            AND attempt_count < $2
@@ -546,15 +557,20 @@ export class ModuleOutboxProcessor {
         continue;
       }
       metrics.add(MetricNames.outboxFailed, 1, { context: this.contextName });
-      if (row.attempt_count + 1 >= this.options.maxAttempts) {
+      const { attempts, delaySeconds } = nextOutboxAttempt(
+        row.attempt_count,
+        (Date.now() - row.occurred_on_utc.getTime()) / 1000,
+        this.options.retryDelaySeconds,
+      );
+      if (attempts >= this.options.maxAttempts) {
         metrics.add(MetricNames.outboxParked, 1, { context: this.contextName });
       }
-      this.logFailure(row, error);
+      this.logFailure(row, attempts, delaySeconds, error);
       await client.query(
         `UPDATE ${this.schemaName}.outbox_messages
-         SET attempt_count = attempt_count + 1, error = $2, next_attempt_on_utc = now() + make_interval(secs => $3)
+         SET attempt_count = $2, error = $3, next_attempt_on_utc = clock_timestamp() + make_interval(secs => $4)
          WHERE id = $1`,
-        [row.id, error, this.options.retryDelaySeconds],
+        [row.id, attempts, error, delaySeconds],
       );
     }
     if (processedIds.length > 0) {
@@ -604,12 +620,11 @@ export class ModuleOutboxProcessor {
     }
   }
 
-  private logFailure(row: OutboxRow, errorMessage: string): void {
-    const attempt = row.attempt_count + 1;
-    if (attempt >= this.options.maxAttempts) {
-      logger.error(`Outbox message ${row.id} (${row.type}) in ${this.contextName} exhausted ${attempt} attempts and stays parked: ${errorMessage}`);
+  private logFailure(row: OutboxRow, attempts: number, delaySeconds: number, errorMessage: string): void {
+    if (attempts >= this.options.maxAttempts) {
+      logger.error(`Outbox message ${row.id} (${row.type}) in ${this.contextName} exhausted ${attempts} attempts and stays parked: ${errorMessage}`);
       return;
     }
-    logger.warn(`Outbox message ${row.id} (${row.type}) in ${this.contextName} failed attempt ${attempt}; retrying in ${this.options.retryDelaySeconds}s: ${errorMessage}`);
+    logger.warn(`Outbox message ${row.id} (${row.type}) in ${this.contextName} failed attempt ${attempts}; retrying in ${delaySeconds.toFixed(1)}s: ${errorMessage}`);
   }
 }

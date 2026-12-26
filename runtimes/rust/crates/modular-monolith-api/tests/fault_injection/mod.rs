@@ -75,26 +75,31 @@ fn fault_tables(schema: &str) -> &'static [&'static str] {
 // One test per module, each on its own database, so that they run in parallel.
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn users_faults_become_opaque_server_errors() {
     module_faults_become_opaque_server_errors("users").await;
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn catalog_faults_become_opaque_server_errors() {
     module_faults_become_opaque_server_errors("catalog").await;
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn inventory_faults_become_opaque_server_errors() {
     module_faults_become_opaque_server_errors("inventory").await;
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn orders_faults_become_opaque_server_errors() {
     module_faults_become_opaque_server_errors("orders").await;
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn shipments_faults_become_opaque_server_errors() {
     module_faults_become_opaque_server_errors("shipments").await;
 }
@@ -120,9 +125,7 @@ async fn module_faults_become_opaque_server_errors(schema: &str) {
 }
 
 async fn faults_become_opaque_server_errors(schema: &str, fault: Fault, name: &str) {
-    let Some(db) = TestDatabase::create(&format!("{schema}_{name}")).await else {
-        return;
-    };
+    let db = TestDatabase::create(&format!("{schema}_{name}")).await;
 
     let app = build_app(default_test_config(db.url.clone()))
         .await
@@ -623,6 +626,12 @@ impl<'a> FaultWorkload<'a> {
             "/api/orders".to_string(),
             "/api/orders/overview".to_string(),
             "/api/shipments".to_string(),
+            "/api/inventory/overview".to_string(),
+            "/api/orders?search=a".to_string(),
+            "/api/shipments?search=a".to_string(),
+            "/api/inventory/stock?search=a".to_string(),
+            "/api/inventory/purchase-orders?search=a".to_string(),
+            "/api/users?search=a".to_string(),
             "/api/system/event-bus/dead-letters".to_string(),
             "/api/system/outbox/failed".to_string(),
             "/ready".to_string(),

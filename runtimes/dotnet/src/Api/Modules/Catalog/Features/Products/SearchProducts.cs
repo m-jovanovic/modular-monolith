@@ -1,8 +1,5 @@
 using System.Data.Common;
 using Dapper;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
@@ -16,7 +13,7 @@ public sealed record SearchProductsQuery(
     Guid? CategoryId,
     string? Status,
     int Page = 1,
-    int PageSize = 25);
+    int PageSize = Paging.DefaultPageSize);
 
 internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
 {
@@ -80,18 +77,8 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
         {where};
 
         SELECT
-            p.id AS Id,
-            p.category_id AS CategoryId,
-            c.name AS CategoryName,
-            p.sku AS Sku,
-            p.name AS Name,
-            p.description AS Description,
-            p.unit_price AS UnitPrice,
-            p.currency AS Currency,
-            p.weight_grams AS WeightGrams,
-            p.status AS Status,
-            p.created_at_utc AS CreatedAtUtc,
-            p.updated_at_utc AS UpdatedAtUtc
+            p.id, p.category_id, c.name AS category_name, p.sku, p.name, p.description, p.unit_price, p.currency,
+            p.weight_grams, p.status, p.created_at_utc, p.updated_at_utc
         FROM (
             SELECT *
             FROM catalog.products p
@@ -118,7 +105,7 @@ internal static class SearchProductsEndpoint
             CancellationToken cancellationToken) =>
         {
             Result<PagedList<ProductResponse>> result = await handler.Handle(
-                new SearchProductsQuery(search, categoryId, status, page ?? 1, pageSize ?? 25),
+                new SearchProductsQuery(search, categoryId, status, page ?? 1, pageSize ?? Paging.DefaultPageSize),
                 cancellationToken);
 
             return result.Match(Results.Ok, ApiResults.Problem);

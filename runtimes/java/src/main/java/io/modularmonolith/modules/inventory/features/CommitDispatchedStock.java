@@ -18,7 +18,6 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 
-/** The CommitDispatchedStock use case: its request types, handler, endpoint and event handlers. */
 public final class CommitDispatchedStock {
     private CommitDispatchedStock() {
     }
@@ -27,7 +26,7 @@ public final class CommitDispatchedStock {
     }
 
     public static final class CommitDispatchedStockCommandHandler {
-                private final Clock clock;
+        private final Clock clock;
         private final InventoryDb uow;
 
         public CommitDispatchedStockCommandHandler(Clock clock, InventoryDb uow) {
@@ -48,9 +47,7 @@ public final class CommitDispatchedStock {
                 Instant now = clock.utcNow();
                 List<UUID> ids = resv.lines().stream().map(StockReservation.ReservationLine::productId).distinct().sorted().toList();
                 Map<UUID, StockItem> locked = uow.getByProductIdsForUpdate(ids);
-                if (!resv.markCommitted(now)) {
-                    return Result.success();
-                }
+                resv.markCommitted(now);
                 List<StockMovement> movements = new ArrayList<>(resv.lines().size());
                 for (StockReservation.ReservationLine line : resv.lines()) {
                     StockItem item = locked.get(line.productId());

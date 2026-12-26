@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 
-from modular_monolith.common.event_bus.dispatcher import SubscriptionDispatcher
+from modular_monolith.common.event_bus.dispatcher import IN_MEMORY_TRANSPORT, SubscriptionDispatcher
 from modular_monolith.common.event_bus.events import IntegrationEvent, build_topic_name
 from modular_monolith.common.event_bus.subscriptions import Subscription, Subscriptions
 from modular_monolith.common.telemetry import trace_span
@@ -21,7 +21,7 @@ class InMemoryEventBus:
     consumers. Publish returns only after every subscriber handled the event, and raises if any dead-lettered
     it, so the outbox keeps the row and retries it later."""
 
-    transport_name = "in-memory"
+    transport_name = IN_MEMORY_TRANSPORT
 
     def __init__(self, subscriptions: Subscriptions, dispatcher: SubscriptionDispatcher) -> None:
         self._subscriptions = subscriptions

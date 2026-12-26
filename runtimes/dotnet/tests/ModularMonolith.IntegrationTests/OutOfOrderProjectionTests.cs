@@ -14,7 +14,7 @@ namespace ModularMonolith.IntegrationTests;
 
 /// <summary>
 /// The parallel saga hands two events of one aggregate to their handlers in any order. These tests run the
-/// handlers directly, in the orders that used to leave a stale projection.
+/// handlers directly, in both orders, and twice.
 /// </summary>
 public sealed class OutOfOrderProjectionTests(ModularMonolithWebAppFactory factory) : IClassFixture<ModularMonolithWebAppFactory>
 {

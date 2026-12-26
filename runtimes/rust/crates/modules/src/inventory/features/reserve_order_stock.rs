@@ -6,7 +6,6 @@ use crate::inventory::domain::InventoryErrors;
 use crate::inventory::domain::OrderStockRejectedDomainEvent;
 use crate::inventory::domain::OrderStockReservedDomainEvent;
 use crate::inventory::domain::ReservedLineSnapshot;
-use crate::inventory::domain::StockItem;
 use crate::inventory::domain::StockReservation;
 use crate::orders::contracts::OrderPlacedIntegrationEvent;
 use chrono::DateTime;
@@ -60,11 +59,8 @@ impl ReserveOrderStockHandler {
         }
 
         let utc_now = clock.utc_now();
-        let mut distinct_ids: Vec<Uuid> = cmd.lines.iter().map(|l| l.product_id).collect();
-        distinct_ids.sort();
-        distinct_ids.dedup();
-
-        let mut locked_items = db.get_by_product_ids_for_update(&distinct_ids).await?;
+        let product_ids: Vec<Uuid> = cmd.lines.iter().map(|l| l.product_id).collect();
+        let mut locked_items = db.get_by_product_ids_for_update(&product_ids).await?;
 
         let mut shortages = Vec::new();
         for line in &cmd.lines {
@@ -136,10 +132,7 @@ impl ReserveOrderStockHandler {
         );
         all_events.extend(reservation.take_domain_events());
 
-        let updated_items: Vec<StockItem> = distinct_ids
-            .iter()
-            .filter_map(|id| locked_items.remove(id))
-            .collect();
+        let updated_items: Vec<_> = locked_items.into_values().collect();
 
         db.save_new_reservation_atomic(&updated_items, &movements, &reservation, &all_events)
             .await

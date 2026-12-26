@@ -13,11 +13,6 @@ from modular_monolith.modules.orders.domain.orders.order_line_snapshot import Or
 from modular_monolith.modules.orders.domain.orders.order_placed_domain_event import OrderPlacedDomainEvent
 from modular_monolith.modules.orders.domain.orders.order_status import OrderStatus
 
-
-def _round_money(val: Decimal) -> Decimal:
-    return val.quantize(Decimal("0.01"))
-
-
 MAX_AMOUNT = Decimal("9999999999999999.99")
 """The largest line total or order total the numeric(18,2) columns hold."""
 
@@ -112,7 +107,7 @@ class Order(Entity):
                 return Result.failure(OrderErrors.AMOUNT_TOO_LARGE)
             items.append(oi)
             total += oi.line_total
-        if _round_money(total) > MAX_AMOUNT:
+        if total > MAX_AMOUNT:
             return Result.failure(OrderErrors.AMOUNT_TOO_LARGE)
 
         clean_customer_name = customer_name.strip()
@@ -131,7 +126,7 @@ class Order(Entity):
             shipping_country=shipping_country.strip(),
             shipping_postal_code=shipping_postal_code.strip(),
             currency=currency.strip().upper(),
-            total_amount=_round_money(total),
+            total_amount=total,
             status=OrderStatus.PENDING_STOCK,
             carrier=None,
             tracking_code=None,
@@ -147,13 +142,14 @@ class Order(Entity):
                 order_id=order.id,
                 order_number=order.order_number,
                 customer_id=order.customer_id,
-                customer_name=resolved_recipient,
+                customer_name=order.customer_name,
                 customer_email=order.customer_email,
                 shipping_street=order.shipping_street,
                 shipping_city=order.shipping_city,
                 shipping_country=order.shipping_country,
                 shipping_postal_code=order.shipping_postal_code,
                 items=tuple(line_snapshots),
+                recipient_name=resolved_recipient,
             )
         )
         return Result.success(order)

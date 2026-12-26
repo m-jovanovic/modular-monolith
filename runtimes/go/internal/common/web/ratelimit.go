@@ -1,7 +1,6 @@
 package web
 
 import (
-	"encoding/json"
 	"math"
 	"net/http"
 	"strconv"
@@ -25,14 +24,9 @@ type fixedWindow struct {
 	count int
 }
 
-func NewRateLimiter(permits int, window time.Duration) *RateLimiter {
-	return &RateLimiter{permits: max(1, permits), window: max(time.Second, window), windows: map[string]*fixedWindow{}}
-}
-
-// WithTrustedProxies keys the limit on the client behind these proxies instead of the socket peer.
-func (l *RateLimiter) WithTrustedProxies(proxies *TrustedProxies) *RateLimiter {
-	l.proxies = proxies
-	return l
+// NewRateLimiter keys the limit on the client behind proxies; with nil proxies that is the socket peer.
+func NewRateLimiter(permits int, window time.Duration, proxies *TrustedProxies) *RateLimiter {
+	return &RateLimiter{permits: max(1, permits), window: max(time.Second, window), windows: map[string]*fixedWindow{}, proxies: proxies}
 }
 
 // Limit answers 429 with Retry-After once a client used up the current window.
@@ -40,9 +34,7 @@ func (l *RateLimiter) Limit(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if retryAfter, ok := l.allow(l.proxies.ClientIP(r), time.Now()); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(retryAfter.Seconds()))))
-			w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_ = json.NewEncoder(w).Encode(ProblemDetails{
+			writeProblemDetails(w, ProblemDetails{
 				Type:   "https://tools.ietf.org/html/rfc6585#section-4",
 				Title:  "Too many requests",
 				Status: http.StatusTooManyRequests,

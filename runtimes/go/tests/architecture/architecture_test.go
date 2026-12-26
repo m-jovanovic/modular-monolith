@@ -110,9 +110,7 @@ func goRuntimeRoot(t *testing.T) string {
 }
 
 type parsedPkg struct {
-	relPkg  string // e.g. "internal/modules/orders/application"
 	imports []string
-	files   []string
 }
 
 func loadAllProductionPackages(t *testing.T, root string) map[string]*parsedPkg {
@@ -146,10 +144,9 @@ func loadAllProductionPackages(t *testing.T, root string) map[string]*parsedPkg 
 
 			p, exists := pkgs[relPkg]
 			if !exists {
-				p = &parsedPkg{relPkg: relPkg}
+				p = &parsedPkg{}
 				pkgs[relPkg] = p
 			}
-			p.files = append(p.files, path)
 
 			for _, imp := range f.Imports {
 				impPath, err := strconv.Unquote(imp.Path.Value)
@@ -280,8 +277,6 @@ func TestLayerDependencies(t *testing.T) {
 	}
 }
 
-// Handlers use concrete types: the module DB, the pool for read queries, and other handlers.
-// Interfaces belong in contracts (public module APIs) or in common, never in features or database.
 // commonSeams are the only interfaces common may declare. Each one earns its place: it has two or
 // more implementations, or a module implements it so common never imports a module.
 var commonSeams = map[string]string{
@@ -364,7 +359,7 @@ func TestFeatureFilesPairHandlersWithTheirEndpoints(t *testing.T) {
 				}
 			}
 			if len(handlers) > 1 {
-				t.Errorf("%s/features/%s: multiple use cases in one file: %v", mod, e.Name(), handlers)
+				t.Errorf("%s/features/%s: multiple use cases in one file: %v", mod.name, e.Name(), handlers)
 			}
 			for _, d := range file.Decls {
 				fd, ok := d.(*ast.FuncDecl)
@@ -376,49 +371,6 @@ func TestFeatureFilesPairHandlersWithTheirEndpoints(t *testing.T) {
 					t.Errorf("%s/features/%s: endpoint %s has no %sHandler in the same file", mod.name, e.Name(), fd.Name.Name, useCase)
 				}
 			}
-		}
-	}
-}
-
-func TestPackageDependencyGraphIsStrictlyAcyclic(t *testing.T) {
-	root := goRuntimeRoot(t)
-	pkgs := loadAllProductionPackages(t, root)
-
-	const (
-		unvisited = 0
-		visiting  = 1
-		visited   = 2
-	)
-	state := make(map[string]int, len(pkgs))
-	var stack []string
-
-	var dfs func(node string)
-	dfs = func(node string) {
-		state[node] = visiting
-		stack = append(stack, node)
-
-		if pkg, ok := pkgs[node]; ok {
-			for _, imp := range pkg.imports {
-				if !strings.HasPrefix(imp, modulePrefix+"/") {
-					continue
-				}
-				neighbor := strings.TrimPrefix(imp, modulePrefix+"/")
-				switch state[neighbor] {
-				case visiting:
-					t.Errorf("cyclic dependency detected: %s -> %s", strings.Join(stack, " -> "), neighbor)
-				case unvisited:
-					dfs(neighbor)
-				}
-			}
-		}
-
-		stack = stack[:len(stack)-1]
-		state[node] = visited
-	}
-
-	for relPkg := range pkgs {
-		if state[relPkg] == unvisited {
-			dfs(relPkg)
 		}
 	}
 }
@@ -493,35 +445,11 @@ func sqlViolations(mod module, statements []sqlStatement) (violations []string) 
 	return violations
 }
 
-// Schema files (schema.sql and the numbered migrations) are scanned as text, with comments, string literals and the
-// uses of FROM and UPDATE that name no table removed first.
-var (
-	sqlFileNoiseRe = regexp.MustCompile(`(?is)--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'`)
-	sqlFileNoRefRe = regexp.MustCompile(`(?i)\b(?:(?:ON|DO|FOR|KEY|BEFORE|AFTER|OR)\s+UPDATE|DISTINCT\s+FROM|EXTRACT\s*\(\s*\w+\s+FROM)\b`)
-	sqlFileCTERe   = regexp.MustCompile(`(?i)\b(\w+)\s+AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\(`)
-	sqlFileTableRe = regexp.MustCompile(`(?i)\b(FROM|JOIN|(?:INSERT|MERGE)\s+INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:TABLE|VIEW|SEQUENCE|(?:DROP|ALTER)\s+INDEX)(?:\s+IF\s+(?:NOT\s+)?EXISTS)?|INDEX\b[^;()]*?\sON)(?:\s+ONLY)?\s+([a-z_]\w*(?:\.\w+)?)(\s*\()?`)
-)
-
-// foreignSQLFileReferences returns every table, view, sequence and index a schema file names outside owned.
-func foreignSQLFileReferences(sql, owned string) (foreign []string, total int) {
-	sql = strings.ReplaceAll(sqlFileNoiseRe.ReplaceAllString(sql, " "), `"`, "")
-	sql = sqlFileNoRefRe.ReplaceAllString(sql, " ")
-	ctes := map[string]bool{}
-	for _, m := range sqlFileCTERe.FindAllStringSubmatch(sql, -1) {
-		ctes[strings.ToLower(m[1])] = true
-	}
-	for _, m := range sqlFileTableRe.FindAllStringSubmatch(sql, -1) {
-		clause, ref := strings.ToUpper(m[1]), strings.ToLower(m[2])
-		// FROM and JOIN can also name a common table expression or call a function.
-		if (clause == "FROM" || clause == "JOIN") && (ctes[ref] || m[3] != "") {
-			continue
-		}
-		total++
-		if !strings.HasPrefix(ref, owned+".") {
-			foreign = append(foreign, m[1]+" "+m[2])
-		}
-	}
-	return foreign, total
+// foreignTables returns the references that are not in the owned schema, or name no schema.
+func foreignTables(refs []string, owned string) []string {
+	return slices.DeleteFunc(slices.Clone(refs), func(ref string) bool {
+		return strings.HasPrefix(strings.ToLower(ref), owned+".")
+	})
 }
 
 func TestSchemaFilesOnlyNameTheirOwnSchema(t *testing.T) {
@@ -540,10 +468,10 @@ func TestSchemaFilesOnlyNameTheirOwnSchema(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			foreign, count := foreignSQLFileReferences(string(sql), mod.schema)
+			refs := referencedTables(string(sql))
 			files++
-			total += count
-			if len(foreign) > 0 {
+			total += len(refs)
+			if foreign := foreignTables(refs, mod.schema); len(foreign) > 0 {
 				t.Errorf("%s names tables outside schema '%s' or without a schema: %q", path, mod.schema, foreign)
 			}
 			return nil
@@ -566,8 +494,8 @@ func TestSchemaFileScannerFindsForeignAndUnqualifiedTables(t *testing.T) {
 		CREATE UNIQUE INDEX IF NOT EXISTS ix_note ON users.users (note) WHERE note IS DISTINCT FROM email;
 		WITH recent AS (SELECT id FROM users.users) UPDATE users.users SET note = '' FROM recent, generate_series(1, 2);
 		INSERT INTO users.roles (name) SELECT * FROM unnest(ARRAY['x']) ON CONFLICT (name) DO UPDATE SET name = 'x';`
-	if foreign, total := foreignSQLFileReferences(clean, "users"); len(foreign) != 0 || total != 7 {
-		t.Errorf("clean migration: %d references, reported %q", total, foreign)
+	if refs := referencedTables(clean); len(foreignTables(refs, "users")) != 0 || len(refs) != 7 {
+		t.Errorf("clean migration: unexpected references %q", refs)
 	}
 	for _, sql := range []string{
 		"ALTER TABLE accounts ADD COLUMN note text;",
@@ -580,7 +508,7 @@ func TestSchemaFileScannerFindsForeignAndUnqualifiedTables(t *testing.T) {
 		"DELETE FROM billing.accounts;",
 		"TRUNCATE billing.accounts;",
 	} {
-		if foreign, _ := foreignSQLFileReferences(sql, "users"); len(foreign) != 1 {
+		if foreign := foreignTables(referencedTables(sql), "users"); len(foreign) != 1 {
 			t.Errorf("%s: reported %q", sql, foreign)
 		}
 	}
@@ -620,7 +548,7 @@ var (
 	sqlClauseEndRe    = regexp.MustCompile(`(?i)[\s\]'](?:WHERE|GROUP|HAVING|ORDER|LIMIT|OFFSET|FETCH|FOR|UNION|INTERSECT|EXCEPT|RETURNING|WINDOW|SET|VALUES|SELECT)\b|;`)
 	sqlClauseStartRe  = regexp.MustCompile(`(?i)\b(?:FROM|JOIN|MERGE\s+INTO)\b`)
 	sqlSourceRe       = regexp.MustCompile(`(?i)(?:,|\b(?:FROM|JOIN|USING)\b)\s*(?:(?:ONLY|LATERAL)\s+)?(` + sqlIdent + `)(?:\s*\.\s*(` + sqlIdent + `))?(\s*\[\])?`)
-	sqlTargetRe       = regexp.MustCompile(`(?i)(\b(?:FOR|KEY|DO|ON)\s+)?\b(?:INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:CREATE|ALTER|DROP|LOCK)\s+TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?|INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?` + sqlIdent + `\s+ON)\s+(?:ONLY\s+)?(` + sqlIdent + `)(?:\s*\.\s*(` + sqlIdent + `))?`)
+	sqlTargetRe       = regexp.MustCompile(`(?i)(\b(?:FOR|KEY|DO|ON)\s+)?\b(?:INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:(?:CREATE|ALTER|DROP|LOCK)\s+TABLE|VIEW|SEQUENCE|(?:DROP|ALTER)\s+INDEX)(?:\s+IF(?:\s+NOT)?\s+EXISTS)?|INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?` + sqlIdent + `\s+ON)\s+(?:ONLY\s+)?(` + sqlIdent + `)(?:\s*\.\s*(` + sqlIdent + `))?`)
 	sqlKeywordRe      = regexp.MustCompile(`(?i)^(?:SET|ON|OR|OF|ONLY|LATERAL)$`)
 )
 

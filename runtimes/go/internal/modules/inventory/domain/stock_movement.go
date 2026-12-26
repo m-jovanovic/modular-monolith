@@ -17,12 +17,12 @@ type StockMovement struct {
 	OccurredAtUTC time.Time
 }
 
-func newMovement(stockItemID, productID uuid.UUID, sku string, mType StockMovementType, delta int, ref string, now time.Time) StockMovement {
+func (s *StockItem) movement(mType StockMovementType, delta int, ref string, now time.Time) StockMovement {
 	return StockMovement{
 		ID:            uuid.Must(uuid.NewV7()),
-		StockItemID:   stockItemID,
-		ProductID:     productID,
-		SKU:           sku,
+		StockItemID:   s.ID,
+		ProductID:     s.ProductID,
+		SKU:           s.SKU,
 		MovementType:  mType,
 		QuantityDelta: delta,
 		Reference:     ref,

@@ -49,16 +49,18 @@ const without = (flat, services) =>
   new Set([...flat].filter((line) => !services.some((name) => line.startsWith(`services.${name}.`))));
 
 // The project name decides the compose project, container and volume names, so this one makes them comparable.
-const OPTIONS = { projectName: "modular-monolith", runtime: "go", mode: "reference", includeUi: true };
+const OPTIONS = { projectName: "modular-monolith", mode: "reference", includeUi: true };
 
 const ALWAYS = [
+  // Quoted, because a project can be called 2026.
+  "- name = modular-monolith",
+  '+ name = "modular-monolith"',
   // One runtime, promoted to the project root: nothing to choose.
   "- services.api.build.dockerfile = runtimes/${APP_RUNTIME:-dotnet}/Dockerfile",
   "+ services.api.build.dockerfile = Dockerfile",
   // Shortcuts for working on the template's own images; a generated project keeps the Dockerfile's defaults.
   "- services.api.build.args.CARGO_PROFILE = ${CARGO_PROFILE:-release}",
   "- services.api.build.args.RUN_ANALYZERS = ${RUN_ANALYZERS:-false}",
-  "- services.api.environment.APP_RUNTIME = ${APP_RUNTIME:-dotnet}",
   // Telemetry carries the project's own name.
   '- services.api.environment.OTEL_SERVICE_NAME = "ModularMonolith.Api"',
   '+ services.api.environment.OTEL_SERVICE_NAME = "modular-monolith.Api"',
@@ -128,16 +130,19 @@ const COMPOSE_VARIANTS = [
 
 // Local Keycloak settings are only in the .env.example of a project that runs it.
 const NO_KEYCLOAK = ["- KEYCLOAK_PORT=8081", "- KEYCLOAK_ADMIN=admin", "- KEYCLOAK_ADMIN_PASSWORD=admin"];
+// The broker's host ports are only in the .env.example of a project that runs it.
+const NO_RABBITMQ = ["- RABBITMQ_PORT=5672", "- RABBITMQ_MANAGEMENT_PORT=15672"];
 const SINGLE_RUNTIME = "- APP_RUNTIME=dotnet";
 
 const ENV_VARIANTS = [
-  { name: "default", options: {}, expected: [SINGLE_RUNTIME, ...NO_KEYCLOAK] },
+  { name: "default", options: {}, expected: [SINGLE_RUNTIME, ...NO_KEYCLOAK, ...NO_RABBITMQ] },
   {
     name: "skeleton without UI",
     options: { mode: "skeleton", includeUi: false },
     expected: [
       SINGLE_RUNTIME,
       ...NO_KEYCLOAK,
+      ...NO_RABBITMQ,
       ...["CATALOG", "INVENTORY", "ORDERS", "SHIPMENTS"].map((name) => `- ${name}_UPSTREAM=http://api:8080`),
       // Settings of the web console.
       "- WEB_PORT=3000",
@@ -156,6 +161,7 @@ const ENV_VARIANTS = [
     options: { authMode: "oidc", oidcProvider: "keycloak" },
     expected: [
       SINGLE_RUNTIME,
+      ...NO_RABBITMQ,
       "- AUTH_MODE=LocalJwt",
       "+ AUTH_MODE=Oidc",
       "- AUTH_OIDC_AUTHORITY=",

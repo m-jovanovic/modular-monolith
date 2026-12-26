@@ -18,9 +18,8 @@ from pathlib import Path
 from runtimes import RUNTIME, root
 from sandbox import image_id, sandbox
 from score import PatchFailed, score
-from workspace import HERE, REPO, RUNTIMES, git, prepare
+from workspace import HERE, REPO, RUNTIMES, TASKS, git, prepare
 
-TASKS = ("stock-by-category", "discontinue-guard", "customer-returns")
 AGENT = HERE.parent
 # HTTP probes share a process-local token cache and endpoint.
 judge_lock = threading.Lock()
@@ -118,7 +117,7 @@ def generate(config, task, runtime, condition, run, record):
             )
         record["agent"] = agent_result(transcript, result.returncode, time.monotonic() - start)
         if result.returncode or record["agent"]["is_error"]:
-            record["status"] = "timed_out" if result.returncode == 124 else "agent_failed"
+            record["status"] = "agent_failed"
             return None
         # Only the patch crosses into the judge. No agent-written Git metadata or hooks run on the host.
         patch = box.run(

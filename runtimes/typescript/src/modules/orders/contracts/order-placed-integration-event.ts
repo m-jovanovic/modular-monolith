@@ -16,35 +16,6 @@ export interface OrderPlacedIntegrationEvent extends IIntegrationEvent {
   readonly items: readonly OrderLineItemContract[];
 }
 
-export function createOrderPlacedIntegrationEvent(params: {
-  id: string;
-  occurredOnUtc: Date;
-  orderId: string;
-  orderNumber: string;
-  customerId: string;
-  customerName: string;
-  recipientName?: string | null;
-  customerEmail: string;
-  shippingStreet: string;
-  shippingCity: string;
-  shippingCountry: string;
-  shippingPostalCode: string;
-  items: readonly OrderLineItemContract[];
-}): OrderPlacedIntegrationEvent {
-  return {
-    id: params.id,
-    eventTypeName: "OrderPlacedIntegrationEvent",
-    occurredOnUtc: params.occurredOnUtc,
-    orderId: params.orderId,
-    orderNumber: params.orderNumber,
-    customerId: params.customerId,
-    customerName: params.customerName,
-    recipientName: params.recipientName ?? params.customerName,
-    customerEmail: params.customerEmail,
-    shippingStreet: params.shippingStreet,
-    shippingCity: params.shippingCity,
-    shippingCountry: params.shippingCountry,
-    shippingPostalCode: params.shippingPostalCode,
-    items: params.items,
-  };
+export function createOrderPlacedIntegrationEvent(params: Omit<OrderPlacedIntegrationEvent, "eventTypeName">): OrderPlacedIntegrationEvent {
+  return { ...params, recipientName: params.recipientName ?? params.customerName, eventTypeName: "OrderPlacedIntegrationEvent" };
 }

@@ -39,16 +39,24 @@ func TestArgon2idCrossRuntimeVectorAndConstantTimeVerification(t *testing.T) {
 		t.Fatalf("Argon2id PHC vector mismatch:\n got: %s\nwant: %s", got, wantArgon2)
 	}
 
-	if !hasher.Verify("Demo!Admin123", wantArgon2) {
+	verify := func(password, encodedHash string) bool {
+		t.Helper()
+		ok, err := hasher.Verify(t.Context(), password, encodedHash)
+		if err != nil {
+			t.Fatalf("Verify failed: %v", err)
+		}
+		return ok
+	}
+	if !verify("Demo!Admin123", wantArgon2) {
 		t.Fatalf("expected Verify to succeed for matching Argon2id PHC password")
 	}
-	if hasher.Verify("Demo!Wrong123", wantArgon2) {
+	if verify("Demo!Wrong123", wantArgon2) {
 		t.Fatalf("expected Verify to fail for wrong password")
 	}
 
 	// Argon2id is the only accepted format: a PBKDF2-shaped hash never verifies.
 	const pbkdf2Shaped = "052FA53CFC3153F254681FEAA8AD99823A64DF0C897AA211AC06E8236D1A56BF-000102030405060708090A0B0C0D0E0F"
-	if hasher.Verify("Demo!Admin123", pbkdf2Shaped) {
+	if verify("Demo!Admin123", pbkdf2Shaped) {
 		t.Fatalf("expected Verify to reject a non-Argon2id hash")
 	}
 
@@ -65,19 +73,19 @@ func TestArgon2idCrossRuntimeVectorAndConstantTimeVerification(t *testing.T) {
 		"$argon2id$v=19$m=19456,t=2,p=1$!!!$!!!",
 	}
 	for _, bad := range malformed {
-		if hasher.Verify("Demo!Admin123", bad) {
+		if verify("Demo!Admin123", bad) {
 			t.Fatalf("expected Verify to reject malformed hash %q", bad)
 		}
 	}
 
-	randomHash, err := hasher.Hash("Secret!Password1")
+	randomHash, err := hasher.Hash(t.Context(), "Secret!Password1")
 	if err != nil {
 		t.Fatalf("Hash failed: %v", err)
 	}
 	if !strings.HasPrefix(randomHash, "$argon2id$v=19$m=19456,t=2,p=1$") {
 		t.Fatalf("expected Argon2id PHC prefix, got %s", randomHash)
 	}
-	if !hasher.Verify("Secret!Password1", randomHash) {
+	if !verify("Secret!Password1", randomHash) {
 		t.Fatal("expected random-salt Hash to verify")
 	}
 }
@@ -111,6 +119,17 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 		t.Fatalf("unexpected minimal ADO URL: %s", minimalADO)
 	}
 
+	for value, want := range map[string]string{"VerifyFull": "verify-full", "VerifyCA": "verify-ca", "verify-full": "verify-full", "Prefer": "prefer"} {
+		if got, err := common.ParseDatabaseURL("Host=db;SSL Mode=" + value); err != nil || !strings.HasSuffix(got, "?sslmode="+want) {
+			t.Fatalf("SSL Mode=%s: got %q, %v", value, got, err)
+		}
+	}
+	for _, bad := range []string{"Host=db;SSL Mode=sometimes", "postgres://db/app?sslmode=sometimes"} {
+		if _, err := common.ParseDatabaseURL(bad); err == nil {
+			t.Fatalf("%q must be refused", bad)
+		}
+	}
+
 	// Default env loading
 	t.Setenv("PORT", "8085;8086")
 	t.Setenv("DATABASE_URL", "")
@@ -118,9 +137,9 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 	t.Setenv("ASPNETCORE_ENVIRONMENT", "Production")
 	t.Setenv("Authentication__Mode", "LocalJwt")
 	t.Setenv("Jwt__SecretKey", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-prod")
-	t.Setenv("Database__ApplyMigrationsOnStartup", "notabool")
+	t.Setenv("Database__ApplyMigrationsOnStartup", "")
 	t.Setenv("DATABASE_APPLY_MIGRATIONS", "false")
-	t.Setenv("EventBus__ChannelCapacity", "notanint")
+	t.Setenv("EventBus__ChannelCapacity", " ")
 	t.Setenv("EVENTBUS_CHANNEL_CAPACITY", "256")
 	t.Setenv("Cors__AllowedOrigins__0", "https://ops.example.com")
 
@@ -133,6 +152,21 @@ func TestParseDatabaseURLAndLoadConfigFromEnv(t *testing.T) {
 	}
 	if len(cfg.CorsAllowedOrigins) != 1 || cfg.CorsAllowedOrigins[0] != "https://ops.example.com" {
 		t.Fatalf("unexpected CORS origins: %+v", cfg.CorsAllowedOrigins)
+	}
+
+	// A value that cannot be read stops startup and names the setting.
+	for key, bad := range map[string]string{"Database__ApplyMigrationsOnStartup": "notabool", "EventBus__ChannelCapacity": "1.5"} {
+		t.Setenv(key, bad)
+		if _, err := common.LoadConfigFromEnv(); err == nil || !strings.Contains(err.Error(), key) {
+			t.Fatalf("expected %s=%s to be refused by name, got %v", key, bad, err)
+		}
+		t.Setenv(key, "")
+	}
+	for value, want := range map[string]bool{"no": false, "OFF": false, "0": false, "Yes": true, "on": true, "1": true} {
+		t.Setenv("Authentication__Oidc__AutoProvisionUsers", value)
+		if cfg, err := common.LoadConfigFromEnv(); err != nil || cfg.OidcAutoProvisionUsers != want {
+			t.Fatalf("AutoProvisionUsers=%s: got %t, %v", value, cfg.OidcAutoProvisionUsers, err)
+		}
 	}
 
 	// Placeholder secret outside Development should fail fast

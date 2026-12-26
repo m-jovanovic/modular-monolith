@@ -21,8 +21,6 @@ class CancelPurchaseOrderHandler:
         order = await self._db.lock_purchase_order(order_id)
         if order is None:
             return Result.failure(NOT_FOUND)
-        if order.status == "Cancelled":
-            return Result.success()
         result = order.cancel(self.clock())
         if result.is_success:
             await self._db.update_purchase_order(order)
