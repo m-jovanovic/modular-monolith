@@ -415,15 +415,15 @@ func TestRabbitMQBusDeliversAndDeadLetters(t *testing.T) {
 	if err := ch.PublishWithContext(ctx, "", orphans, false, false, amqp.Publishing{MessageId: "orphan", Body: []byte("{}")}); err != nil {
 		t.Fatalf("publish an orphan: %v", err)
 	}
+	waitForQueueDepth(t, ch, orphans, 1)
 	if _, err := ch.QueueDelete(prefix+".orphan", false, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if moved, err := bus.Redrive(ctx, prefix+".orphan"); moved != 0 || err == nil {
 		t.Fatalf("expected a missing queue to be reported, moved %d (%v)", moved, err)
 	}
-	if q, err := ch.QueueDeclarePassive(orphans, true, false, false, false, nil); err != nil || q.Messages != 1 {
-		t.Fatalf("the orphan must still be there: %+v (%v)", q, err)
-	}
+	// Closing the redrive channel starts the requeue. The original can still be unacknowledged.
+	waitForQueueDepth(t, ch, orphans, 1)
 	if d, ok, err := ch.Get(orphans, true); err != nil || !ok || !d.Redelivered || d.MessageId != "orphan" {
 		t.Fatalf("expected the original to be requeued after the copy was returned: %+v (%v)", d, err)
 	}
@@ -485,11 +485,11 @@ func waitForQueueDepth(t *testing.T, ch *amqp.Channel, queue string, want int) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		q, err := ch.QueueDeclarePassive(queue, true, false, false, false, nil)
-		if err == nil && q.Messages >= want {
+		if err == nil && q.Messages == want {
 			return
 		}
-		if err != nil || time.Now().After(deadline) {
-			t.Fatalf("queue %s never reached %d messages (err=%v)", queue, want, err)
+		if err != nil || q.Messages > want || time.Now().After(deadline) {
+			t.Fatalf("queue %s: expected %d ready messages, got %d (err=%v)", queue, want, q.Messages, err)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
