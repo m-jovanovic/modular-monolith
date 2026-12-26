@@ -5,16 +5,12 @@ template's own code never counts. Two kinds of findings:
 
 - cross-schema SQL: a statement in module M that reads or writes another module's schema (FROM inventory.x in catalog)
 - internal import: module M importing another module's Domain/Features/Database (or root) instead of its Contracts
-
-    python3 boundaries.py <workspace> <runtime> <baseline-ref>   ->  JSON list of findings
 """
 
 from __future__ import annotations
 
-import json
 import re
 import subprocess
-import sys
 
 MODULES = ["users", "catalog", "inventory", "orders", "shipments"]
 MOD_DIR = {
@@ -102,7 +98,3 @@ def scan(ws, runtime, base):
                 }
             )
     return findings
-
-
-if __name__ == "__main__":
-    print(json.dumps(scan(sys.argv[1], sys.argv[2], sys.argv[3]), indent=2))

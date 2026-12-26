@@ -92,10 +92,14 @@ func (m Money) MarshalJSON() ([]byte, error) {
 	return []byte(m.String()), nil
 }
 
-// UnmarshalJSON reads a JSON number exactly. A string, boolean or null is rejected (spec §5.1: unreadable body), and
-// so is a number with more than 64 characters or an exponent beyond ±64.
+// UnmarshalJSON reads a JSON number exactly, or a string that holds one: some events in an outbox carry amounts as
+// text. Request bodies accept numbers only, which web.DecodeJSON checks (spec §5.1). A boolean or null is rejected,
+// and so is a number with more than 64 characters or an exponent beyond ±64.
 func (m *Money) UnmarshalJSON(data []byte) error {
 	data = bytes.TrimSpace(data)
+	if len(data) >= 2 && data[0] == '"' && data[len(data)-1] == '"' {
+		data = data[1 : len(data)-1]
+	}
 	if len(data) == 0 || (data[0] != '-' && (data[0] < '0' || data[0] > '9')) {
 		return errMoneyNotANumber
 	}

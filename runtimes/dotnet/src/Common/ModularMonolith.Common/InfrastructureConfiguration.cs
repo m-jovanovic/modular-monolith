@@ -44,6 +44,13 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
             return true;
         }
 
+        if (exception is BadHttpRequestException badRequest)
+        {
+            // A missing or wrong Content-Type (415) or an oversized body (413).
+            await StatusCodeProblems.For(badRequest.StatusCode).ExecuteAsync(httpContext);
+            return true;
+        }
+
         if (exception is DbUpdateConcurrencyException
             or PostgresException { SqlState: PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.DeadlockDetected })
         {
@@ -63,7 +70,7 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
             };
 
             httpContext.Response.StatusCode = StatusCodes.Status409Conflict;
-            await httpContext.Response.WriteAsJsonAsync(conflict, cancellationToken);
+            await httpContext.Response.WriteAsJsonAsync(conflict, options: null, "application/problem+json", cancellationToken);
             return true;
         }
 
@@ -82,7 +89,7 @@ public sealed class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logge
         };
 
         httpContext.Response.StatusCode = problemDetails.Status.Value;
-        await httpContext.Response.WriteAsJsonAsync(problemDetails, cancellationToken);
+        await httpContext.Response.WriteAsJsonAsync(problemDetails, options: null, "application/problem+json", cancellationToken);
         return true;
     }
 }
@@ -116,7 +123,8 @@ public static class InfrastructureConfiguration
     public static IServiceCollection AddCommonInfrastructure(
         this IServiceCollection services,
         IConfiguration configuration,
-        string serviceName)
+        string serviceName,
+        bool isDevelopment)
     {
         JwtSecurityTokenHandler.DefaultInboundClaimTypeMap.Clear();
 
@@ -124,6 +132,7 @@ public static class InfrastructureConfiguration
 
         // Binding failures throw in every environment so GlobalExceptionHandler answers them with one 400 contract.
         services.Configure<Microsoft.AspNetCore.Routing.RouteHandlerOptions>(options => options.ThrowOnBadRequest = true);
+        services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Converters.Add(new RequestTextConverter()));
 
         services.TryAddSingleton(TimeProvider.System);
         services.AddMemoryCache();
@@ -173,7 +182,7 @@ public static class InfrastructureConfiguration
 
         services.AddEventBus(configuration);
 
-        ConfigureAuthenticationAndAuthorization(services, configuration);
+        ConfigureAuthenticationAndAuthorization(services, configuration, isDevelopment);
 
         services.AddHealthChecks();
         services.AddAppRateLimiting(configuration);
@@ -186,7 +195,8 @@ public static class InfrastructureConfiguration
 
     private static void ConfigureAuthenticationAndAuthorization(
         IServiceCollection services,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        bool isDevelopment)
     {
         services.Configure<AuthenticationSettings>(configuration.GetSection(AuthenticationSettings.SectionName));
         services.Configure<JwtOptions>(configuration.GetSection(JwtOptions.SectionName));
@@ -206,6 +216,12 @@ public static class InfrastructureConfiguration
             throw new InvalidOperationException("Authentication:Oidc:Audience is required in OIDC mode.");
         }
 
+        if (authSettings.IsOidcMode && string.IsNullOrWhiteSpace(authSettings.Oidc.Authority))
+        {
+            throw new InvalidOperationException(
+                "Authentication:Oidc:Authority must be configured when Authentication:Mode is 'Oidc'.");
+        }
+
         FirstAdminOptions firstAdmin = configuration
             .GetSection(FirstAdminOptions.SectionName)
             .Get<FirstAdminOptions>() ?? new FirstAdminOptions();
@@ -216,6 +232,15 @@ public static class InfrastructureConfiguration
             throw new InvalidOperationException("FirstAdmin:Email and FirstAdmin:Password must be configured together.");
         }
 
+        JwtOptions jwtOptions = configuration
+            .GetSection(JwtOptions.SectionName)
+            .Get<JwtOptions>() ?? new JwtOptions();
+
+        // Checked here and not in the options callback, which runs with the first request.
+        byte[] signingKeyBytes = authSettings.IsOidcMode
+            ? []
+            : JwtSecretValidator.ValidateLocalJwtSecret(jwtOptions.SecretKey, isDevelopment);
+
         services
             .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer(options =>
@@ -224,12 +249,6 @@ public static class InfrastructureConfiguration
 
                 if (authSettings.IsOidcMode)
                 {
-                    if (string.IsNullOrWhiteSpace(authSettings.Oidc.Authority))
-                    {
-                        throw new InvalidOperationException(
-                            "Authentication:Oidc:Authority must be configured when Authentication:Mode is 'Oidc'.");
-                    }
-
                     options.Authority = authSettings.Oidc.Authority;
                     options.Audience = authSettings.Oidc.Audience;
                     options.RequireHttpsMetadata = authSettings.Oidc.RequireHttpsMetadata;
@@ -268,20 +287,6 @@ public static class InfrastructureConfiguration
                 }
                 else
                 {
-                    JwtOptions jwtOptions = configuration
-                        .GetSection(JwtOptions.SectionName)
-                        .Get<JwtOptions>() ?? new JwtOptions();
-
-                    string? envName = configuration["ASPNETCORE_ENVIRONMENT"]
-                        ?? configuration["DOTNET_ENVIRONMENT"]
-                        ?? Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
-                        ?? Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT");
-                    bool isDevelopment = string.Equals(envName, "Development", StringComparison.OrdinalIgnoreCase);
-
-                    byte[] signingKeyBytes = JwtSecretValidator.ValidateLocalJwtSecret(
-                        jwtOptions.SecretKey,
-                        isDevelopment);
-
                     options.TokenValidationParameters = new TokenValidationParameters
                     {
                         ValidateIssuer = true,

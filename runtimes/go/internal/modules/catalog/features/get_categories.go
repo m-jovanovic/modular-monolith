@@ -35,24 +35,13 @@ func (h *GetCategoriesHandler) Handle(ctx context.Context, _ GetCategoriesQuery)
 	if err != nil {
 		return domain.Result[[]CategoryResponse]{}, err
 	}
-	if cats == nil {
-		cats = make([]CategoryResponse, 0)
-	}
 	return domain.Success(cats), nil
 }
 
 func GetCategoriesEndpoint(h *GetCategoriesHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		res, err := h.Handle(r.Context(), GetCategoriesQuery{})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		web.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteOK(w, res, err)
 	}
 }
 

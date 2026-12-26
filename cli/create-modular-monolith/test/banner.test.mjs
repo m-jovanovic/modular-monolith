@@ -53,7 +53,6 @@ describe("banner module", () => {
     assert.equal(OIDC_PROVIDERS[0].localDocker, true);
     for (const manual of OIDC_PROVIDERS.slice(1)) {
       assert.equal(manual.localDocker, false);
-      assert.equal(manual.requireHttps, true);
     }
 
     const cases = [

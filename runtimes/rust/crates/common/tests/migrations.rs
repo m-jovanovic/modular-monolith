@@ -36,13 +36,16 @@ const APPLIED: &str = r#"SELECT string_agg(migration_id, ',' ORDER BY migration_
 const WIDGETS: &str =
     "SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') FROM migration_test.widgets";
 
-/// A pool on a database without the test schema; `None` when no test database is configured.
-async fn fresh_pool() -> Option<(PgPool, MutexGuard<'static, ()>)> {
-    let url = std::env::var("APP_TEST_DATABASE_URL").ok()?;
+/// A pool on a database without the test schema. Panics when no test database is configured.
+async fn fresh_pool() -> (PgPool, MutexGuard<'static, ()>) {
+    let url = std::env::var("APP_TEST_DATABASE_URL")
+        .ok()
+        .filter(|url| !url.trim().is_empty())
+        .expect("APP_TEST_DATABASE_URL is not set");
     let guard = SCHEMA_LOCK.lock().await;
     let pool = create_pg_pool(&url).await.expect("test database");
     drop_schema(&pool).await;
-    Some((pool, guard))
+    (pool, guard)
 }
 
 async fn drop_schema(pool: &PgPool) {
@@ -62,10 +65,9 @@ async fn migrate(pool: &PgPool, files: &[MigrationFile]) -> Result<(), String> {
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn migrations_run_in_order_on_a_fresh_database_and_only_once() {
-    let Some((pool, _guard)) = fresh_pool().await else {
-        return;
-    };
+    let (pool, _guard) = fresh_pool().await;
     migrate(&pool, &[ADD_COLOR, DROP_LEGACY])
         .await
         .expect("fresh database");
@@ -91,10 +93,9 @@ async fn migrations_run_in_order_on_a_fresh_database_and_only_once() {
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn an_existing_database_keeps_its_rows_and_gets_only_the_new_migration() {
-    let Some((pool, _guard)) = fresh_pool().await else {
-        return;
-    };
+    let (pool, _guard) = fresh_pool().await;
     // What EF Core or an older version leaves behind: the baseline, no checksum column, and a migration this
     // runtime does not know.
     execute(&pool, BASELINE).await;
@@ -129,10 +130,9 @@ async fn an_existing_database_keeps_its_rows_and_gets_only_the_new_migration() {
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn an_edited_migration_is_refused_and_line_endings_are_not_an_edit() {
-    let Some((pool, _guard)) = fresh_pool().await else {
-        return;
-    };
+    let (pool, _guard) = fresh_pool().await;
     let windows = |sql: &str| -> &'static str { sql.replace('\n', "\r\n").leak() };
     migrate(&pool, &[ADD_COLOR]).await.expect("first start");
     apply_module_schema(
@@ -166,10 +166,9 @@ async fn an_edited_migration_is_refused_and_line_endings_are_not_an_edit() {
 }
 
 #[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn a_failing_migration_rolls_back_and_keeps_the_earlier_ones() {
-    let Some((pool, _guard)) = fresh_pool().await else {
-        return;
-    };
+    let (pool, _guard) = fresh_pool().await;
     let error = migrate(&pool, &[ADD_COLOR, FAILS_HALFWAY])
         .await
         .expect_err("a failing migration");
@@ -191,10 +190,9 @@ async fn a_failing_migration_rolls_back_and_keeps_the_earlier_ones() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn instances_starting_together_apply_each_migration_once() {
-    let Some((pool, _guard)) = fresh_pool().await else {
-        return;
-    };
+    let (pool, _guard) = fresh_pool().await;
     let instances: Vec<_> = (0..4)
         .map(|_| {
             let pool = pool.clone();

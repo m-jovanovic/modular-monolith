@@ -27,7 +27,6 @@ type OrdersOverviewResponse struct {
 	ConfirmedRevenueByCurrency []CurrencyAmountResponse `json:"confirmedRevenueByCurrency"`
 }
 
-// CurrencyAmountResponse is the revenue of one currency.
 type CurrencyAmountResponse struct {
 	Currency string       `json:"currency"`
 	Amount   domain.Money `json:"amount"`
@@ -91,7 +90,7 @@ func (h *GetOrdersOverviewHandler) Handle(ctx context.Context, query GetOrdersOv
 		if revenue != nil {
 			ov.ConfirmedRevenueByCurrency = append(ov.ConfirmedRevenueByCurrency, CurrencyAmountResponse{
 				Currency: currency,
-				Amount:   domain.RoundMoney(*revenue),
+				Amount:   *revenue,
 			})
 		}
 	}
@@ -101,7 +100,6 @@ func (h *GetOrdersOverviewHandler) Handle(ctx context.Context, query GetOrdersOv
 	return domain.Success(ov), nil
 }
 
-// GetOrdersOverviewEndpoint handles GET /api/orders/overview.
 func GetOrdersOverviewEndpoint(h *GetOrdersOverviewHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		customerID, ok := auth.CustomerScope(w, r, PermOrdersManage)
@@ -109,10 +107,6 @@ func GetOrdersOverviewEndpoint(h *GetOrdersOverviewHandler) http.HandlerFunc {
 			return
 		}
 		res, err := h.Handle(r.Context(), GetOrdersOverviewQuery{CustomerID: customerID})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		web.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteOK(w, res, err)
 	}
 }

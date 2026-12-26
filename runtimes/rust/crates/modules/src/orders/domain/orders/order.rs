@@ -37,7 +37,7 @@ pub struct Order {
     pub created_at_utc: DateTime<Utc>,
     pub updated_at_utc: DateTime<Utc>,
     pub items: Vec<OrderItem>,
-    domain_events: Vec<DomainEventEnvelope>,
+    pub(crate) domain_events: Vec<DomainEventEnvelope>,
 }
 
 impl Order {
@@ -75,7 +75,6 @@ impl Order {
             total += line_total;
             items.push(OrderItem {
                 id: Uuid::now_v7(),
-                order_id,
                 product_id: line.product_id,
                 sku: line.sku.clone(),
                 product_name: line.product_name.clone(),
@@ -137,66 +136,13 @@ impl Order {
             tracking_code: None,
             rejection_reason: None,
             cancellation_reason: None,
-            idempotency_key: idempotency_key
-                .map(str::trim)
-                .filter(|k| !k.is_empty())
-                .map(str::to_string),
+            idempotency_key: idempotency_key.map(str::to_string),
             fulfilment_started_at_utc: None,
             created_at_utc: utc_now,
             updated_at_utc: utc_now,
             items,
             domain_events: vec![ev],
         })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn rehydrate(
-        id: Uuid,
-        order_number: String,
-        customer_id: Uuid,
-        customer_name: String,
-        customer_email: String,
-        shipping_street: String,
-        shipping_city: String,
-        shipping_country: String,
-        shipping_postal_code: String,
-        currency: String,
-        total_amount: Decimal,
-        status: OrderStatus,
-        carrier: Option<String>,
-        tracking_code: Option<String>,
-        rejection_reason: Option<String>,
-        cancellation_reason: Option<String>,
-        idempotency_key: Option<String>,
-        fulfilment_started_at_utc: Option<DateTime<Utc>>,
-        created_at_utc: DateTime<Utc>,
-        updated_at_utc: DateTime<Utc>,
-        items: Vec<OrderItem>,
-    ) -> Self {
-        Self {
-            id,
-            order_number,
-            customer_id,
-            customer_name,
-            customer_email,
-            shipping_street,
-            shipping_city,
-            shipping_country,
-            shipping_postal_code,
-            currency,
-            total_amount,
-            status,
-            carrier,
-            tracking_code,
-            rejection_reason,
-            cancellation_reason,
-            idempotency_key,
-            fulfilment_started_at_utc,
-            created_at_utc,
-            updated_at_utc,
-            items,
-            domain_events: Vec::new(),
-        }
     }
 
     pub fn confirm_stock(&mut self, utc_now: DateTime<Utc>) -> bool {
@@ -362,7 +308,7 @@ mod tests {
                 quantity: 2,
                 unit_price: Decimal::new(610000, 2),
             }],
-            Some(" retry-1 "),
+            Some("retry-1"),
             now,
         )
         .expect("order created");
@@ -395,17 +341,16 @@ mod tests {
             (OrderStatus::Shipped, "Shipped"),
             (OrderStatus::Delivered, "Delivered"),
             (OrderStatus::StockRejected, "StockRejected"),
+            (OrderStatus::CancellationPending, "CancellationPending"),
             (OrderStatus::Cancelled, "Cancelled"),
         ] {
             assert_eq!(st.as_str(), raw);
             assert_eq!(OrderStatus::parse(raw), st);
         }
 
-        let mut customer = Customer::create(Uuid::now_v7(), " A@B.IO ", " Ada ", " Lovelace ", now);
+        let customer = Customer::create(Uuid::now_v7(), " A@B.IO ", " Ada ", " Lovelace ", now);
         assert_eq!(customer.email, "a@b.io");
         assert_eq!(customer.full_name(), "Ada Lovelace");
-        customer.update_name("Grace", "Hopper");
-        assert_eq!(customer.full_name(), "Grace Hopper");
 
         // Empty order error
         assert!(Order::create(
@@ -441,11 +386,10 @@ mod tests {
                 quantity: 1,
                 unit_price: Decimal::new(5000, 2),
             }],
-            Some("   "),
+            None,
             now,
         )
         .expect("order");
-        assert!(o.idempotency_key.is_none());
         let _ = o.take_domain_events();
 
         // cancel with empty reason uses default
@@ -468,29 +412,7 @@ mod tests {
         o.mark_delivered(now);
         assert_eq!(o.status, OrderStatus::Cancelled);
 
-        let mut rejected = Order::rehydrate(
-            Uuid::now_v7(),
-            "ORD-20261203-11111111".into(),
-            customer.id,
-            "Grace".into(),
-            "a@b.io".into(),
-            "1".into(),
-            "NYC".into(),
-            "US".into(),
-            "10001".into(),
-            "USD".into(),
-            Decimal::new(5000, 2),
-            OrderStatus::PendingStock,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            now,
-            now,
-            vec![],
-        );
+        let mut rejected = pending_order(now);
         rejected.reject_no_stock("Out of stock", now);
         assert_eq!(rejected.status, OrderStatus::StockRejected);
         assert_eq!(rejected.rejection_reason.as_deref(), Some("Out of stock"));
@@ -499,27 +421,7 @@ mod tests {
     #[test]
     fn order_cannot_be_cancelled_once_the_warehouse_started_fulfilment() {
         let now = Utc::now();
-        let mut order = Order::create(
-            Uuid::now_v7(),
-            "Ada Lovelace",
-            None,
-            "ada@example.com",
-            "1 Main",
-            "London",
-            "UK",
-            "N1",
-            "GBP",
-            vec![OrderLineSnapshot {
-                product_id: Uuid::now_v7(),
-                sku: "SKU-1".into(),
-                product_name: "Item".into(),
-                quantity: 1,
-                unit_price: Decimal::new(5000, 2),
-            }],
-            None,
-            now,
-        )
-        .expect("order");
+        let mut order = pending_order(now);
         order.confirm_stock(now);
         order.mark_fulfilment_started(now);
         let first = order.fulfilment_started_at_utc;

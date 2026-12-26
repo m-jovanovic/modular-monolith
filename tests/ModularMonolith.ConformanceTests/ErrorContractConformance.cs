@@ -29,6 +29,8 @@ public sealed partial class PolyglotRuntimeConformanceTests
 
     private static string Chars(char c, int count) => new(c, count);
 
+    private static string Boxes(int count) => string.Concat(Enumerable.Repeat("\U0001F4E6", count));
+
     private static IReadOnlyList<ErrorCase> ErrorCases(Guid productId, Guid categoryId, string seededSku, string seededSlug)
     {
         string id = Guid.NewGuid().ToString();
@@ -66,6 +68,13 @@ public sealed partial class PolyglotRuntimeConformanceTests
             new("register max lengths", post, "/api/users/register", Anonymous,
                 Json(new { email = Chars('e', 250) + "@example.com", password = Chars('P', 129), firstName = "A", lastName = Chars('b', 101) }),
                 HttpStatusCode.BadRequest, Validation, ["Email.MaxLength", "LastName.MaxLength", "Password.MaxLength"]),
+            new("overlong malformed email", post, "/api/users/register", Anonymous,
+                Json(new { email = Chars('e', 257), password = "Valid!Pass123", firstName = "A", lastName = "B" }),
+                HttpStatusCode.BadRequest, Validation, ["Email.MaxLength"]),
+            // Lengths count characters (code points), not bytes or UTF-16 units.
+            new("multi-byte names", post, "/api/users/register", Anonymous,
+                Json(new { email = "", password = "Valid!Pass123", firstName = Boxes(100), lastName = Boxes(101) }),
+                HttpStatusCode.BadRequest, Validation, ["Email.NotEmpty", "LastName.MaxLength"]),
             new("login empty", post, "/api/users/login", Anonymous, Json(new { email = "", password = "" }),
                 HttpStatusCode.BadRequest, Validation, ["Email.NotEmpty", "Password.NotEmpty"]),
             new("login bad email", post, "/api/users/login", Anonymous, Json(new { email = "nope", password = "x" }),
@@ -212,6 +221,13 @@ public sealed partial class PolyglotRuntimeConformanceTests
                 Json(new { address.recipientName, address.shippingStreet, address.shippingCity, address.shippingCountry, address.shippingPostalCode, items = new[] { new { productId = "x", quantity = "1" } } }),
                 HttpStatusCode.BadRequest, Validation, [InvalidJson]),
 
+            // ---- NUL, which PostgreSQL text cannot hold
+            new("NUL in a body", post, "/api/users/register", Anonymous,
+                Json(new { email = "nul@example.com", password = "Valid!Pass123", firstName = "A\0B", lastName = "C" }),
+                HttpStatusCode.BadRequest, Validation, [InvalidJson]),
+            new("NUL in a query", get, "/api/catalog/products?search=a%00b", Anonymous, null,
+                HttpStatusCode.BadRequest, Validation, [InvalidJson]),
+
             // ---- Routing
             new("unknown route", get, "/api/does-not-exist", Anonymous, null, HttpStatusCode.NotFound, "General.NotFound"),
             new("non-uuid product id", get, "/api/catalog/products/not-a-guid", Anonymous, null, HttpStatusCode.NotFound, "General.NotFound"),
@@ -225,6 +241,8 @@ public sealed partial class PolyglotRuntimeConformanceTests
             new("shipment not found", get, $"/api/shipments/{id}", "WarehouseOperator", null, HttpStatusCode.NotFound, "Shipments.NotFound"),
             new("purchase order not found", post, $"/api/inventory/purchase-orders/{id}/receive", "WarehouseOperator",
                 Json(new { quantity = 1, receiptReference = "R-1" }), HttpStatusCode.NotFound, "Inventory.PurchaseOrderNotFound"),
+            new("dead letter not found", post, $"/api/system/event-bus/dead-letters/{id}/replay", "Admin", null,
+                HttpStatusCode.NotFound, "General.NotFound"),
             new("user not found", put, $"/api/users/{id}/role", "Admin", Json(new { roleName = "Admin" }),
                 HttpStatusCode.NotFound, "Users.NotFound"),
             new("user to deactivate not found", put, $"/api/users/{id}/status", "Admin", Json(new { isActive = false }),

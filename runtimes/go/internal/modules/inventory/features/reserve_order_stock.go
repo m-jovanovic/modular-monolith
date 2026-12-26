@@ -64,7 +64,7 @@ func (h *ReserveOrderStockHandler) Handle(ctx context.Context, cmd ReserveOrderS
 		var shortages []string
 		for _, line := range cmd.Lines {
 			stockItem, ok := locked[line.ProductID]
-			if !ok || stockItem == nil {
+			if !ok {
 				shortages = append(shortages, fmt.Sprintf("SKU '%s' has not been provisioned in warehouse inventory.", line.SKU))
 				continue
 			}

@@ -12,7 +12,6 @@ dependencies = [
     "argon2-cffi>=23.1.0,<26.0.0",
     "fastapi>=0.115.0,<1.0.0",
     "httptools>=0.6.0,<1.0.0",
-    "opentelemetry-api>=1.44.0,<1.47.0",
     "PyJWT[crypto]>=2.10.0,<3.0.0",
     "uvicorn>=0.32.0,<1.0.0",
     "uvloop>=0.21.0,<1.0.0; sys_platform != 'win32'",
@@ -34,13 +33,11 @@ include = ["modular_monolith*"]
 
 [tool.coverage.run]
 source = ["modular_monolith"]
-omit = ["*/__pycache__/*"]
 
 [tool.coverage.report]
 fail_under = 98
 show_missing = true
 exclude_also = [
-    "if TYPE_CHECKING:",
     "if __name__ == .__main__.:",
 ]
 
@@ -50,4 +47,4 @@ line-length = 120
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
-ignore = ["B008", "UP040", "UP046", "UP047"]
+ignore = ["B008"]

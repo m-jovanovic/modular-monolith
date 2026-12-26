@@ -126,47 +126,31 @@ func getProductForUpdate(ctx context.Context, tx pgx.Tx, id uuid.UUID) (*catdoma
 }
 
 func (s *DB) InsertProduct(ctx context.Context, p *catdomain.Product) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	const sql = `
-		INSERT INTO catalog.products (
-			id, category_id, sku, name, description, unit_price, currency,
-			weight_grams, status, created_at_utc, updated_at_utc
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`
-	if _, err := tx.Exec(
-		ctx,
-		sql,
-		p.ID,
-		p.CategoryID,
-		p.SKU,
-		p.Name,
-		p.Description,
-		p.UnitPrice,
-		p.Currency,
-		p.WeightGrams,
-		string(p.Status),
-		p.CreatedAtUTC,
-		p.UpdatedAtUTC,
-	); err != nil {
-		return err
-	}
-
-	events := p.DomainEvents()
-	if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	p.ClearDomainEvents()
-	if len(events) > 0 {
-		s.signal.Notify()
-	}
-	return nil
+	return common.RunInTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx, afterCommit func(func())) error {
+		const sql = `
+			INSERT INTO catalog.products (
+				id, category_id, sku, name, description, unit_price, currency,
+				weight_grams, status, created_at_utc, updated_at_utc
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`
+		if _, err := tx.Exec(
+			ctx,
+			sql,
+			p.ID,
+			p.CategoryID,
+			p.SKU,
+			p.Name,
+			p.Description,
+			p.UnitPrice,
+			p.Currency,
+			p.WeightGrams,
+			string(p.Status),
+			p.CreatedAtUTC,
+			p.UpdatedAtUTC,
+		); err != nil {
+			return err
+		}
+		return outbox.SendWithEvents(ctx, tx, &pgx.Batch{}, SchemaName, &p.Aggregate, afterCommit, s.signal)
+	})
 }
 
 func saveProduct(ctx context.Context, tx pgx.Tx, p *catdomain.Product, afterCommit func(func()), signal *outbox.Signal) error {
@@ -188,13 +172,5 @@ func saveProduct(ctx context.Context, tx pgx.Tx, p *catdomain.Product, afterComm
 		return err
 	}
 
-	events := p.DomainEvents()
-	if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
-		return err
-	}
-	p.ClearDomainEvents()
-	if len(events) > 0 {
-		afterCommit(signal.Notify)
-	}
-	return nil
+	return outbox.SendWithEvents(ctx, tx, &pgx.Batch{}, SchemaName, &p.Aggregate, afterCommit, signal)
 }

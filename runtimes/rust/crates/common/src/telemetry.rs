@@ -4,8 +4,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rand::Rng;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
+use tokio::task::JoinHandle;
 
 #[derive(Debug, Clone)]
 pub struct RecordedSpan {
@@ -38,66 +38,44 @@ pub struct W3cTraceContext {
 
 impl W3cTraceContext {
     pub fn generate_root() -> Self {
-        let mut rng = rand::rng();
-        let mut trace_bytes = [0u8; 16];
-        let mut span_bytes = [0u8; 8];
-        rng.fill_bytes(&mut trace_bytes);
-        rng.fill_bytes(&mut span_bytes);
-        if trace_bytes.iter().all(|&b| b == 0) {
-            trace_bytes[15] = 1;
-        }
-        if span_bytes.iter().all(|&b| b == 0) {
-            span_bytes[7] = 1;
-        }
         Self {
-            trace_id: encode_hex_lower(&trace_bytes),
-            span_id: encode_hex_lower(&span_bytes),
+            trace_id: format!("{:032x}", rand::random_range(1..=u128::MAX)),
+            span_id: new_span_id(),
             flags: "01".to_string(),
         }
+    }
+
+    /// Continues the trace of `trace_parent`, or starts a new one when it is missing or unreadable.
+    pub fn from_parent(trace_parent: Option<&str>) -> Self {
+        trace_parent
+            .and_then(Self::parse_traceparent)
+            .unwrap_or_else(Self::generate_root)
     }
 
     pub fn parse_traceparent(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
         let parts: Vec<&str> = trimmed.split('-').collect();
-        if parts.len() != 4 {
+        let [version, trace_id, span_id, flags] = parts[..] else {
             return None;
-        }
-        if parts[0].len() != 2 || !parts[0].chars().all(|c| c.is_ascii_hexdigit()) {
-            return None;
-        }
-        if parts[1].len() != 32
-            || !parts[1].chars().all(|c| c.is_ascii_hexdigit())
-            || parts[1].chars().all(|c| c == '0')
-        {
-            return None;
-        }
-        if parts[2].len() != 16
-            || !parts[2].chars().all(|c| c.is_ascii_hexdigit())
-            || parts[2].chars().all(|c| c == '0')
-        {
-            return None;
-        }
-        if parts[3].len() != 2 || !parts[3].chars().all(|c| c.is_ascii_hexdigit()) {
-            return None;
-        }
-        Some(Self {
-            trace_id: parts[1].to_ascii_lowercase(),
-            span_id: parts[2].to_ascii_lowercase(),
-            flags: parts[3].to_ascii_lowercase(),
-        })
+        };
+        let is_hex = |part: &str, len: usize| {
+            part.len() == len && part.bytes().all(|b| b.is_ascii_hexdigit())
+        };
+        let is_id = |part: &str, len: usize| is_hex(part, len) && part.bytes().any(|b| b != b'0');
+        (is_hex(version, 2) && is_id(trace_id, 32) && is_id(span_id, 16) && is_hex(flags, 2)).then(
+            || Self {
+                trace_id: trace_id.to_ascii_lowercase(),
+                span_id: span_id.to_ascii_lowercase(),
+                flags: flags.to_ascii_lowercase(),
+            },
+        )
     }
 
     pub fn child_span(&self) -> (Self, String) {
-        let mut rng = rand::rng();
-        let mut span_bytes = [0u8; 8];
-        rng.fill_bytes(&mut span_bytes);
-        if span_bytes.iter().all(|&b| b == 0) {
-            span_bytes[7] = 1;
-        }
         let parent_span_id = self.span_id.clone();
         let child = Self {
             trace_id: self.trace_id.clone(),
-            span_id: encode_hex_lower(&span_bytes),
+            span_id: new_span_id(),
             flags: self.flags.clone(),
         };
         (child, parent_span_id)
@@ -108,14 +86,8 @@ impl W3cTraceContext {
     }
 }
 
-fn encode_hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
+fn new_span_id() -> String {
+    format!("{:016x}", rand::random_range(1..=u64::MAX))
 }
 
 tokio::task_local! {
@@ -140,7 +112,11 @@ pub struct SpanSink {
 }
 
 enum SinkTarget {
-    Otlp(mpsc::Sender<RecordedSpan>),
+    Otlp {
+        spans: mpsc::Sender<RecordedSpan>,
+        stop: Arc<Notify>,
+        exporter: StdMutex<Option<JoinHandle<()>>>,
+    },
     Memory(StdMutex<Vec<RecordedSpan>>),
 }
 
@@ -154,8 +130,8 @@ impl SpanSink {
 
     pub fn record_span(&self, span: RecordedSpan) {
         match self.target.as_ref() {
-            SinkTarget::Otlp(sender) => {
-                let _ = sender.try_send(span);
+            SinkTarget::Otlp { spans, .. } => {
+                let _ = spans.try_send(span);
             }
             SinkTarget::Memory(spans) => {
                 if let Ok(mut spans) = spans.lock() {
@@ -168,7 +144,19 @@ impl SpanSink {
     pub fn recorded(&self) -> Vec<RecordedSpan> {
         match self.target.as_ref() {
             SinkTarget::Memory(spans) => spans.lock().map(|s| s.clone()).unwrap_or_default(),
-            SinkTarget::Otlp(_) => Vec::new(),
+            SinkTarget::Otlp { .. } => Vec::new(),
+        }
+    }
+
+    /// Exports what is still buffered and stops the exporter, waiting up to 5 s for the collector.
+    pub async fn shutdown(&self) {
+        let SinkTarget::Otlp { stop, exporter, .. } = self.target.as_ref() else {
+            return;
+        };
+        stop.notify_one();
+        let task = exporter.lock().ok().and_then(|mut task| task.take());
+        if let Some(task) = task {
+            let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
         }
     }
 
@@ -197,7 +185,9 @@ impl SpanSink {
             *slot = Some(log_sender);
         }
 
-        tokio::spawn(async move {
+        let stop = Arc::new(Notify::new());
+        let stopped = Arc::clone(&stop);
+        let exporter = tokio::spawn(async move {
             let exporter = OtlpHttpClient {
                 client,
                 base_url,
@@ -232,7 +222,11 @@ impl SpanSink {
                         exporter.logs(&mut log_batch).await;
                     }
                     _ = metric_tick.tick() => exporter.metrics().await,
+                    () = stopped.notified() => break,
                 }
+            }
+            while let Ok(span) = spans.try_recv() {
+                span_batch.push(span);
             }
             while let Ok(log) = logs.try_recv() {
                 log_batch.push(log);
@@ -243,7 +237,11 @@ impl SpanSink {
         });
 
         Some(Self {
-            target: Arc::new(SinkTarget::Otlp(sender)),
+            target: Arc::new(SinkTarget::Otlp {
+                spans: sender,
+                stop,
+                exporter: StdMutex::new(Some(exporter)),
+            }),
         })
     }
 }
@@ -350,7 +348,6 @@ fn otlp_severity(level: tracing::Level) -> (u8, &'static str) {
     }
 }
 
-/// Builds the OTLP JSON log record for one event (exposed for the layer and its tests).
 fn otlp_log_record(
     level: tracing::Level,
     target: &str,
@@ -405,17 +402,6 @@ fn build_otlp_json_payload(
     let otlp_spans: Vec<serde_json::Value> = spans
         .iter()
         .map(|s| {
-            let attrs: Vec<serde_json::Value> = s
-                .attributes
-                .iter()
-                .map(|(k, v)| {
-                    serde_json::json!({
-                        "key": k,
-                        "value": { "stringValue": v }
-                    })
-                })
-                .collect();
-
             let status = match &s.status_error {
                 Some(msg) => serde_json::json!({ "code": 2, "message": msg }),
                 None => serde_json::json!({ "code": 1 }),
@@ -428,7 +414,7 @@ fn build_otlp_json_payload(
                 "kind": s.kind as u8,
                 "startTimeUnixNano": s.start_time_unix_nano.to_string(),
                 "endTimeUnixNano": s.end_time_unix_nano.to_string(),
-                "attributes": attrs,
+                "attributes": crate::metrics::otlp_attributes(&s.attributes),
                 "status": status
             });
             if let Some(parent) = &s.parent_span_id {
@@ -561,6 +547,31 @@ mod tests {
         assert_eq!(record["attributes"][1]["value"]["stringValue"], "inventory");
         let untraced = otlp_log_record(tracing::Level::INFO, "t", LogFields::default(), None);
         assert!(untraced.get("traceId").is_none());
+    }
+
+    #[tokio::test]
+    async fn shutdown_exports_what_is_still_buffered() {
+        let _exporters = EXPORTER_TESTS.lock().await;
+        let paths: Arc<StdMutex<Vec<String>>> = Arc::default();
+        let store = Arc::clone(&paths);
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            store.lock().unwrap().push(uri.path().to_string());
+            async { axum::http::StatusCode::OK }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let sink =
+            SpanSink::otlp_http("svc".into(), &endpoint, Duration::from_secs(60)).expect("sink");
+        crate::metrics::metrics().add(crate::metrics::OUTBOX_FAILED, 1, &[("context", "stop")]);
+        sink.record_span(span("last request", SpanKind::Server, None));
+        sink.clone().shutdown().await;
+
+        let paths = paths.lock().unwrap();
+        for path in ["/v1/traces", "/v1/metrics"] {
+            assert!(paths.iter().any(|p| p == path), "{path}: {paths:?}");
+        }
     }
 
     #[tokio::test]

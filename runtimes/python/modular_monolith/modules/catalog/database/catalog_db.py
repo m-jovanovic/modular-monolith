@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -51,17 +50,11 @@ class CatalogDb(ModuleDatabase):
             return await cur.fetchone() is not None
 
     def insert_category(self, category: Category) -> None:
-        scope = self.require_scope()
-        scope.track(category)
-
-        async def _op(conn: Any) -> None:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    self._CATEGORY_INSERT,
-                    (category.id, category.slug, category.name, category.description, category.created_at_utc),
-                )
-
-        scope.stage(_op)
+        self.write(
+            self._CATEGORY_INSERT,
+            (category.id, category.slug, category.name, category.description, category.created_at_utc),
+            category,
+        )
 
     _PRODUCT_SELECT_FOR_UPDATE = """
         SELECT id, category_id, sku, name, description, unit_price, currency, weight_grams,
@@ -107,9 +100,9 @@ class CatalogDb(ModuleDatabase):
             sku=row["sku"],
             name=row["name"],
             description=row["description"],
-            unit_price=Decimal(str(row["unit_price"])),
+            unit_price=row["unit_price"],
             currency=row["currency"],
-            weight_grams=int(row["weight_grams"]),
+            weight_grams=row["weight_grams"],
             status=ProductStatus(row["status"]),
             created_at_utc=row["created_at_utc"],
             updated_at_utc=row["updated_at_utc"],
@@ -124,47 +117,35 @@ class CatalogDb(ModuleDatabase):
             return await cur.fetchone() is not None
 
     def insert_product(self, product: Product) -> None:
-        scope = self.require_scope()
-        scope.track(product)
-
-        async def _op(conn: Any) -> None:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    self._PRODUCT_INSERT,
-                    (
-                        product.id,
-                        product.category_id,
-                        product.sku,
-                        product.name,
-                        product.description,
-                        product.unit_price,
-                        product.currency,
-                        product.weight_grams,
-                        str(product.status),
-                        product.created_at_utc,
-                        product.updated_at_utc,
-                    ),
-                )
-
-        scope.stage(_op)
+        self.write(
+            self._PRODUCT_INSERT,
+            (
+                product.id,
+                product.category_id,
+                product.sku,
+                product.name,
+                product.description,
+                product.unit_price,
+                product.currency,
+                product.weight_grams,
+                str(product.status),
+                product.created_at_utc,
+                product.updated_at_utc,
+            ),
+            product,
+        )
 
     def update_product(self, product: Product) -> None:
-        scope = self.require_scope()
-        scope.track(product)
-
-        async def _op(conn: Any) -> None:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    self._PRODUCT_UPDATE,
-                    (
-                        product.name,
-                        product.description,
-                        product.unit_price,
-                        product.weight_grams,
-                        str(product.status),
-                        product.updated_at_utc,
-                        product.id,
-                    ),
-                )
-
-        scope.stage(_op)
+        self.write(
+            self._PRODUCT_UPDATE,
+            (
+                product.name,
+                product.description,
+                product.unit_price,
+                product.weight_grams,
+                str(product.status),
+                product.updated_at_utc,
+                product.id,
+            ),
+            product,
+        )

@@ -2,6 +2,7 @@ package io.modularmonolith.unit;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
+import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.ECDSASigner;
@@ -177,8 +178,8 @@ class CommonAndSecurityUnitTests {
         assertTrue(page3.hasPreviousPage());
 
         String recipient = Character.toString(0x20BB7).repeat(200);
-        assertTrue(ValidationSupport.create().maxCodePoints("RecipientName", recipient, 200).build().isEmpty());
-        assertTrue(ValidationSupport.create().maxCodePoints("RecipientName", recipient + "a", 200).build().isPresent());
+        assertTrue(ValidationSupport.create().maxLength("RecipientName", recipient, 200).build().isEmpty());
+        assertTrue(ValidationSupport.create().maxLength("RecipientName", recipient + "a", 200).build().isPresent());
 
         Optional<ValidationDomainError> empty = ValidationSupport.create()
                 .notBlank("Name", "Alice")
@@ -249,7 +250,6 @@ class CommonAndSecurityUnitTests {
         env.put("Jwt__Issuer", "custom-iss");
         env.put("Jwt__Audience", "custom-aud");
         env.put("Jwt__ExpirationInMinutes", "120");
-        env.put("EventBus__ChannelCapacity", "not-an-int");
         env.put("EventBus__MaxDeliveryAttempts", "5");
         env.put("EventBus__InitialRetryDelayMs", "25");
         env.put("Cors__AllowedOrigins__0", "https://app.example.com");
@@ -1095,6 +1095,10 @@ class CommonAndSecurityUnitTests {
         refused.put("RateLimiting__AuthPermitLimit=0", "RateLimiting:AuthPermitLimit");
         refused.put("RateLimiting__AuthWindowSeconds=0", "RateLimiting:AuthWindowSeconds");
         refused.put("EventBus__Transport=Kafka", "'Kafka' is not supported");
+        refused.put("Authentication__Mode=Oidcc", "Authentication:Mode must be LocalJwt or Oidc");
+        refused.put("EventBus__ChannelCapacity=many", "EventBus__ChannelCapacity must be a whole number");
+        refused.put("OTEL_METRIC_EXPORT_INTERVAL=soon", "OTEL_METRIC_EXPORT_INTERVAL must be a whole number");
+        refused.put("DATABASE_SEED_DEMO_DATA=maybe", "Database__SeedDemoData must be true or false");
         refused.forEach((setting, message) -> assertRefused(message,
                 Map.of("Jwt__SecretKey", TEST_SECRET, setting.split("=")[0], setting.split("=")[1])));
 
@@ -1109,8 +1113,6 @@ class CommonAndSecurityUnitTests {
                 "Jwt__SecretKey", TEST_SECRET, "EventBus__Transport", "rabbitmq")).eventBusTransport());
         assertEquals(250, new AppEnvironmentConfig(Map.of(
                 "Jwt__SecretKey", TEST_SECRET, "OTEL_METRIC_EXPORT_INTERVAL", " 250 ")).otelMetricExportIntervalMillis());
-        assertEquals(60_000, new AppEnvironmentConfig(Map.of(
-                "Jwt__SecretKey", TEST_SECRET, "OTEL_METRIC_EXPORT_INTERVAL", "soon")).otelMetricExportIntervalMillis());
     }
 
     private static void assertRefused(String message, Map<String, String> env) {
@@ -1157,6 +1159,14 @@ class CommonAndSecurityUnitTests {
             // No refusal is remembered: the provider recovers and the same token is accepted.
             discovery.set("{\"issuer\":\"" + authority + "\",\"jwks_uri\":\"" + authority + "/keys\"}");
             assertTrue(codec.verifyToken(valid).isPresent());
+            JWTClaimsSet onlyOid = new JWTClaimsSet.Builder()
+                    .claim("oid", "subject-1").issuer(authority).audience("api")
+                    .expirationTime(Date.from(Instant.now().plusSeconds(300))).build();
+            SignedJWT accessToken = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.ES256)
+                    .type(new JOSEObjectType("at+jwt")).keyID(signingKey.getKeyID()).build(), onlyOid);
+            accessToken.sign(new ECDSASigner(signingKey));
+            assertEquals(codec.verifyToken(valid).orElseThrow().identityId(),
+                    codec.verifyToken(accessToken.serialize()).orElseThrow().identityId());
             assertTrue(codec.verifyToken(noSubject).isEmpty(), "a token without a subject names nobody");
         } finally {
             idp.stop(0);

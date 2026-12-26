@@ -3,8 +3,6 @@ package features
 import (
 	"context"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,19 +36,9 @@ func NewGetStockMovementsHandler(pool *pgxpool.Pool) *GetStockMovementsHandler {
 }
 
 func (h *GetStockMovementsHandler) Handle(ctx context.Context, query GetStockMovementsQuery) (domain.Result[[]StockMovementResponse], error) {
-	limit := query.Limit
-	if limit < 1 {
-		limit = 1
-	}
-	if limit > 200 {
-		limit = 200
-	}
-	items, err := queryStockMovements(ctx, h.pool, query.ProductID, limit)
+	items, err := queryStockMovements(ctx, h.pool, query.ProductID, min(max(query.Limit, 1), 200))
 	if err != nil {
 		return domain.Result[[]StockMovementResponse]{}, err
-	}
-	if items == nil {
-		items = make([]StockMovementResponse, 0)
 	}
 	return domain.Success(items), nil
 }
@@ -58,26 +46,16 @@ func (h *GetStockMovementsHandler) Handle(ctx context.Context, query GetStockMov
 func GetStockMovementsEndpoint(h *GetStockMovementsHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		var productID *uuid.UUID
-		if raw := strings.TrimSpace(q.Get("productId")); raw != "" {
-			if parsed, err := uuid.Parse(raw); err == nil && parsed != uuid.Nil {
-				productID = &parsed
-			}
+		productID, ok := web.UUIDFromQuery(w, q, "productId")
+		if !ok {
+			return
 		}
-		limit := 50
-		if l, err := strconv.Atoi(q.Get("limit")); err == nil {
-			limit = l
+		limit, ok := web.IntFromQuery(w, q, "limit", 50)
+		if !ok {
+			return
 		}
 		res, err := h.Handle(r.Context(), GetStockMovementsQuery{ProductID: productID, Limit: limit})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		web.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteOK(w, res, err)
 	}
 }
 

@@ -1,18 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { EventEmitter } from "node:events";
 import fs from "node:fs";
-import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { after, describe, it, mock } from "node:test";
 import { fileURLToPath } from "node:url";
-import zlib from "node:zlib";
 import { parseCliArgs, runCli } from "../src/cli.mjs";
 import { scaffoldProject } from "../src/scaffold.mjs";
 import { commerceReferences, createEditor } from "../src/skeleton-edits.mjs";
 import { applySkeletonMode, SkeletonRewriteError } from "../src/skeletons.mjs";
+import { buildTarGz, mockGet } from "./helpers.mjs";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CLI_ROOT = path.resolve(THIS_DIR, "..");
@@ -21,44 +19,23 @@ const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(CLI_ROOT, "package.json
 const REPO_ROOT = path.resolve(CLI_ROOT, "..", "..");
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "cmm-scaffold-test-"));
 
-after(() => {
-  if (fs.existsSync(TMP_ROOT)) {
-    fs.rmSync(TMP_ROOT, { recursive: true, force: true });
-  }
-});
-
-function createTarEntry(name, content) {
-  const payload = Buffer.from(content, "utf8");
-  const header = Buffer.alloc(512, 0);
-  header.write(name, 0, Math.min(Buffer.byteLength(name), 100), "utf8");
-  header.write("0000644", 100, 8, "utf8");
-  header.write(payload.length.toString(8).padStart(11, "0"), 124, 12, "utf8");
-  header[156] = "0".charCodeAt(0);
-  const paddedLen = Math.ceil(payload.length / 512) * 512;
-  const paddedPayload = Buffer.alloc(paddedLen, 0);
-  payload.copy(paddedPayload);
-  return Buffer.concat([header, paddedPayload]);
-}
+after(() => fs.rmSync(TMP_ROOT, { recursive: true, force: true }));
 
 function buildMinimalRemoteArchive() {
-  const entries = [
-    createTarEntry(
-      "modular-monolith-main/runtimes/go/Dockerfile",
+  const files = {
+    "runtimes/go/Dockerfile":
       "FROM golang:1.24\nWORKDIR /src/runtimes/go\nCOPY runtimes/go/go.mod runtimes/go/go.sum* ./runtimes/go/\nCOPY runtimes/go/ ./\n",
-    ),
-    createTarEntry(
-      "modular-monolith-main/runtimes/go/go.mod",
-      "module github.com/m-jovanovic/modular-monolith/runtimes/go\n\ngo 1.26.0\n",
-    ),
-    createTarEntry("modular-monolith-main/runtimes/go/verify.sh", "#!/usr/bin/env bash\necho ok\n"),
-    createTarEntry("modular-monolith-main/runtimes/go/verify.ps1", "Write-Host ok\n"),
-    createTarEntry("modular-monolith-main/infra/gateway/traefik.yml", "entryPoints:\n  web:\n"),
-    createTarEntry("modular-monolith-main/infra/gateway/dynamic/routes.yml", "http:\n  routers: {}\n"),
-    createTarEntry("modular-monolith-main/.agents/skills/domain-adaptation/SKILL.md", "# Skill\n"),
-    createTarEntry("modular-monolith-main/.claude/skills/domain-adaptation/SKILL.md", "# Pointer\n"),
-    createTarEntry("modular-monolith-main/LICENSE", "MIT\n"),
-  ];
-  return zlib.gzipSync(Buffer.concat([...entries, Buffer.alloc(1024, 0)]));
+    "runtimes/go/go.mod": "module github.com/m-jovanovic/modular-monolith/runtimes/go\n\ngo 1.26.0\n",
+    "runtimes/go/verify.sh": "#!/usr/bin/env bash\necho ok\n",
+    "runtimes/go/verify.ps1": "Write-Host ok\n",
+    "infra/gateway/traefik.yml": "entryPoints:\n  web:\n",
+    "infra/gateway/dynamic/routes.yml": "http:\n  routers: {}\n",
+    "infra/keycloak/modular-monolith-realm.json": "{}\n",
+    ".agents/skills/domain-adaptation/SKILL.md": "# Skill\n",
+    ".claude/skills/domain-adaptation/SKILL.md": "# Pointer\n",
+    LICENSE: "MIT\n",
+  };
+  return buildTarGz(Object.entries(files).map(([name, content]) => ({ name: `modular-monolith-main/${name}`, content })));
 }
 
 describe("CLI argument parsing, help, and runCli flows", () => {
@@ -159,8 +136,21 @@ describe("CLI argument parsing, help, and runCli flows", () => {
         output: new PassThrough(),
         env: { NO_COLOR: "1" },
       }),
-      /Unsupported event bus 'kafka'\. Choose one of: in-memory, rabbitmq/,
+      /Unknown event bus 'kafka'\. Expected one of: in-memory, rabbitmq/,
     );
+  });
+
+  it("refuses the operations UI for a skeleton, whose API has no commerce routes", async () => {
+    const targetDir = path.join(TMP_ROOT, "cli-skeleton-ui");
+    await assert.rejects(
+      runCli([targetDir, "--skeleton", "--ui", "--yes", "--from-local", REPO_ROOT], {
+        input: new PassThrough(),
+        output: new PassThrough().resume(),
+        env: { NO_COLOR: "1" },
+      }),
+      /The operations UI needs mode 'reference'/,
+    );
+    assert.equal(fs.existsSync(targetDir), false);
   });
 
   it("uses Keycloak when --auth oidc names no provider and cannot ask", async () => {
@@ -225,38 +215,30 @@ describe("CLI argument parsing, help, and runCli flows", () => {
     assert.equal(fs.existsSync(path.join(targetDir, "ModularMonolith.slnx")), true);
   });
 
-  it("runs full interactive TTY flow in runCli (prompts for dir, runtime, mode, auth, oidc provider, event bus, ui)", async () => {
+  it("runs full interactive TTY flow in runCli (prompts for dir, runtime, mode, auth, oidc provider, event bus)", async () => {
     const targetDir = path.join(TMP_ROOT, "cli-interactive-skel");
     const input = new PassThrough();
     const output = new PassThrough();
     input.isTTY = true;
     output.isTTY = true;
 
+    input.setRawMode = () => input;
+
+    const down = "\x1b[B";
+    const answers = [
+      ["Where should we create your Modular Monolith?", `${targetDir}\r`],
+      ["Choose your implementation runtime", `${down}${down}\r`], // go
+      ["Select starting blueprint", `${down}\r`], // skeleton
+      ["Authentication mode", `${down}\r`], // oidc
+      ["Select OIDC Identity Provider", "\r"], // keycloak
+      ["Event bus transport", `${down}\r`], // rabbitmq
+    ];
     let out = "";
-    let stage = 0;
     output.on("data", (chunk) => {
       out += chunk.toString("utf8");
-      if (stage === 0 && out.includes("Where should we create your Modular Monolith?")) {
-        stage = 1;
-        queueMicrotask(() => input.write(`${targetDir}\n`));
-      } else if (stage === 1 && out.includes("Select [1-6]")) {
-        stage = 2;
-        queueMicrotask(() => input.write("3\n")); // go
-      } else if (stage === 2 && out.includes("Select starting blueprint") && out.includes("Select [1-2]")) {
-        stage = 3;
-        queueMicrotask(() => input.write("2\n")); // skeleton
-      } else if (stage === 3 && out.includes("Authentication mode") && out.lastIndexOf("Select [1-2]") > out.indexOf("Authentication mode")) {
-        stage = 4;
-        queueMicrotask(() => input.write("2\n")); // oidc
-      } else if (stage === 4 && out.includes("Select OIDC Identity Provider") && out.includes("Select [1-8]")) {
-        stage = 5;
-        queueMicrotask(() => input.write("1\n")); // keycloak
-      } else if (stage === 5 && out.includes("Event bus transport") && out.lastIndexOf("Select [1-2]") > out.indexOf("Event bus transport")) {
-        stage = 6;
-        queueMicrotask(() => input.write("2\n")); // rabbitmq
-      } else if (stage === 6 && out.includes("Include React 19")) {
-        stage = 7;
-        queueMicrotask(() => input.write("n\n")); // no UI
+      if (answers.length > 0 && out.includes(answers[0][0])) {
+        const [, keys] = answers.shift();
+        setImmediate(() => input.write(keys));
       }
     });
 
@@ -266,7 +248,7 @@ describe("CLI argument parsing, help, and runCli flows", () => {
       env: { NO_COLOR: "1" },
     });
 
-    assert.equal(stage, 7);
+    assert.deepEqual(answers, []);
     assert.ok(out.includes("Scaffolded cli-interactive-skel"));
     assert.ok(out.includes("rabbitmq event bus"));
     const compose = fs.readFileSync(path.join(targetDir, "docker-compose.yml"), "utf8");
@@ -274,6 +256,7 @@ describe("CLI argument parsing, help, and runCli flows", () => {
     assert.ok(out.includes("skeleton mode"));
     assert.ok(out.includes("Keycloak OIDC"));
     assert.ok(out.includes("DOMAIN_BRIEF.md"));
+    assert.equal(out.includes("Include React 19"), false);
     assert.equal(out.includes("UI Console"), false);
     assert.equal(fs.existsSync(path.join(targetDir, "go.mod")), true);
     assert.equal(fs.existsSync(path.join(targetDir, "DOMAIN_BRIEF.md")), true);
@@ -353,7 +336,7 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
     fs.mkdirSync(targetDir, { recursive: true });
 
     const steps = [];
-    const result = await scaffoldProject({
+    await scaffoldProject({
       targetDir,
       projectName: "existing-empty-git",
       runtime: "go",
@@ -366,31 +349,30 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
     });
 
     assert.ok(steps.length >= 3);
-    assert.equal(result.gitInitialized, true);
     assert.equal(fs.existsSync(path.join(targetDir, ".git")), true);
   });
 
-  it("downloads and extracts remote tarball archive when fromLocal is omitted and cleans up temp stage dir", async () => {
-    const gzArchive = buildMinimalRemoteArchive();
-    let requestedUrl = null;
-    const restore = mock.method(https, "get", (url, _options, callback) => {
-      requestedUrl = url;
-      const req = new EventEmitter();
-      const res = new EventEmitter();
-      res.statusCode = 200;
-      res.headers = {};
-      res.resume = () => {};
-      queueMicrotask(() => {
-        callback(res);
-        res.emit("data", gzArchive);
-        res.emit("end");
+  it("reports a git repository that could not be created", async () => {
+    const steps = [];
+    const realPath = process.env.PATH;
+    process.env.PATH = "";
+    try {
+      await scaffoldProject({
+        targetDir: path.join(TMP_ROOT, "no-git"), projectName: "no-git", runtime: "go",
+        includeUi: false, fromLocal: REPO_ROOT, onStep: (msg) => steps.push(msg),
       });
-      return req;
-    });
+    } finally {
+      process.env.PATH = realPath;
+    }
+    assert.match(steps.at(-1), /Could not create a git repository/);
+  });
+
+  it("downloads and extracts remote tarball archive when fromLocal is omitted and cleans up temp stage dir", async () => {
+    const seen = mockGet(() => ({ chunks: [buildMinimalRemoteArchive()] }));
 
     const targetDir = path.join(TMP_ROOT, "remote-go-app");
     try {
-      const result = await scaffoldProject({
+      const projectDir = await scaffoldProject({
         targetDir,
         projectName: "remote-go-app",
         runtime: "go",
@@ -404,7 +386,7 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
       });
 
       assert.equal(
-        requestedUrl,
+        seen.urls[0],
         "https://codeload.github.com/acme/modular-monolith/tar.gz/release-1",
       );
       assert.equal(fs.readFileSync(path.join(targetDir, "go.mod"), "utf8").split("\n")[0], "module remote-go-app");
@@ -412,16 +394,15 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
         targetDir: path.join(TMP_ROOT, "pinned-go-app"), projectName: "pinned",
         runtime: "go", mode: "reference", includeUi: false, initGit: false,
       });
-      assert.match(requestedUrl, /\/tar\.gz\/[a-f0-9]{40}$/);
-      assert.equal(result.targetDir, path.resolve(targetDir));
-      assert.equal(result.oidcProvider, "keycloak");
+      assert.match(seen.urls[1], /\/tar\.gz\/[a-f0-9]{40}$/);
+      assert.equal(projectDir, path.resolve(targetDir));
       assert.equal(fs.existsSync(path.join(targetDir, "Dockerfile")), true);
       assert.equal(fs.existsSync(path.join(targetDir, "infra", "keycloak", "modular-monolith-realm.json")), true);
       const dockerfile = fs.readFileSync(path.join(targetDir, "Dockerfile"), "utf8");
       assert.equal(dockerfile.includes("runtimes/go"), false);
       assert.equal(fs.existsSync(path.join(targetDir, ".claude", "skills", "domain-adaptation", "SKILL.md")), true);
     } finally {
-      restore.mock.restore();
+      mock.restoreAll();
     }
   });
 
@@ -445,7 +426,7 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
     const editor = createEditor(root);
     assert.throws(() => editor.list("internal"), missed("the folder", "internal"));
     assert.throws(() => editor.remove("internal/modules"), missed("the path", "internal/modules"));
-    editor.write("main.go", "func main() {\n\tregister(\n");
+    fs.writeFileSync(path.join(root, "main.go"), "func main() {\n\tregister(\n");
     const edit = (change) => () => editor.edit("main.go", change);
     assert.throws(edit((s) => s.replace("catalog", "")), missed("catalog", "main.go"));
     assert.throws(edit((s) => s.dropLines(/catalog/, "the catalog line")), missed("the catalog line", "main.go"));

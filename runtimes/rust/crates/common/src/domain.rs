@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,23 +21,7 @@ impl Serialize for ErrorType {
     }
 }
 
-impl<'de> Deserialize<'de> for ErrorType {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let raw = u8::deserialize(deserializer)?;
-        Ok(match raw {
-            1 => Self::Validation,
-            2 => Self::Problem,
-            3 => Self::NotFound,
-            4 => Self::Conflict,
-            _ => Self::Failure,
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ValidationIssue {
     pub code: String,
@@ -55,40 +39,29 @@ pub struct AppError {
 }
 
 impl AppError {
-    pub fn failure(code: impl Into<String>, description: impl Into<String>) -> Self {
+    fn new(error_type: ErrorType, code: impl Into<String>, description: impl Into<String>) -> Self {
         Self {
             code: code.into(),
             description: description.into(),
-            error_type: ErrorType::Failure,
+            error_type,
             validation_errors: Vec::new(),
         }
+    }
+
+    pub fn failure(code: impl Into<String>, description: impl Into<String>) -> Self {
+        Self::new(ErrorType::Failure, code, description)
     }
 
     pub fn problem(code: impl Into<String>, description: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            description: description.into(),
-            error_type: ErrorType::Problem,
-            validation_errors: Vec::new(),
-        }
+        Self::new(ErrorType::Problem, code, description)
     }
 
     pub fn not_found(code: impl Into<String>, description: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            description: description.into(),
-            error_type: ErrorType::NotFound,
-            validation_errors: Vec::new(),
-        }
+        Self::new(ErrorType::NotFound, code, description)
     }
 
     pub fn conflict(code: impl Into<String>, description: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            description: description.into(),
-            error_type: ErrorType::Conflict,
-            validation_errors: Vec::new(),
-        }
+        Self::new(ErrorType::Conflict, code, description)
     }
 
     pub fn validation(issues: Vec<ValidationIssue>) -> Self {
@@ -119,8 +92,7 @@ impl std::error::Error for AppError {}
 
 pub type AppResult<T> = Result<T, AppError>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct DomainEventEnvelope {
     pub id: Uuid,
     pub event_type: String,
@@ -135,14 +107,13 @@ impl DomainEventEnvelope {
         payload: &T,
     ) -> Self {
         let id = Uuid::now_v7();
-        let mut content = serde_json::to_value(payload).unwrap_or(serde_json::Value::Null);
-        if let serde_json::Value::Object(ref mut map) = content {
-            map.insert("id".to_string(), serde_json::Value::String(id.to_string()));
-            map.insert(
-                "occurredOnUtc".to_string(),
-                serde_json::to_value(occurred_on_utc).unwrap_or(serde_json::Value::Null),
-            );
-        }
+        let mut content = serde_json::to_value(payload).expect("a domain event serializes");
+        let fields = content.as_object_mut().expect("a domain event is a struct");
+        fields.insert("id".to_string(), serde_json::json!(id));
+        fields.insert(
+            "occurredOnUtc".to_string(),
+            serde_json::json!(occurred_on_utc),
+        );
         Self {
             id,
             event_type: event_type.to_string(),
@@ -150,10 +121,6 @@ impl DomainEventEnvelope {
             occurred_on_utc,
         }
     }
-}
-
-pub fn format_utc_rfc3339(dt: &DateTime<Utc>) -> String {
-    dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 pub mod iso_utc {
@@ -205,7 +172,7 @@ mod tests {
 
     use super::*;
 
-    #[derive(Debug, Serialize, Deserialize, PartialEq)]
+    #[derive(Serialize)]
     struct TimestampHolder {
         #[serde(with = "iso_utc")]
         required: DateTime<Utc>,
@@ -213,8 +180,13 @@ mod tests {
         optional: Option<DateTime<Utc>>,
     }
 
+    fn timestamp() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 3, 10, 20, 30).unwrap()
+            + chrono::Duration::microseconds(123_456)
+    }
+
     #[test]
-    fn error_type_serializes_and_deserializes_all_variants() {
+    fn error_type_serializes_as_its_number() {
         let cases = [
             (ErrorType::Failure, 0u8),
             (ErrorType::Validation, 1),
@@ -225,8 +197,6 @@ mod tests {
         for (variant, expected_num) in cases {
             let json = serde_json::to_string(&variant).expect("serialize");
             assert_eq!(json, expected_num.to_string());
-            let decoded: ErrorType = serde_json::from_str(&json).expect("deserialize");
-            assert_eq!(decoded, variant);
         }
         let fallback: ErrorType = serde_json::from_str("99").expect("unknown maps to failure");
         assert_eq!(fallback, ErrorType::Failure);
@@ -234,11 +204,17 @@ mod tests {
             AppError::failure("Sys.Fail", "boom").to_string(),
             "Sys.Fail: boom"
         );
+        let problem = AppError::problem("Dom.Problem", "invalid state");
+        assert_eq!(problem.error_type, ErrorType::Problem);
+        let validation = AppError::single_validation("Field.Req", "Field is required.");
+        assert_eq!(validation.code, "General.Validation");
+        assert_eq!(validation.validation_errors.len(), 1);
+        assert_eq!(validation.validation_errors[0].code, "Field.Req");
     }
 
     #[test]
-    fn domain_event_envelope_stamps_metadata_and_timestamp_helpers_roundtrip() {
-        let ts = Utc.with_ymd_and_hms(2026, 12, 3, 10, 20, 30).unwrap();
+    fn domain_event_envelope_stamps_metadata() {
+        let ts = timestamp();
         let env =
             DomainEventEnvelope::new("SampleEvent", ts, &serde_json::json!({ "sku": "SRV-1" }));
         assert_eq!(env.event_type, "SampleEvent");
@@ -247,30 +223,25 @@ mod tests {
             Some(env.id.to_string().as_str())
         );
         assert!(env.content["occurredOnUtc"].is_string());
+    }
 
-        let scalar_env = DomainEventEnvelope::new("ScalarEvent", ts, &"plain");
+    #[test]
+    fn timestamps_are_written_in_utc_with_microseconds() {
+        let ts = timestamp();
+        let json = |optional| {
+            serde_json::to_string(&TimestampHolder {
+                required: ts,
+                optional,
+            })
+            .expect("timestamps serialize")
+        };
         assert_eq!(
-            scalar_env.content,
-            serde_json::Value::String("plain".into())
+            json(Some(ts)),
+            r#"{"required":"2026-12-03T10:20:30.123456Z","optional":"2026-12-03T10:20:30.123456Z"}"#
         );
-
-        assert!(format_utc_rfc3339(&ts).ends_with("Z"));
-
-        let holder_some = TimestampHolder {
-            required: ts,
-            optional: Some(ts),
-        };
-        let encoded = serde_json::to_string(&holder_some).expect("encode some");
-        let decoded: TimestampHolder = serde_json::from_str(&encoded).expect("decode some");
-        assert_eq!(decoded, holder_some);
-
-        let holder_none = TimestampHolder {
-            required: ts,
-            optional: None,
-        };
-        let encoded_none = serde_json::to_string(&holder_none).expect("encode none");
-        let decoded_none: TimestampHolder =
-            serde_json::from_str(&encoded_none).expect("decode none");
-        assert_eq!(decoded_none, holder_none);
+        assert_eq!(
+            json(None),
+            r#"{"required":"2026-12-03T10:20:30.123456Z","optional":null}"#
+        );
     }
 }

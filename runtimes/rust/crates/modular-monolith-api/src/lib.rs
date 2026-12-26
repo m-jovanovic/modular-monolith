@@ -39,13 +39,11 @@ use modular_monolith_modules::shipments::migrate_shipments_schema;
 use modular_monolith_modules::shipments::ShipmentsModule;
 use modular_monolith_modules::users::migrate_users_schema;
 use modular_monolith_modules::users::UsersModule;
-use modular_monolith_modules::users::UsersPermissionService;
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowHeaders, AllowOrigin, CorsLayer};
 
 pub use config::AppConfig;
-pub use seed::{DemoPersonaDescriptor, DEMO_PERSONAS};
 
 /// Modules with an outbox. Their workers share the one connection pool.
 const OUTBOX_MODULE_COUNT: usize = 5;
@@ -62,9 +60,9 @@ pub struct ModularMonolithApp {
     pub inventory: Arc<InventoryModule>,
     pub orders: Arc<OrdersModule>,
     pub shipments: Arc<ShipmentsModule>,
-    pub permission_service: Arc<UsersPermissionService>,
     pub cache: Arc<InMemoryCache>,
     background_handles: Vec<JoinHandle<()>>,
+    span_sink: Option<SpanSink>,
 }
 
 impl ModularMonolithApp {
@@ -79,10 +77,14 @@ impl ModularMonolithApp {
         }
     }
 
-    /// Stops the outbox loops and the event bus (closing RabbitMQ consumers cleanly).
+    /// Stops the outbox loops and the event bus (closing RabbitMQ consumers cleanly), then exports the
+    /// telemetry that is still buffered.
     pub async fn shutdown(&self) {
         self.abort_background_tasks();
         self.event_bus.stop().await;
+        if let Some(sink) = &self.span_sink {
+            sink.shutdown().await;
+        }
     }
 }
 
@@ -95,6 +97,8 @@ impl Drop for ModularMonolithApp {
 pub async fn build_app(
     config: AppConfig,
 ) -> Result<ModularMonolithApp, Box<dyn std::error::Error>> {
+    config.validate()?;
+    let cors = build_cors_layer(&config.allowed_origins)?;
     let span_sink = config.otlp_endpoint.as_deref().and_then(|ep| {
         SpanSink::otlp_http(
             config.otel_service_name.clone(),
@@ -102,14 +106,6 @@ pub async fn build_app(
             Duration::from_millis(config.otel_metric_export_interval_ms),
         )
     });
-    build_app_with_span_sink(config, span_sink).await
-}
-
-pub async fn build_app_with_span_sink(
-    config: AppConfig,
-    span_sink: Option<SpanSink>,
-) -> Result<ModularMonolithApp, Box<dyn std::error::Error>> {
-    config.validate()?;
 
     tracing::info!("Connecting to PostgreSQL 18...");
     let pool = create_pg_pool(&config.database_url).await?;
@@ -173,6 +169,9 @@ pub async fn build_app_with_span_sink(
     let shipments = ShipmentsModule::new(&ctx);
     let permission_service = users.permission_service();
 
+    if config.seed_demo_data {
+        inventory.enable_demo_opening_stock();
+    }
     runtime.bus.start().await?;
     tracing::info!(
         "Event bus started ({} transport).",
@@ -190,8 +189,9 @@ pub async fn build_app_with_span_sink(
     let background_handles: Vec<JoinHandle<()>> = outboxes.iter().flat_map(|o| o.spawn()).collect();
 
     if config.seed_demo_data {
-        inventory.enable_demo_opening_stock();
-        seed::seed_demo_workspace(&users, &catalog, &runtime.diagnostics, &outboxes).await;
+        seed::seed_demo_workspace(&users, &catalog, &runtime.diagnostics, &outboxes)
+            .await
+            .inspect_err(|error| tracing::error!(%error, "Seeding the demo data failed"))?;
     }
 
     if let (Some(email), Some(password)) = (&config.first_admin_email, &config.first_admin_password)
@@ -213,7 +213,7 @@ pub async fn build_app_with_span_sink(
     let api = system::system_router(system::SystemState {
         pool: pool.clone(),
         auth_config: config.auth_config.clone(),
-        otlp_enabled: span_sink.is_some() && config.otlp_endpoint.is_some(),
+        otlp_enabled: span_sink.is_some(),
         modules,
         diagnostics: Arc::clone(&runtime.diagnostics),
         outboxes: outboxes.clone(),
@@ -239,7 +239,7 @@ pub async fn build_app_with_span_sink(
                     .oidc_authority
                     .clone()
                     .unwrap_or_default(),
-                config.auth_config.oidc_audience.clone(),
+                config.auth_config.oidc_audience.clone().unwrap_or_default(),
                 config.auth_config.oidc_require_https_metadata,
             )
             .with_metadata_address(config.auth_config.oidc_metadata_address.clone()),
@@ -249,8 +249,8 @@ pub async fn build_app_with_span_sink(
         auth_config: config.auth_config.clone(),
         oidc_verifier,
         cache: Arc::clone(&cache),
-        permission_service: Arc::clone(&permission_service),
-        span_sink,
+        permission_service,
+        span_sink: span_sink.clone(),
     };
 
     let router = api
@@ -268,7 +268,7 @@ pub async fn build_app_with_span_sink(
             mw_state,
             middleware::trace_and_auth_middleware,
         ))
-        .layer(build_cors_layer(&config.allowed_origins));
+        .layer(cors);
 
     Ok(ModularMonolithApp {
         router,
@@ -282,9 +282,9 @@ pub async fn build_app_with_span_sink(
         inventory,
         orders,
         shipments,
-        permission_service,
         cache,
         background_handles,
+        span_sink,
     })
 }
 
@@ -299,64 +299,88 @@ fn with_openapi_route(
     all
 }
 
-fn build_cors_layer(configured_origins: &[String]) -> CorsLayer {
-    let mut origins: Vec<HeaderValue> = Vec::new();
-    for raw in configured_origins {
-        if let Ok(hv) = HeaderValue::from_str(raw) {
-            origins.push(hv);
-        }
-    }
-    if origins.is_empty() {
-        for default_origin in [
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-        ] {
-            if let Ok(hv) = HeaderValue::from_str(default_origin) {
-                origins.push(hv);
-            }
-        }
-    }
+/// CORS for the configured origins, or for the local web console when none is set. `*` allows any.
+fn build_cors_layer(configured_origins: &[String]) -> Result<CorsLayer, String> {
+    let origins = if configured_origins.iter().any(|origin| origin == "*") {
+        AllowOrigin::any()
+    } else if configured_origins.is_empty() {
+        AllowOrigin::list(
+            [
+                "http://localhost:3000",
+                "http://127.0.0.1:3000",
+                "http://localhost:5173",
+                "http://127.0.0.1:5173",
+            ]
+            .map(HeaderValue::from_static),
+        )
+    } else {
+        let parsed: Result<Vec<HeaderValue>, String> = configured_origins
+            .iter()
+            .map(|origin| {
+                HeaderValue::from_str(origin)
+                    .map_err(|_| format!("Cors:AllowedOrigins: '{origin}' is not a valid origin."))
+            })
+            .collect();
+        AllowOrigin::list(parsed?)
+    };
 
-    CorsLayer::new()
+    Ok(CorsLayer::new()
         .allow_origin(origins)
-        .allow_headers(Any)
+        // Not `*`: browsers leave Authorization out of that wildcard.
+        .allow_headers(AllowHeaders::mirror_request())
         .allow_methods([
             Method::GET,
             Method::POST,
             Method::PUT,
             Method::DELETE,
             Method::OPTIONS,
-        ])
+        ]))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::build_cors_layer;
-    use axum::body::Body;
-    use axum::handler::Handler;
-    use axum::http::{header, Request, StatusCode};
+    use super::*;
+
+    async fn preflight(configured: &[&str], origin: &str) -> reqwest::header::HeaderMap {
+        let configured: Vec<String> = configured.iter().map(ToString::to_string).collect();
+        let app = Router::new()
+            .route("/api/users", get(|| async {}))
+            .layer(build_cors_layer(&configured).expect("valid origins"));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/users", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let response = reqwest::Client::new()
+            .request(reqwest::Method::OPTIONS, url)
+            .header("Origin", origin)
+            .header("Access-Control-Request-Method", "GET")
+            .header("Access-Control-Request-Headers", "authorization")
+            .send()
+            .await
+            .unwrap();
+        response.headers().clone()
+    }
 
     #[tokio::test]
-    async fn configured_origins_replace_the_local_development_defaults() {
-        let local = "http://localhost:5173";
+    async fn preflight_allows_the_configured_origins_and_the_authorization_header() {
         let console = "https://console.example.com";
-        for (allowed, origin, expected) in [
-            (vec![], local, Some(local)),
-            (vec![], console, None),
-            (vec![console.to_owned()], local, None),
-            (vec![console.to_owned()], console, Some(console)),
+        for (configured, origin, allowed) in [
+            (vec![console], console, Some(console)),
+            (vec![console], "https://other.example.com", None),
+            (vec!["*"], "https://other.example.com", Some("*")),
+            (
+                vec![],
+                "http://localhost:3000",
+                Some("http://localhost:3000"),
+            ),
         ] {
-            let handler = (|| async { StatusCode::NO_CONTENT }).layer(build_cors_layer(&allowed));
-            let request = Request::builder()
-                .header(header::ORIGIN, origin)
-                .body(Body::empty())
-                .unwrap();
-            let response = handler.call(request, ()).await;
-            assert_eq!(response.status(), StatusCode::NO_CONTENT);
-            let echoed = response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN);
-            assert_eq!(echoed.map(|v| v.to_str().unwrap()), expected, "{origin}");
+            let headers = preflight(&configured, origin).await;
+            let header = |name: &str| headers.get(name).map(|v| v.to_str().unwrap());
+            assert_eq!(header("access-control-allow-origin"), allowed, "{origin}");
+            assert_eq!(
+                header("access-control-allow-headers"),
+                Some("authorization")
+            );
         }
+        assert!(build_cors_layer(&["bad\norigin".to_string()]).is_err());
     }
 }

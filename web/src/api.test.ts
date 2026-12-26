@@ -1,15 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, permissionsForRoles } from './api';
-
-function mockResponse(body: unknown, init: { ok?: boolean; status?: number } = {}) {
-  const status = init.status ?? 200;
-  const ok = init.ok ?? (status >= 200 && status < 300);
-  return {
-    ok,
-    status,
-    json: vi.fn().mockResolvedValue(body)
-  } as unknown as Response;
-}
+import { jsonResponse } from './test/workspace';
 
 describe('api client', () => {
   const fetchMock = vi.fn<typeof fetch>();
@@ -19,14 +10,19 @@ describe('api client', () => {
     vi.stubGlobal('fetch', fetchMock);
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
-  });
-
   describe('request handling & ProblemDetails error parsing', () => {
+    it('omits Content-Type and Authorization on unauthenticated GET requests', async () => {
+      fetchMock.mockResolvedValue(jsonResponse([]));
+
+      await api.getDemoPersonas();
+
+      expect(fetchMock).toHaveBeenCalledWith('/api/system/demo-personas', {
+        headers: { Accept: 'application/json' }
+      });
+    });
+
     it('returns undefined on 204 No Content responses', async () => {
-      fetchMock.mockResolvedValue(mockResponse(null, { status: 204 }));
+      fetchMock.mockResolvedValue(jsonResponse(null, 204));
 
       const result = await api.publishProduct('prod-1', 'tok-123');
 
@@ -42,19 +38,18 @@ describe('api client', () => {
 
     it('uses the most specific problem message and falls back when the body cannot be read', async () => {
       const cases: Array<[Response, string]> = [
-        [mockResponse({ title: 'Validation Failed', errors: [
+        [jsonResponse({ title: 'Validation Failed', errors: [
           { description: 'SKU is required.' }, { description: 'Price must be positive.' }
-        ] }, { ok: false, status: 400 }), 'SKU is required. Price must be positive.'],
-        [mockResponse({ title: 'Conflict', detail: 'SKU already exists in catalog.' },
-          { ok: false, status: 409 }), 'SKU already exists in catalog.'],
-        [mockResponse({ title: 'Unauthorized' }, { ok: false, status: 401 }), 'Unauthorized'],
-        [mockResponse({ code: 'UNKNOWN' }, { ok: false, status: 500 }), 'HTTP 500'],
+        ] }, 400), 'SKU is required. Price must be positive.'],
+        [jsonResponse({ title: 'Conflict', detail: 'SKU already exists in catalog.' }, 409), 'SKU already exists in catalog.'],
+        [jsonResponse({ title: 'Unauthorized' }, 401), 'Unauthorized'],
+        [jsonResponse({ code: 'UNKNOWN' }, 500), 'HTTP 500'],
         [{ ok: false, status: 503, json: vi.fn().mockRejectedValue(new SyntaxError('Unexpected token')) } as unknown as Response,
           'HTTP 503']
       ];
       for (const [response, message] of cases) {
         fetchMock.mockResolvedValue(response);
-        await expect(api.getCategories()).rejects.toThrow(message);
+        await expect(message === 'HTTP 503' ? api.getReadiness() : api.getCategories()).rejects.toThrow(message);
       }
     });
 
@@ -62,7 +57,7 @@ describe('api client', () => {
       vi.stubEnv('VITE_API_BASE_URL', 'https://app.example.com/');
       vi.resetModules();
       const { api: freshApi } = await import('./api');
-      fetchMock.mockResolvedValue(mockResponse({ status: 'Healthy', totalDurationMs: 2, checks: [] }));
+      fetchMock.mockResolvedValue(jsonResponse({ status: 'Healthy', totalDurationMs: 2, checks: [] }));
 
       await freshApi.getReadiness();
 
@@ -72,9 +67,27 @@ describe('api client', () => {
     });
   });
 
-  describe('authentication', () => {
+  describe('system & auth endpoints', () => {
+    it('reads and replays dead letters', async () => {
+      fetchMock.mockResolvedValue(jsonResponse([]));
+      await api.getDeadLetters('admin-tok');
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/system/event-bus/dead-letters', {
+        headers: { Accept: 'application/json', Authorization: 'Bearer admin-tok' }
+      });
+
+      fetchMock.mockResolvedValue(jsonResponse(null, 204));
+      await api.replayDeadLetter('dl-42', 'admin-tok');
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/system/event-bus/dead-letters/dl-42/replay', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          Authorization: 'Bearer admin-tok'
+        }
+      });
+    });
+
     it('calls login and register with JSON body', async () => {
-      fetchMock.mockResolvedValue(mockResponse({ accessToken: 'jwt' }));
+      fetchMock.mockResolvedValue(jsonResponse({ accessToken: 'jwt' }));
       await api.login('admin@example.com', 'secret');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/users/login', {
         method: 'POST',
@@ -85,7 +98,7 @@ describe('api client', () => {
         }
       });
 
-      fetchMock.mockResolvedValue(mockResponse({ userId: 'u-1' }));
+      fetchMock.mockResolvedValue(jsonResponse({ userId: 'u-1' }));
       await api.register('new@example.com', 'pw123', 'Ada', 'Lovelace');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/users/register', {
         method: 'POST',
@@ -105,7 +118,7 @@ describe('api client', () => {
 
   describe('catalog endpoints', () => {
     it('builds getProducts query string with and without filters', async () => {
-      fetchMock.mockResolvedValue(mockResponse({ items: [] }));
+      fetchMock.mockResolvedValue(jsonResponse({ items: [] }));
       await api.getProducts();
       expect(fetchMock).toHaveBeenLastCalledWith('/api/catalog/products?pageSize=50', {
         headers: { Accept: 'application/json' }
@@ -120,8 +133,8 @@ describe('api client', () => {
   });
 
   describe('inventory endpoints', () => {
-    it('uses the stock and movement paging defaults and supports low stock filtering', async () => {
-      fetchMock.mockResolvedValue(mockResponse([]));
+    it('calls getStock, getStockItem, adjustStock, restock and getMovements', async () => {
+      fetchMock.mockResolvedValue(jsonResponse([]));
       await api.getStock();
       expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/stock?page=1&pageSize=100', {
         headers: { Accept: 'application/json' }
@@ -137,6 +150,31 @@ describe('api client', () => {
         headers: { Accept: 'application/json' }
       });
 
+      fetchMock.mockResolvedValue(jsonResponse(null, 204));
+      await api.adjustStock('p-1', { quantityDelta: 5, reorderThreshold: 2, reason: 'Opening stock' }, 'tok');
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/stock/p-1/adjust', {
+        method: 'PUT',
+        body: JSON.stringify({ quantityDelta: 5, reorderThreshold: 2, reason: 'Opening stock' }),
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok'
+        }
+      });
+
+      fetchMock.mockResolvedValue(jsonResponse(null, 204));
+      await api.restock('p-1', 25, 'PO-900', 'tok');
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/stock/p-1/restock', {
+        method: 'POST',
+        body: JSON.stringify({ quantity: 25, reference: 'PO-900' }),
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok'
+        }
+      });
+
+      fetchMock.mockResolvedValue(jsonResponse([]));
       await api.getMovements('tok');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/inventory/movements?limit=40', {
         headers: {
@@ -148,8 +186,8 @@ describe('api client', () => {
   });
 
   describe('orders endpoints', () => {
-    it('requests orders by status and supplies a checkout key when one is missing', async () => {
-      fetchMock.mockResolvedValue(mockResponse({ items: [] }));
+    it('calls getOrders (with/without status), getOrderById, getOrdersOverview, placeOrder', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ items: [] }));
       await api.getOrders('tok');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/orders?pageSize=50', {
         headers: { Accept: 'application/json', Authorization: 'Bearer tok' }
@@ -160,19 +198,19 @@ describe('api client', () => {
         headers: { Accept: 'application/json', Authorization: 'Bearer tok' }
       });
 
-      fetchMock.mockResolvedValue(mockResponse({ id: 'ord-1' }));
+      fetchMock.mockResolvedValue(jsonResponse({ id: 'ord-1' }));
       await api.getOrderById('ord-1', 'tok');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/orders/ord-1', {
         headers: { Accept: 'application/json', Authorization: 'Bearer tok' }
       });
 
-      fetchMock.mockResolvedValue(mockResponse({ totalOrders: 3 }));
+      fetchMock.mockResolvedValue(jsonResponse({ totalOrders: 3 }));
       await api.getOrdersOverview('tok');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/orders/overview', {
         headers: { Accept: 'application/json', Authorization: 'Bearer tok' }
       });
 
-      fetchMock.mockResolvedValue(mockResponse({ orderId: 'ord-2' }));
+      fetchMock.mockResolvedValue(jsonResponse({ orderId: 'ord-2' }));
       const orderPayload = {
         recipientName: 'Acme Corp',
         shippingStreet: '1 Main St',
@@ -199,8 +237,8 @@ describe('api client', () => {
   });
 
   describe('shipments endpoints', () => {
-    it('encodes shipment filters and sends null for an empty tracking code', async () => {
-      fetchMock.mockResolvedValue(mockResponse([]));
+    it('calls getShipments (with/without status) and dispatchShipment', async () => {
+      fetchMock.mockResolvedValue(jsonResponse([]));
       await api.getShipments('tok');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/shipments?page=1&pageSize=100', {
         headers: { Accept: 'application/json', Authorization: 'Bearer tok' }
@@ -211,7 +249,18 @@ describe('api client', () => {
         headers: { Accept: 'application/json', Authorization: 'Bearer tok' }
       });
 
-      fetchMock.mockResolvedValue(mockResponse(null, { status: 204 }));
+      fetchMock.mockResolvedValue(jsonResponse(null, 204));
+      await api.dispatchShipment('shp-1', 'FedEx', 'TRK-999', 'tok');
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/shipments/shp-1/dispatch', {
+        method: 'POST',
+        body: JSON.stringify({ carrier: 'FedEx', trackingCode: 'TRK-999' }),
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer tok'
+        }
+      });
+
       await api.dispatchShipment('shp-1', 'DHL Express', '', 'tok');
       expect(fetchMock).toHaveBeenLastCalledWith('/api/shipments/shp-1/dispatch', {
         method: 'POST',
@@ -235,7 +284,7 @@ describe('api client', () => {
     });
 
     it('hydrates the session from an API-validated access token', async () => {
-      fetchMock.mockResolvedValueOnce(mockResponse({
+      fetchMock.mockResolvedValueOnce(jsonResponse({
         id: 'usr-1', email: 'buyer@example.com', firstName: 'First', lastName: 'Last', roles: ['Customer']
       }));
       const session = await api.sessionFromAccessToken('access-token');

@@ -218,6 +218,18 @@ describe('Inventory and supplier receiving', () => {
     expect(dialog.queryByText('No recent movements for this SKU.')).toBeNull();
   });
 
+  it('does not call a movement history empty while it is loading', async () => {
+    installFetchMock((url) =>
+      url.startsWith('/api/inventory/movements') ? new Promise<Response>(() => {}) : warehouse(url)
+    );
+    const user = userEvent.setup();
+    render(<Inventory {...props()} />);
+    await user.click(await screen.findByRole('button', { name: /Legacy card/ }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText('Loading recent movements…')).toBeVisible();
+    expect(dialog.queryByText('No recent movements for this SKU.')).toBeNull();
+  });
+
   it('opens a purchase order for a selected SKU and submits the supplier and quantity', async () => {
     const user = userEvent.setup();
     const fetch = installFetchMock((url, init) =>

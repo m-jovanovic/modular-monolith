@@ -71,9 +71,7 @@ func TestTelemetryExportsMetricsAndLogsAsOTLPJSON(t *testing.T) {
 	metrics.Add(common.MetricOutboxDispatched, 1, map[string]string{"context": "orders"})
 	metrics.Record(common.MetricHTTPServerRequestDuration, 0.003, map[string]string{"http.route": "/api/users/me"})
 	metrics.Record(common.MetricHTTPServerRequestDuration, 42, map[string]string{"http.route": "/api/users/me"})
-	metrics.Observe(func(report func(string, int64, map[string]string)) {
-		report(common.MetricEventBusDelivered, 7, map[string]string{"topic": "orders.order-placed"})
-	})
+	metrics.Add(common.MetricEventBusDelivered, 7, map[string]string{"topic": "orders.order-placed"})
 
 	logger := slog.New(telemetry.LogHandler(slog.NewTextHandler(io.Discard, nil))).With("module", "orders").WithGroup("req")
 	traced := common.WithTraceParent(context.Background(), "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
@@ -87,7 +85,7 @@ func TestTelemetryExportsMetricsAndLogsAsOTLPJSON(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
-	time.Sleep(50 * time.Millisecond)
+	telemetry.Wait(5 * time.Second)
 
 	byName := map[string]any{}
 	for _, body := range sink.get("/v1/metrics") {
@@ -107,7 +105,7 @@ func TestTelemetryExportsMetricsAndLogsAsOTLPJSON(t *testing.T) {
 		t.Fatalf("outbox.dispatched must be a monotonic sum, got %v", got)
 	}
 	if got := dig(byName[common.MetricEventBusDelivered], "sum", "dataPoints", 0, "asInt"); got != "7" {
-		t.Fatalf("observed eventbus.delivered = %v, want 7", got)
+		t.Fatalf("eventbus.delivered = %v, want 7", got)
 	}
 	hist := dig(byName[common.MetricHTTPServerRequestDuration], "histogram", "dataPoints", 0)
 	buckets, _ := dig(hist, "bucketCounts").([]any)

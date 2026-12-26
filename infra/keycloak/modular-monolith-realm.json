@@ -21,17 +21,17 @@
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
       "fullScopeAllowed": true,
-      "rootUrl": "http://localhost:3000",
-      "baseUrl": "http://localhost:3000",
+      "rootUrl": "http://localhost:${WEB_PORT}",
+      "baseUrl": "http://localhost:${WEB_PORT}",
       "redirectUris": [
-        "http://localhost:3000/*",
-        "http://127.0.0.1:3000/*",
+        "http://localhost:${WEB_PORT}/*",
+        "http://127.0.0.1:${WEB_PORT}/*",
         "http://localhost:5173/*",
         "http://127.0.0.1:5173/*"
       ],
       "webOrigins": [
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
+        "http://localhost:${WEB_PORT}",
+        "http://127.0.0.1:${WEB_PORT}",
         "http://localhost:5173",
         "http://127.0.0.1:5173"
       ],

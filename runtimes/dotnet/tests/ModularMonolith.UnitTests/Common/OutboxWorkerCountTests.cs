@@ -22,11 +22,15 @@ public sealed class OutboxWorkerCountTests
     public void DataSource_RespectsExplicitPoolAndPreparationSettings(string settings, int poolSize, int maxAutoPrepare)
     {
         IConfiguration configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Database"] = $"Host=localhost;{settings}" })
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:Database"] = $"Host=localhost;{settings}",
+                ["Jwt:SecretKey"] = new('k', 64)
+            })
             .Build();
         ServiceCollection services = new();
         services.AddSingleton(configuration);
-        services.AddCommonInfrastructure(configuration, "pool-tests");
+        services.AddCommonInfrastructure(configuration, "pool-tests", isDevelopment: false);
         using ServiceProvider provider = services.BuildServiceProvider();
         NpgsqlConnectionStringBuilder actual = new(provider.GetRequiredService<NpgsqlDataSource>().ConnectionString);
 

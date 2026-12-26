@@ -2,13 +2,12 @@ import type { Context, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { AuthenticatedPrincipal } from "../auth/auth.js";
-import { type DomainError, ErrorType, Errors, Money, type Result, isValidationError } from "../domain/index.js";
-import { INT32_MAX, INT32_MIN } from "../kernel.js";
+import { type DomainError, ErrorType, type ErrorTypeValue, Errors, Money, type Result, isValidationError } from "../domain/index.js";
+import { INT32_MAX, INT32_MIN, isValidUuid } from "../kernel.js";
 
 export interface AppHttpEnv {
   Variables: {
     principal?: AuthenticatedPrincipal;
-    authError?: "missing" | "invalid";
   };
 }
 
@@ -20,63 +19,28 @@ export interface ProblemDetailsPayload {
   readonly errors?: readonly DomainError[];
 }
 
+const RFC7231 = "https://tools.ietf.org/html/rfc7231";
+const PROBLEM_BY_ERROR_TYPE: Readonly<Record<ErrorTypeValue, readonly [status: ContentfulStatusCode, type: string]>> = {
+  [ErrorType.Failure]: [500, `${RFC7231}#section-6.6.1`],
+  [ErrorType.Validation]: [400, `${RFC7231}#section-6.5.1`],
+  [ErrorType.Problem]: [400, `${RFC7231}#section-6.5.1`],
+  [ErrorType.NotFound]: [404, `${RFC7231}#section-6.5.4`],
+  [ErrorType.Conflict]: [409, `${RFC7231}#section-6.5.8`],
+};
+
 export function toProblemDetails(error: DomainError): {
   status: ContentfulStatusCode;
   body: ProblemDetailsPayload;
 } {
-  let status: ContentfulStatusCode = 500;
-  let type = "https://tools.ietf.org/html/rfc7231#section-6.6.1";
-  let title = "Server failure";
-  let detail = "An unexpected error occurred.";
-
-  switch (error.type) {
-    case ErrorType.Validation:
-      status = 400;
-      type = "https://tools.ietf.org/html/rfc7231#section-6.5.1";
-      title = error.code;
-      detail = error.description;
-      break;
-    case ErrorType.Problem:
-      status = 400;
-      type = "https://tools.ietf.org/html/rfc7231#section-6.5.1";
-      title = error.code;
-      detail = error.description;
-      break;
-    case ErrorType.NotFound:
-      status = 404;
-      type = "https://tools.ietf.org/html/rfc7231#section-6.5.4";
-      title = error.code;
-      detail = error.description;
-      break;
-    case ErrorType.Conflict:
-      status = 409;
-      type = "https://tools.ietf.org/html/rfc7231#section-6.5.8";
-      title = error.code;
-      detail = error.description;
-      break;
-    case ErrorType.Failure:
-      status = 500;
-      type = "https://tools.ietf.org/html/rfc7231#section-6.6.1";
-      title = "Server failure";
-      detail = "An unexpected error occurred.";
-      break;
-  }
-
-  const body: ProblemDetailsPayload = isValidationError(error)
-    ? {
-        type,
-        title,
-        status,
-        detail,
-        errors: error.errors,
-      }
-    : {
-        type,
-        title,
-        status,
-        detail,
-      };
-
+  const [status, type] = PROBLEM_BY_ERROR_TYPE[error.type];
+  const isFailure = error.type === ErrorType.Failure;
+  const body: ProblemDetailsPayload = {
+    type,
+    title: isFailure ? "Server failure" : error.code,
+    status,
+    detail: isFailure ? "An unexpected error occurred." : error.description,
+    ...(isValidationError(error) && { errors: error.errors }),
+  };
   return { status, body };
 }
 
@@ -100,6 +64,7 @@ export function resultProblemResponse<T>(c: Context<AppHttpEnv>, result: Result<
  */
 export type BodyField =
   | "string"
+  | "password"
   | "number"
   | "number?"
   | "money"
@@ -111,8 +76,6 @@ export type BodyField =
 export interface BodySchema {
   readonly [field: string]: BodyField;
 }
-
-const UUID_PATTERN = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
 
 function invalidJson(): Result<never> {
   return {
@@ -131,7 +94,7 @@ class JsonNumber {
 
 function fieldMatches(kind: BodyField & string, value: unknown): boolean {
   if (value === null) {
-    return kind === "string" || kind.endsWith("?");
+    return kind === "string" || kind === "password" || kind.endsWith("?");
   }
   if (kind === "money") {
     return value instanceof JsonNumber;
@@ -141,6 +104,9 @@ function fieldMatches(kind: BodyField & string, value: unknown): boolean {
     case "string":
       // PostgreSQL text cannot store NUL. Lone surrogates would silently change during UTF-8 encoding.
       return typeof plain === "string" && !/[\0\uD800-\uDFFF]/u.test(plain);
+    case "password":
+      // Hashed, never stored, so a NUL is allowed.
+      return typeof plain === "string" && !/[\uD800-\uDFFF]/u.test(plain);
     case "number":
     case "number?":
       return typeof plain === "number";
@@ -150,7 +116,7 @@ function fieldMatches(kind: BodyField & string, value: unknown): boolean {
     case "boolean":
       return typeof value === "boolean";
     default:
-      return typeof value === "string" && UUID_PATTERN.test(value);
+      return isValidUuid(value);
   }
 }
 
@@ -201,8 +167,16 @@ export async function parseJsonBody<T extends Record<string, unknown>>(
   schema: BodySchema,
   allowEmpty = false,
 ): Promise<Result<T>> {
-  const rawText = await c.req.text();
-  if (!rawText || rawText.trim().length === 0) {
+  let rawText: string;
+  try {
+    rawText = new TextDecoder("utf-8", { fatal: true }).decode(await c.req.arrayBuffer());
+  } catch (err) {
+    if (err instanceof TypeError && (err as NodeJS.ErrnoException).code === "ERR_ENCODING_INVALID_ENCODED_DATA") {
+      return invalidJson();
+    }
+    throw err;
+  }
+  if (rawText.trim().length === 0) {
     return allowEmpty ? { isSuccess: true, isFailure: false, value: {} as T } : invalidJson();
   }
   let parsed: unknown;
@@ -216,6 +190,40 @@ export async function parseJsonBody<T extends Record<string, unknown>>(
   }
   const value = readObject(parsed, schema);
   return value === undefined ? invalidJson() : { isSuccess: true, isFailure: false, value: value as T };
+}
+
+/** Answers 204 for a command that succeeded, or its error as a problem. */
+export function noContent(c: Context<AppHttpEnv>, result: Result<void>): Response {
+  return result.isFailure ? resultProblemResponse(c, result) : c.body(null, 204);
+}
+
+/** Answers 404 when a path id is not a UUID. Goes after `requirePermission`, so 401 and 403 win. */
+export function uuidParam(name: string): MiddlewareHandler<AppHttpEnv> {
+  return async (c, next) => {
+    if (!isValidUuid(c.req.param(name))) {
+      return c.body(null, 404);
+    }
+    return next();
+  };
+}
+
+/**
+ * Refuses query text that a PostgreSQL text parameter cannot hold (NUL, a lone surrogate or invalid UTF-8) with the
+ * same 400 as an unreadable body.
+ */
+export function storableQuery(): MiddlewareHandler<AppHttpEnv> {
+  return async (c, next) => {
+    // A percent sign that starts no escape is ordinary text.
+    const query = new URL(c.req.url).search.replace(/%(?![0-9a-f]{2})/gi, "%25");
+    try {
+      if (!/[\0\uD800-\uDFFF]/u.test(decodeURIComponent(query))) {
+        return next();
+      }
+    } catch {
+      // Percent-encoded bytes that are not UTF-8.
+    }
+    return resultProblemResponse(c, invalidJson());
+  };
 }
 
 /** The largest request body any endpoint reads; a bigger one is refused before it is buffered. */

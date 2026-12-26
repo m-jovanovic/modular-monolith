@@ -1,7 +1,4 @@
 using FluentValidation;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
 using ModularMonolith.Common;
 using ModularMonolith.Common.Domain;
 using ModularMonolith.Common.Web;
@@ -40,11 +37,6 @@ internal sealed class CreateProductCommandHandler(
         }
 
         string normalizedSku = command.Sku.Trim().ToUpperInvariant();
-        if (await db.SkuExistsAsync(normalizedSku, cancellationToken))
-        {
-            return Result.Failure<Guid>(CatalogErrors.DuplicateSku(normalizedSku));
-        }
-
         DateTime now = timeProvider.GetUtcNow().UtcDateTime;
         Result<Product> productResult = Product.CreateDraft(
             command.CategoryId,
@@ -88,9 +80,9 @@ internal sealed class CreateProductCommandValidator : AbstractValidator<CreatePr
     public CreateProductCommandValidator()
     {
         RuleFor(c => c.CategoryId).NotEmpty();
-        RuleFor(c => c.Sku).NotEmpty().MaximumLength(40).Matches("^[a-zA-Z0-9-]+$");
-        RuleFor(c => c.Name).NotEmpty().MaximumLength(200);
-        RuleFor(c => c.Description).MaximumLength(2000);
+        RuleFor(c => c.Sku).NotEmpty().MaxCodePoints(40).Matches("^[a-zA-Z0-9-]+$");
+        RuleFor(c => c.Name).NotEmpty().MaxCodePoints(200);
+        RuleFor(c => c.Description).MaxCodePoints(2000);
         RuleFor(c => c.UnitPrice).GreaterThan(0)
             .Must(price => decimal.Round(price, 2) > 0)
             .WithErrorCode(ValidationRules.GreaterThan)
@@ -98,10 +90,10 @@ internal sealed class CreateProductCommandValidator : AbstractValidator<CreatePr
             .Must(price => decimal.Round(price, 2) <= Product.MaxUnitPrice)
             .WithErrorCode(ValidationRules.LessThanOrEqual)
             .WithMessage("Unit price must be at most 9999999999999999.99 once rounded to cents.");
-        RuleFor(c => c.Currency).Cascade(CascadeMode.Stop).NotEmpty().Length(3)
-            .Must(currency => currency.Trim().EnumerateRunes().Count() == 3)
+        RuleFor(c => c.Currency).Cascade(CascadeMode.Stop).NotEmpty()
+            .Must(currency => TextRules.CodePointLength(currency) == 3 && TextRules.CodePointLength(currency.Trim()) == 3)
             .WithErrorCode(ValidationRules.Length)
-            .WithMessage("Currency must contain three characters after trimming.");
+            .WithMessage("Currency must be three characters without surrounding spaces.");
         RuleFor(c => c.WeightGrams).GreaterThan(0);
     }
 }

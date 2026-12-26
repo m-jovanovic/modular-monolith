@@ -52,10 +52,7 @@ func (h *UpdateUserProfileHandler) Handle(ctx context.Context, cmd UpdateUserPro
 
 		// The clock is read while the user's row is locked, so two updates of one user get event timestamps
 		// in commit order and subscribers can keep the newest profile.
-		res = user.UpdateProfile(cmd.FirstName, cmd.LastName, h.clock.NowUTC())
-		if res.IsFailure() {
-			return nil
-		}
+		user.UpdateProfile(cmd.FirstName, cmd.LastName, h.clock.NowUTC())
 		return h.db.SaveProfile(txCtx, user)
 	})
 	if err != nil {
@@ -107,14 +104,6 @@ func UpdateUserProfileEndpoint(h *UpdateUserProfileHandler) http.HandlerFunc {
 			FirstName: req.FirstName,
 			LastName:  req.LastName,
 		})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+		web.WriteNoContent(w, res, err)
 	}
 }

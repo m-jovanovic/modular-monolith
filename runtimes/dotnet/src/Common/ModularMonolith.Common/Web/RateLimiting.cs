@@ -41,7 +41,7 @@ public static class RateLimiting
                     Detail = "Too many sign-in attempts. Try again later."
                 };
                 context.HttpContext.Response.Headers.RetryAfter = options.AuthWindowSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                await context.HttpContext.Response.WriteAsJsonAsync(problem, cancellationToken);
+                await context.HttpContext.Response.WriteAsJsonAsync(problem, options: null, "application/problem+json", cancellationToken);
             };
             limiter.AddPolicy(AuthPolicy, httpContext => RateLimitPartition.GetFixedWindowLimiter(
                 httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",

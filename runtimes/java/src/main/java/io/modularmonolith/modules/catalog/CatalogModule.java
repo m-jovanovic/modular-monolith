@@ -1,35 +1,18 @@
 package io.modularmonolith.modules.catalog;
 
-import io.modularmonolith.common.Clock;
-import io.modularmonolith.common.PagedList;
 import io.modularmonolith.common.domain.Result;
 import io.modularmonolith.common.eventbus.IEventBus;
 import io.modularmonolith.common.outbox.IDomainEventHandler;
-import io.modularmonolith.modules.catalog.database.CatalogDb;
-import io.modularmonolith.modules.catalog.database.CatalogReadQueries;
+import io.modularmonolith.modules.catalog.database.CategoryResponse;
 import io.modularmonolith.modules.catalog.features.CreateCategory.CreateCategoryCommand;
 import io.modularmonolith.modules.catalog.features.CreateCategory.CreateCategoryCommandHandler;
 import io.modularmonolith.modules.catalog.features.CreateProduct.CreateProductCommand;
 import io.modularmonolith.modules.catalog.features.CreateProduct.CreateProductCommandHandler;
-import io.modularmonolith.modules.catalog.features.DiscontinueProduct.DiscontinueProductCommand;
-import io.modularmonolith.modules.catalog.features.DiscontinueProduct.DiscontinueProductCommandHandler;
 import io.modularmonolith.modules.catalog.features.DiscontinueProduct.ProductDiscontinuedDomainEventHandler;
-import io.modularmonolith.modules.catalog.features.GetCategories.CategoryResponse;
 import io.modularmonolith.modules.catalog.features.GetCategories.GetCategoriesQuery;
 import io.modularmonolith.modules.catalog.features.GetCategories.GetCategoriesQueryHandler;
-import io.modularmonolith.modules.catalog.features.GetProductById.GetProductByIdQuery;
-import io.modularmonolith.modules.catalog.features.GetProductById.GetProductByIdQueryHandler;
-import io.modularmonolith.modules.catalog.features.GetProductById.ProductResponse;
 import io.modularmonolith.modules.catalog.features.PublishProduct.ProductPublishedDomainEventHandler;
-import io.modularmonolith.modules.catalog.features.PublishProduct.PublishProductCommand;
-import io.modularmonolith.modules.catalog.features.PublishProduct.PublishProductCommandHandler;
-import io.modularmonolith.modules.catalog.features.SearchProducts.SearchProductsQuery;
-import io.modularmonolith.modules.catalog.features.SearchProducts.SearchProductsQueryHandler;
-import io.modularmonolith.modules.catalog.features.UpdateProductDetails.UpdateProductDetailsCommand;
-import io.modularmonolith.modules.catalog.features.UpdateProductDetails.UpdateProductDetailsCommandHandler;
 import io.modularmonolith.modules.catalog.features.UpdateProductPrice.ProductPriceUpdatedDomainEventHandler;
-import io.modularmonolith.modules.catalog.features.UpdateProductPrice.UpdateProductPriceCommand;
-import io.modularmonolith.modules.catalog.features.UpdateProductPrice.UpdateProductPriceCommandHandler;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
@@ -42,24 +25,16 @@ public final class CatalogModule {
     private final CreateCategoryCommandHandler createCategoryHandler;
     private final GetCategoriesQueryHandler getCategoriesHandler;
     private final CreateProductCommandHandler createProductHandler;
-    private final PublishProductCommandHandler publishProductHandler;
-    private final UpdateProductDetailsCommandHandler updateDetailsHandler;
-    private final UpdateProductPriceCommandHandler updatePriceHandler;
-    private final DiscontinueProductCommandHandler discontinueProductHandler;
-    private final GetProductByIdQueryHandler getProductByIdHandler;
-    private final SearchProductsQueryHandler searchProductsHandler;
     private final List<IDomainEventHandler<?>> domainEventHandlers;
 
-    public CatalogModule(CatalogReadQueries readQueries, Clock clock, CatalogDb uow, IEventBus eventBus) {
-        this.createCategoryHandler = new CreateCategoryCommandHandler(clock, uow);
-        this.getCategoriesHandler = new GetCategoriesQueryHandler(readQueries);
-        this.createProductHandler = new CreateProductCommandHandler(clock, uow);
-        this.publishProductHandler = new PublishProductCommandHandler(clock, uow);
-        this.updateDetailsHandler = new UpdateProductDetailsCommandHandler(clock, uow);
-        this.updatePriceHandler = new UpdateProductPriceCommandHandler(clock, uow);
-        this.discontinueProductHandler = new DiscontinueProductCommandHandler(clock, uow);
-        this.getProductByIdHandler = new GetProductByIdQueryHandler(readQueries);
-        this.searchProductsHandler = new SearchProductsQueryHandler(readQueries);
+    public CatalogModule(
+            CreateCategoryCommandHandler createCategoryHandler,
+            GetCategoriesQueryHandler getCategoriesHandler,
+            CreateProductCommandHandler createProductHandler,
+            IEventBus eventBus) {
+        this.createCategoryHandler = createCategoryHandler;
+        this.getCategoriesHandler = getCategoriesHandler;
+        this.createProductHandler = createProductHandler;
         this.domainEventHandlers = List.of(
                 new ProductPublishedDomainEventHandler(eventBus),
                 new ProductPriceUpdatedDomainEventHandler(eventBus),
@@ -78,68 +53,8 @@ public final class CatalogModule {
         return createProductHandler.handle(cmd);
     }
 
-    public Result<Void> publishProduct(PublishProductCommand cmd) {
-        return publishProductHandler.handle(cmd);
-    }
-
-    public Result<Void> updateDetails(UpdateProductDetailsCommand cmd) {
-        return updateDetailsHandler.handle(cmd);
-    }
-
-    public Result<Void> updatePrice(UpdateProductPriceCommand cmd) {
-        return updatePriceHandler.handle(cmd);
-    }
-
-    public Result<Void> discontinueProduct(DiscontinueProductCommand cmd) {
-        return discontinueProductHandler.handle(cmd);
-    }
-
-    public Result<ProductResponse> getProductById(UUID productId) {
-        return getProductByIdHandler.handle(new GetProductByIdQuery(productId));
-    }
-
-    public Result<PagedList<ProductResponse>> searchProducts(SearchProductsQuery q) {
-        return searchProductsHandler.handle(q);
-    }
-
     public List<IDomainEventHandler<?>> domainEventHandlers() {
         return domainEventHandlers;
-    }
-
-    public CreateCategoryCommandHandler createCategoryHandler() {
-        return createCategoryHandler;
-    }
-
-    public CreateProductCommandHandler createProductHandler() {
-        return createProductHandler;
-    }
-
-    public DiscontinueProductCommandHandler discontinueProductHandler() {
-        return discontinueProductHandler;
-    }
-
-    public GetCategoriesQueryHandler getCategoriesHandler() {
-        return getCategoriesHandler;
-    }
-
-    public GetProductByIdQueryHandler getProductByIdHandler() {
-        return getProductByIdHandler;
-    }
-
-    public PublishProductCommandHandler publishProductHandler() {
-        return publishProductHandler;
-    }
-
-    public SearchProductsQueryHandler searchProductsHandler() {
-        return searchProductsHandler;
-    }
-
-    public UpdateProductDetailsCommandHandler updateDetailsHandler() {
-        return updateDetailsHandler;
-    }
-
-    public UpdateProductPriceCommandHandler updatePriceHandler() {
-        return updatePriceHandler;
     }
 
     /** Seeds the demo categories and products once; the host calls this when demo data is enabled. */

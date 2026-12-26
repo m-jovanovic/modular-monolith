@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import hashlib
+import logging
 import platform
 import re
 import time
@@ -10,7 +11,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any
+from typing import Any, TypeVar
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Request, Response
@@ -34,7 +35,7 @@ from modular_monolith.common.database import (
     create_async_pool,
     verify_zero_public_schema_tables,
 )
-from modular_monolith.common.domain import ErrorType
+from modular_monolith.common.domain import ErrorType, Result
 from modular_monolith.common.event_bus import (
     EventBusConfig,
     EventBusDiagnostics,
@@ -42,9 +43,10 @@ from modular_monolith.common.event_bus import (
     RabbitMqOptions,
     create_event_bus,
 )
-from modular_monolith.common.kernel import system_clock
+from modular_monolith.common.kernel import AppException, system_clock
 from modular_monolith.common.metrics import HTTP_SERVER_REQUEST_DURATION, metrics
 from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor, list_failed_messages, retry_failed_message
+from modular_monolith.common.serialization import camel
 from modular_monolith.common.telemetry import OtlpHttpExporter, trace_span
 from modular_monolith.common.web import (
     FixedWindowRateLimiter,
@@ -75,7 +77,10 @@ from modular_monolith.modules.users import (
     build_users_module,
 )
 
-REQUIRED_SCHEMAS: tuple[str, ...] = ("users", "catalog", "inventory", "orders", "shipments")
+logger = logging.getLogger("modular_monolith.api")
+
+T = TypeVar("T")
+
 OTEL_SIGNALS: list[str] = ["Traces", "Metrics", "Logs"]
 
 
@@ -130,9 +135,17 @@ DEMO_PERSONAS: tuple[DemoPersonaDescriptor, ...] = (
 )
 
 
+def _seeded(result: Result[T]) -> T:
+    """The value of a seed step. A failed one is logged and stops the startup instead of leaving half a workspace."""
+    if result.is_failure:
+        logger.error("Seeding the demo data failed with %s: %s", result.error.code, result.error.description)
+        raise AppException("seed demo data", result.error)
+    return result.value
+
+
 async def _seed_demo_workspace(users: UsersModule, catalog_app: CatalogModule) -> None:
     for persona in DEMO_PERSONAS:
-        await users.seed_user(
+        registered = await users.seed_user(
             RegisterUserCommand(
                 email=persona.email,
                 password=persona.password,
@@ -141,37 +154,47 @@ async def _seed_demo_workspace(users: UsersModule, catalog_app: CatalogModule) -
             ),
             persona.role,
         )
+        if registered.is_failure and registered.error.error_type != ErrorType.CONFLICT:
+            _seeded(registered)
 
     existing_cats = await catalog_app.get_categories()
-    if existing_cats.is_success and len(existing_cats.value) > 0:
+    if existing_cats:
         return
 
-    compute_cat = await catalog_app.create_category(
+    created = await catalog_app.create_category(
         CreateCategoryCommand(
             slug="compute-nodes",
             name="Compute & Rack Nodes",
             description="High-density rack servers and AI inference blade units.",
         )
     )
-    network_cat = await catalog_app.create_category(
-        CreateCategoryCommand(
-            slug="optical-networking",
-            name="Optical Networking",
-            description="Top-of-rack switches, transceivers, and low-latency interconnects.",
+    if created.is_failure and created.error.error_type == ErrorType.CONFLICT:
+        # Another process that started at the same time is seeding.
+        return
+    compute_cat = _seeded(created)
+    network_cat = _seeded(
+        await catalog_app.create_category(
+            CreateCategoryCommand(
+                slug="optical-networking",
+                name="Optical Networking",
+                description="Top-of-rack switches, transceivers, and low-latency interconnects.",
+            )
         )
     )
-    edge_cat = await catalog_app.create_category(
-        CreateCategoryCommand(
-            slug="industrial-edge",
-            name="Industrial Edge Gateways",
-            description="Ruggedized telemetry gateways and DIN-rail sensor controllers.",
+    edge_cat = _seeded(
+        await catalog_app.create_category(
+            CreateCategoryCommand(
+                slug="industrial-edge",
+                name="Industrial Edge Gateways",
+                description="Ruggedized telemetry gateways and DIN-rail sensor controllers.",
+            )
         )
     )
 
-    if compute_cat.is_success:
+    _seeded(
         await catalog_app.create_product(
             CreateProductCommand(
-                category_id=compute_cat.value,
+                category_id=compute_cat,
                 sku="SRV-BLADE-X2",
                 name="Rackmount Blade Server X2 (64-Core)",
                 description="Dual-socket 2U rackmount compute node with redundant NVMe bays.",
@@ -181,9 +204,11 @@ async def _seed_demo_workspace(users: UsersModule, catalog_app: CatalogModule) -
                 publish_immediately=True,
             )
         )
+    )
+    _seeded(
         await catalog_app.create_product(
             CreateProductCommand(
-                category_id=compute_cat.value,
+                category_id=compute_cat,
                 sku="GPU-MOD-H200",
                 name="Tensor Accelerator Module 141GB",
                 description="High-bandwidth PCIe Gen5 inference accelerator card — scarce allocation.",
@@ -193,11 +218,12 @@ async def _seed_demo_workspace(users: UsersModule, catalog_app: CatalogModule) -
                 publish_immediately=True,
             )
         )
+    )
 
-    if network_cat.is_success:
+    _seeded(
         await catalog_app.create_product(
             CreateProductCommand(
-                category_id=network_cat.value,
+                category_id=network_cat,
                 sku="SW-TOR-400G",
                 name="32-Port 400GbE Top-of-Rack Switch",
                 description="Non-blocking L2/L3 spine-leaf optical switch with redundant PSUs.",
@@ -207,9 +233,11 @@ async def _seed_demo_workspace(users: UsersModule, catalog_app: CatalogModule) -
                 publish_immediately=True,
             )
         )
+    )
+    _seeded(
         await catalog_app.create_product(
             CreateProductCommand(
-                category_id=network_cat.value,
+                category_id=network_cat,
                 sku="OPT-QSFP-DD",
                 name="400G QSFP-DD Optical Transceiver",
                 description="Single-mode 2km optical transceiver module for data center fabrics.",
@@ -219,11 +247,12 @@ async def _seed_demo_workspace(users: UsersModule, catalog_app: CatalogModule) -
                 publish_immediately=True,
             )
         )
+    )
 
-    if edge_cat.is_success:
+    _seeded(
         await catalog_app.create_product(
             CreateProductCommand(
-                category_id=edge_cat.value,
+                category_id=edge_cat,
                 sku="EDG-GW-PRO",
                 name="Rugged Industrial Telemetry Gateway",
                 description="IP67 fanless edge controller with dual LTE/5G uplink and Modbus/OPC-UA.",
@@ -233,9 +262,11 @@ async def _seed_demo_workspace(users: UsersModule, catalog_app: CatalogModule) -
                 publish_immediately=True,
             )
         )
+    )
+    _seeded(
         await catalog_app.create_product(
             CreateProductCommand(
-                category_id=edge_cat.value,
+                category_id=edge_cat,
                 sku="EDG-NPU-MINI",
                 name="Compact Vision Edge Unit (Draft)",
                 description="Next-generation DIN-rail optical inspection unit awaiting final QA sign-off.",
@@ -245,6 +276,7 @@ async def _seed_demo_workspace(users: UsersModule, catalog_app: CatalogModule) -
                 publish_immediately=False,
             )
         )
+    )
 
 
 async def _wait_for_seed_drain(
@@ -278,9 +310,7 @@ def _build_auth_resolver(
         if not token:
             return None
 
-        if settings.is_oidc_mode:
-            if oidc_verifier is None:
-                return None
+        if oidc_verifier is not None:
             payload = await asyncio.to_thread(oidc_verifier.verify_token, token)
         else:
             payload = jwt_provider.verify_token(token)
@@ -288,7 +318,7 @@ def _build_auth_resolver(
             return None
 
         first_admin = False
-        raw_identity = str(payload.get("identity_id") or payload.get("sub") or payload.get("oid") or "").strip()
+        raw_identity = str(payload.get("identity_id") or payload.get("sub") or "").strip()
         if settings.is_oidc_mode:
             issuer, subject = payload.get("iss"), payload.get("sub")
             if not isinstance(issuer, str) or not issuer.strip() or not isinstance(subject, str) or not subject.strip():
@@ -430,6 +460,10 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 await apply_shipments_migrations(pool)
                 await verify_zero_public_schema_tables(pool)
 
+            if cfg.seed_demo_data:
+                # Before the bus starts: a product event left in a durable queue is delivered as soon as it does.
+                inventory.enable_demo_opening_stock()
+
             cleanup.push_async_callback(event_bus.stop)
             await event_bus.start()
             for outbox in outboxes:
@@ -437,7 +471,6 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 await outbox.start()
 
             if cfg.seed_demo_data:
-                inventory.enable_demo_opening_stock()
                 await _seed_demo_workspace(users, catalog)
                 await _wait_for_seed_drain(outboxes, diagnostics)
 
@@ -475,14 +508,13 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
     app.add_middleware(W3cTracingMiddleware)
 
-    # System Endpoints (10 total including /openapi/v1.json)
     @app.get("/health", tags=["System"])
     async def get_health() -> dict[str, Any]:
         return {"status": "Healthy", "totalDurationMs": 0.05, "checks": []}
 
     @app.get("/ready", tags=["System"])
     async def get_ready() -> JSONResponse:
-        healthy, total_ms, checks = await check_schemas_readiness(pool, REQUIRED_SCHEMAS)
+        healthy, total_ms, checks = await check_schemas_readiness(pool, [db.schema_name for db in module_dbs])
         return JSONResponse(
             status_code=200 if healthy else 503,
             content={
@@ -516,7 +548,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 "authorizationModel": "In-App RBAC (permissions resolved by the Users module)",
                 "oidcAuthority": cfg.oidc_authority if cfg.is_oidc_mode else None,
             },
-            "openTelemetry": {"otlpExporterEnabled": bool(cfg.otlp_endpoint), "signals": OTEL_SIGNALS},
+            "openTelemetry": {"otlpExporterEnabled": bool(cfg.otlp_http_endpoint), "signals": OTEL_SIGNALS},
             "modules": modules_info,
             "eventBus": {
                 "transport": snap.transport,
@@ -579,18 +611,12 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
     @app.post("/api/system/event-bus/dead-letters/{dead_letter_id}/replay", status_code=204, tags=["System"])
     async def replay_dead_letter(
-        dead_letter_id: str,
+        dead_letter_id: UUID,
         _auth: AuthContext = Depends(require_permission("system:manage")),
     ) -> Response:
-        try:
-            parsed = UUID(dead_letter_id)
-        except ValueError:
-            return Response(status_code=404)
-        replayed = await diagnostics.replay_dead_letter(parsed)
+        replayed = await diagnostics.replay_dead_letter(dead_letter_id)
         if replayed.is_success:
             return no_content_response()
-        if replayed.error.error_type == ErrorType.NOT_FOUND:
-            return Response(status_code=404)
         return problem_response(replayed.error)
 
     @app.post("/api/system/event-bus/subscriptions/{name}/redrive", tags=["System"], response_model=None)
@@ -645,11 +671,6 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 _ROUTE_PARAM = re.compile(r"\{(\w+)\}")
 
 
-def _camel_param(match: re.Match[str]) -> str:
-    head, *rest = match.group(1).split("_")
-    return "{" + head + "".join(part.title() for part in rest) + "}"
-
-
 def _record_request_duration(scope: Scope, status_code: int, started: float) -> None:
     """http.server.request.duration, labelled by route template ("/api/users/{id}"), never by raw path."""
     if not metrics.recording:
@@ -658,7 +679,7 @@ def _record_request_duration(scope: Scope, status_code: int, started: float) -> 
     route = scope.get("route")
     path = getattr(route, "path", None)
     if isinstance(path, str):
-        attributes["http.route"] = _ROUTE_PARAM.sub(_camel_param, path)
+        attributes["http.route"] = _ROUTE_PARAM.sub(lambda match: "{" + camel(match[1]) + "}", path)
     metrics.record(HTTP_SERVER_REQUEST_DURATION, time.perf_counter() - started, attributes)
 
 

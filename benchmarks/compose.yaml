@@ -68,7 +68,6 @@ services:
       Jwt__ExpirationInMinutes: "480"
       # Every virtual user comes from the k6 container's single IP, so the per-IP login limit is raised.
       RateLimiting__AuthPermitLimit: "1000000"
-      RateLimiting__AuthWindowSeconds: "60"
       EventBus__Transport: InMemory
       # Worker processes for the TypeScript and Python runtimes (one per API core); the others ignore it.
       Server__Workers: "${BENCH_API_WORKERS:-1}"
@@ -76,7 +75,6 @@ services:
       # several worker processes its share, so all six run the same number of each in total.
       Outbox__Workers: "${BENCH_OUTBOX_WORKERS:-4}"
       EventBus__ConsumerConcurrency: "${BENCH_CONSUMER_CONCURRENCY:-4}"
-      OTEL_SERVICE_NAME: ModularMonolith.Api
     # Docker's default soft limit of 1024 open files is below the connections a sustained probe can open.
     # Some runtimes raise their own limit at startup and some do not, so all get the same one here.
     ulimits:

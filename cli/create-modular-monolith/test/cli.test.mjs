@@ -13,6 +13,7 @@ import { scaffoldProject } from "../src/scaffold.mjs";
 
 const execFileAsync = promisify(execFile);
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PKG_VERSION = JSON.parse(fs.readFileSync(path.resolve(THIS_DIR, "..", "package.json"), "utf8")).version;
 const REPO_ROOT = path.resolve(THIS_DIR, "..", "..", "..");
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "cmm-test-"));
 
@@ -70,6 +71,11 @@ const HAS_CARGO = toolMajorVersion("cargo", ["--version"], /cargo (\d+)/) > 0;
 const HAS_JDK25_MAVEN =
   toolMajorVersion("java", ["-version"], /version "(\d+)/) >= 25 && toolMajorVersion("mvn", ["-v"], /Apache Maven (\d+)/) > 0;
 
+// The Python verify script uses a local interpreter with the packages, or else a container.
+const HAS_PYTHON_ENV =
+  toolMajorVersion("python3", ["-c", "import psycopg; print(psycopg.__version__)"], /^(\d+)/) > 0 ||
+  toolMajorVersion("docker", ["version", "--format", "{{.Server.Version}}"], /^(\d+)/) > 0;
+
 async function runVerifyScriptAsync(dir, extraArgs = []) {
   const opts = { cwd: dir, maxBuffer: 10 * 1024 * 1024 };
   if (process.platform === "win32") {
@@ -79,11 +85,7 @@ async function runVerifyScriptAsync(dir, extraArgs = []) {
   }
 }
 
-after(() => {
-  if (fs.existsSync(TMP_ROOT)) {
-    fs.rmSync(TMP_ROOT, { recursive: true, force: true });
-  }
-});
+after(() => fs.rmSync(TMP_ROOT, { recursive: true, force: true }));
 
 describe("create-modular-monolith CLI", () => {
   it("renders ASCII art banner with and without ANSI colors", () => {
@@ -96,7 +98,7 @@ describe("create-modular-monolith CLI", () => {
     assert.equal(colored.replace(/\x1b\[[\d;]*m/g, ""), plain);
   });
 
-  it("prints usage for --help", async () => {
+  it("prints --help and --version via runCli", async () => {
     let out = "";
     const stream = new PassThrough();
     stream.on("data", (chunk) => {
@@ -106,6 +108,9 @@ describe("create-modular-monolith CLI", () => {
     await runCli(["--help"], { output: stream, env: { NO_COLOR: "1" } });
     assert.ok(out.includes("npx create-modular-monolith@latest"));
     assert.ok(out.includes("--runtime <lang>"));
+    out = "";
+    await runCli(["--version"], { output: stream, env: { NO_COLOR: "1" } });
+    assert.equal(out.trim(), PKG_VERSION);
     const plain = renderHelp();
     const colored = renderHelp({ color: true });
     assert.equal(plain.includes("\x1b["), false);
@@ -287,34 +292,8 @@ describe("create-modular-monolith CLI", () => {
       await execFileAsync("mvn", ["-B", "-q", "test"], { cwd: skelJava, maxBuffer: 50 * 1024 * 1024 });
     });
 
-    it("passes Python AST Architecture/SQL Guardrails & Unit Tests on scaffolded Python skeleton project", async () => {
-      const skelPy = path.join(TMP_ROOT, "skel-python");
-      const candidates = process.platform === "win32" ? ["python", "py"] : ["python3", "python"];
-      let pyCmd = candidates[0];
-      for (const candidate of candidates) {
-        try {
-          execFileSync(candidate, ["--version"], { cwd: skelPy, stdio: "ignore" });
-          pyCmd = candidate;
-          break;
-        } catch {
-          // try next interpreter
-        }
-      }
-      let hasPsycopg = false;
-      try {
-        execFileSync(pyCmd, ["-c", "import psycopg"], { cwd: skelPy, stdio: "ignore" });
-        hasPsycopg = true;
-      } catch {
-        hasPsycopg = false;
-      }
-      if (hasPsycopg) {
-        await runVerifyScriptAsync(skelPy, process.platform === "win32" ? ["-Fast"] : ["--fast"]);
-      } else {
-        await execFileAsync(pyCmd, ["-B", "-m", "unittest", "tests/test_architecture.py", "-v"], {
-          cwd: skelPy,
-          maxBuffer: 10 * 1024 * 1024,
-        });
-      }
+    it("passes Python AST Architecture/SQL Guardrails & Unit Tests on scaffolded Python skeleton project", { skip: !HAS_PYTHON_ENV && "neither psycopg nor a Docker daemon available" }, async () => {
+      await runVerifyScriptAsync(path.join(TMP_ROOT, "skel-python"), process.platform === "win32" ? ["-Fast"] : ["--fast"]);
     });
   });
 });

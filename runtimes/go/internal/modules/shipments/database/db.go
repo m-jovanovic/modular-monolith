@@ -24,47 +24,37 @@ func NewDB(pool *pgxpool.Pool, signal *outbox.Signal) *DB {
 	return &DB{pool: pool, signal: signal}
 }
 
+const selectShipmentSQL = `
+	SELECT id, shipment_number, order_id, order_number, recipient_name,
+	       shipping_street, shipping_city, shipping_country, shipping_postal_code,
+	       status, carrier, tracking_code, created_at_utc, updated_at_utc,
+	       dispatched_at_utc, delivered_at_utc
+	FROM shipments.shipments
+	`
+
 func (s *DB) GetShipment(ctx context.Context, id uuid.UUID) (*shpdomain.Shipment, error) {
-	const sql = `
-		SELECT id, shipment_number, order_id, order_number, recipient_name,
-		       shipping_street, shipping_city, shipping_country, shipping_postal_code,
-		       status, carrier, tracking_code, created_at_utc, updated_at_utc,
-		       dispatched_at_utc, delivered_at_utc
-		FROM shipments.shipments
-		WHERE id = $1`
-	return s.loadShipment(ctx, sql, id)
+	return s.loadShipment(ctx, selectShipmentSQL+"WHERE id = $1", id)
 }
 
 func (s *DB) GetShipmentByOrder(ctx context.Context, orderID uuid.UUID) (*shpdomain.Shipment, error) {
-	const sql = `
-		SELECT id, shipment_number, order_id, order_number, recipient_name,
-		       shipping_street, shipping_city, shipping_country, shipping_postal_code,
-		       status, carrier, tracking_code, created_at_utc, updated_at_utc,
-		       dispatched_at_utc, delivered_at_utc
-		FROM shipments.shipments
-		WHERE order_id = $1`
-	return s.loadShipment(ctx, sql, orderID)
+	return s.loadShipment(ctx, selectShipmentSQL+"WHERE order_id = $1", orderID)
 }
 
 func (s *DB) loadShipment(ctx context.Context, query string, arg any) (*shpdomain.Shipment, error) {
 	var sh shpdomain.Shipment
 	var statusStr string
-	var err error
+	var row pgx.Row
 	if tx, _, ok := common.AmbientTx(ctx); ok {
-		err = tx.QueryRow(ctx, query+" FOR UPDATE", arg).Scan(
-			&sh.ID, &sh.ShipmentNumber, &sh.OrderID, &sh.OrderNumber, &sh.RecipientName,
-			&sh.ShippingStreet, &sh.ShippingCity, &sh.ShippingCountry, &sh.ShippingPostalCode,
-			&statusStr, &sh.Carrier, &sh.TrackingCode, &sh.CreatedAtUTC, &sh.UpdatedAtUTC,
-			&sh.DispatchedAtUTC, &sh.DeliveredAtUTC,
-		)
+		row = tx.QueryRow(ctx, query+" FOR UPDATE", arg)
 	} else {
-		err = s.pool.QueryRow(ctx, query, arg).Scan(
-			&sh.ID, &sh.ShipmentNumber, &sh.OrderID, &sh.OrderNumber, &sh.RecipientName,
-			&sh.ShippingStreet, &sh.ShippingCity, &sh.ShippingCountry, &sh.ShippingPostalCode,
-			&statusStr, &sh.Carrier, &sh.TrackingCode, &sh.CreatedAtUTC, &sh.UpdatedAtUTC,
-			&sh.DispatchedAtUTC, &sh.DeliveredAtUTC,
-		)
+		row = s.pool.QueryRow(ctx, query, arg)
 	}
+	err := row.Scan(
+		&sh.ID, &sh.ShipmentNumber, &sh.OrderID, &sh.OrderNumber, &sh.RecipientName,
+		&sh.ShippingStreet, &sh.ShippingCity, &sh.ShippingCountry, &sh.ShippingPostalCode,
+		&statusStr, &sh.Carrier, &sh.TrackingCode, &sh.CreatedAtUTC, &sh.UpdatedAtUTC,
+		&sh.DispatchedAtUTC, &sh.DeliveredAtUTC,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -101,18 +91,7 @@ func (s *DB) InsertShipment(ctx context.Context, sh *shpdomain.Shipment) error {
 			batch.Queue(itemSQL, it.ID, it.ShipmentID, it.ProductID, it.SKU, it.ProductName, it.Quantity)
 		}
 
-		events := sh.DomainEvents()
-		if err := outbox.QueueEvents(ctx, batch, SchemaName, events); err != nil {
-			return err
-		}
-		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-			return err
-		}
-		sh.ClearDomainEvents()
-		if len(events) > 0 {
-			afterCommit(func() { s.signal.Notify() })
-		}
-		return nil
+		return outbox.SendWithEvents(ctx, tx, batch, SchemaName, &sh.Aggregate, afterCommit, s.signal)
 	})
 }
 
@@ -164,15 +143,7 @@ func (s *DB) ChangeShipment(
 			return nil
 		}
 
-		events := sh.DomainEvents()
-		if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
-			return err
-		}
-		sh.ClearDomainEvents()
-		if len(events) > 0 {
-			afterCommit(func() { s.signal.Notify() })
-		}
-		return nil
+		return outbox.SendWithEvents(ctx, tx, &pgx.Batch{}, SchemaName, &sh.Aggregate, afterCommit, s.signal)
 	})
 	if err != nil {
 		return domain.Result[struct{}]{}, err
@@ -200,15 +171,7 @@ func (s *DB) SaveShipment(ctx context.Context, sh *shpdomain.Shipment) error {
 			return err
 		}
 
-		events := sh.DomainEvents()
-		if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
-			return err
-		}
-		sh.ClearDomainEvents()
-		if len(events) > 0 {
-			afterCommit(func() { s.signal.Notify() })
-		}
-		return nil
+		return outbox.SendWithEvents(ctx, tx, &pgx.Batch{}, SchemaName, &sh.Aggregate, afterCommit, s.signal)
 	})
 }
 
@@ -254,14 +217,6 @@ func (s *DB) RecordAcceptedCancellation(ctx context.Context, cancellation *shpdo
 		if _, err := tx.Exec(ctx, "INSERT INTO shipments.cancelled_orders (order_id) VALUES ($1) ON CONFLICT DO NOTHING", cancellation.OrderID); err != nil {
 			return err
 		}
-		events := cancellation.DomainEvents()
-		if err := outbox.InsertEvents(ctx, tx, SchemaName, events); err != nil {
-			return err
-		}
-		cancellation.ClearDomainEvents()
-		if len(events) > 0 {
-			afterCommit(func() { s.signal.Notify() })
-		}
-		return nil
+		return outbox.SendWithEvents(ctx, tx, &pgx.Batch{}, SchemaName, &cancellation.Aggregate, afterCommit, s.signal)
 	})
 }

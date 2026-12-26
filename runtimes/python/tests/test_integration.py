@@ -71,7 +71,6 @@ def _make_settings(
         auth_rate_limit_permits=10000,
         cors_allowed_origins=["http://localhost:3000"],
         otel_service_name="ModularMonolith.Api.Test",
-        otlp_endpoint=None,
         otlp_http_endpoint=None,
         oidc_require_https_metadata=oidc_require_https_metadata,
     )
@@ -163,7 +162,6 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
         pool.close.assert_awaited_once()
 
 
-@unittest.skipUnless(TEST_DB_URL, SKIP_REASON)
 class PresentationAndExceptionHandlerTests(unittest.TestCase):
     def test_presentation_helpers_and_all_exception_handlers(self) -> None:
         from fastapi import FastAPI, HTTPException
@@ -222,7 +220,13 @@ class PresentationAndExceptionHandlerTests(unittest.TestCase):
 
             r_400 = client.get("/http-400")
             self.assertEqual(400, r_400.status_code)
-            self.assertEqual("General.BadRequest", r_400.json()["title"])
+            self.assertEqual("Request.InvalidJson", r_400.json()["errors"][0]["code"])
+
+            json_type = {"Content-Type": "application/json"}
+            for unreadable in (b'{"count":"\xff"}', b"[" * 200_000, b'{"count":' + b"9" * 5000 + b"}"):
+                response = client.post("/validate", content=unreadable, headers=json_type)
+                self.assertEqual(400, response.status_code)
+                self.assertEqual("Request.InvalidJson", response.json()["errors"][0]["code"])
 
             r_404 = client.get("/http-404")
             self.assertEqual(404, r_404.status_code)
@@ -507,12 +511,12 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             headers=self.admin_headers,
         )
         self.assertEqual(404, r_dl_404.status_code)
-        self.assertEqual(
-            404,
-            self.client.post(
-                "/api/system/event-bus/dead-letters/not-a-guid/replay", headers=self.admin_headers
-            ).status_code,
+        self.assertEqual("General.NotFound", r_dl_404.json()["title"])
+        r_dl_malformed = self.client.post(
+            "/api/system/event-bus/dead-letters/not-a-guid/replay", headers=self.admin_headers
         )
+        self.assertEqual(404, r_dl_malformed.status_code)
+        self.assertEqual("General.NotFound", r_dl_malformed.json()["title"])
 
         # The anonymous architecture view is redacted; dead letters need system:read.
         self.assertEqual("rabbitmq" if TEST_EVENT_BUS == "RabbitMq" else "in-memory", arch["eventBus"]["transport"])
@@ -2341,9 +2345,7 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
             sequence: int
 
         total = 60  # more than two batches
-        runtime = create_event_bus(
-            EventBusConfig(options=EventBusOptions(channel_capacity=16, consumer_concurrency=1))
-        )
+        runtime = create_event_bus(EventBusConfig(options=EventBusOptions(channel_capacity=16, consumer_concurrency=1)))
         handled: list[int] = []
         in_flight = peak = 0
 
@@ -2808,7 +2810,7 @@ class CustomerProjectionOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
             # No order-placed outbox row: the other modules must not start a saga for this order.
             cursor = await scope.conn.execute(
                 "DELETE FROM orders.outbox_messages WHERE content->>'orderId' = %s "
-                "RETURNING content->>'customerName' AS recipient",
+                "RETURNING content->>'recipientName' AS recipient",
                 (str(placed.value),),
             )
             self.assertEqual(recipient, (await cursor.fetchone())["recipient"])
@@ -3796,14 +3798,20 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                 lines=(ReserveOrderStockLine(uuid4(), "MISSING-SKU", "Missing", 1),),
             )
             async with inv_db.transaction_scope():
-                await resv_h.handle(reserve_cmd)
-                await resv_h.handle(reserve_cmd)
-                # Release & Commit on rejected / missing reservation are no-ops
-                await rel_h.handle(ReleaseOrderStockCommand(rej_order_id, "ORD-UNP"))
-                await com_h.handle(CommitDispatchedStockCommand(rej_order_id, "SHP-1"))
-                rejected = await inv_db.get_reservation_by_order_id(rej_order_id)
-                assert rejected is not None
-                self.assertEqual("Rejected", rejected.status)
+                for no_op in (
+                    await resv_h.handle(reserve_cmd),
+                    await resv_h.handle(reserve_cmd),
+                    # Release & Commit on rejected / missing reservation are no-ops
+                    await rel_h.handle(ReleaseOrderStockCommand(rej_order_id, "ORD-UNP")),
+                    await com_h.handle(CommitDispatchedStockCommand(rej_order_id, "SHP-1")),
+                ):
+                    self.assertTrue(no_op.is_success)
+            rejected = await qe.fetch_all(
+                "SELECT status, rejection_reason FROM inventory.stock_reservations WHERE order_id = %s",
+                (rej_order_id,),
+            )
+            self.assertEqual(["Rejected"], [row["status"] for row in rejected])
+            self.assertIn("'MISSING-SKU' has not been provisioned", rejected[0]["rejection_reason"])
 
             # A dispatch that lands after the cancellation released the hold still takes the goods off the shelf,
             # and leaves what another order holds reserved untouched.

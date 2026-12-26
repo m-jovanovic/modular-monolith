@@ -1,9 +1,8 @@
 import { CatalogDb } from "../database/catalog-db.js";
-import { type Clock, isValidUuid, Validator } from "../../../common/kernel.js";
+import { type Clock, Validator } from "../../../common/kernel.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
-import { CatalogErrors } from "../domain/index.js";
 import type { Hono } from "hono";
-import { type AppHttpEnv, parseJsonBody, requirePermission, resultProblemResponse } from "../../../common/web/api-results.js";
+import { type AppHttpEnv, noContent, parseJsonBody, requirePermission, resultProblemResponse, uuidParam } from "../../../common/web/api-results.js";
 import { CATALOG_MODIFY_PERMISSION } from "./permissions.js";
 
 export interface UpdateProductDetailsCommand {
@@ -36,25 +35,9 @@ export class UpdateProductDetailsCommandHandler {
       return Result.fail<void>(Errors.validation(failures));
     }
 
-    return this.deps.db.runInTransaction(async (tx) => {
-      const product = await tx.getProduct(command.productId);
-      if (!product) {
-        return Result.fail(CatalogErrors.productNotFound(command.productId));
-      }
-
-      const res = product.updateDetails(
-        command.name,
-        command.description,
-        command.weightGrams,
-        this.deps.clock(),
-      );
-      if (res.isFailure) {
-        return res;
-      }
-
-      await tx.updateProduct(product);
-      return Result.ok();
-    });
+    return this.deps.db.changeProduct(command.productId, (product) =>
+      product.updateDetails(command.name, command.description, command.weightGrams, this.deps.clock()),
+    );
   }
 }
 
@@ -67,12 +50,9 @@ export function registerUpdateProductDetailsEndpoint(
   router.put(
     "/api/catalog/products/:id",
     requirePermission(CATALOG_MODIFY_PERMISSION),
+    uuidParam("id"),
     async (c) => {
       const id = c.req.param("id");
-      if (!isValidUuid(id)) {
-        return c.body(null, 404);
-      }
-
       const bodyResult = await parseJsonBody<{
         name?: string;
         description?: string | null;
@@ -89,10 +69,7 @@ export function registerUpdateProductDetailsEndpoint(
         weightGrams: bodyResult.value.weightGrams ?? 0,
       });
 
-      if (result.isFailure) {
-        return resultProblemResponse(c, result);
-      }
-      return c.body(null, 204);
+      return noContent(c, result);
     },
   );
 }

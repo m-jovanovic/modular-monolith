@@ -7,7 +7,7 @@ namespace ModularMonolith.UnitTests.Domain;
 public sealed class CommonDomainAndApplicationTests
 {
     [Fact]
-    public void Result_SuccessFailureValidationFailureAndValueOrThrow_BehaveCorrectly()
+    public void Result_SuccessFailureAndValueOrThrow_BehaveCorrectly()
     {
         Result ok = Result.Success();
         Assert.True(ok.IsSuccess);
@@ -28,11 +28,6 @@ public sealed class CommonDomainAndApplicationTests
         Assert.True(failGeneric.IsFailure);
         Assert.Throws<InvalidOperationException>(() => _ = failGeneric.ValueOrThrow);
 
-        ValidationError valErr = new([err]);
-        Result<string> valFail = Result.ValidationFailure<string>(valErr);
-        Assert.True(valFail.IsFailure);
-        Assert.Equal(valErr, valFail.Error);
-
         Result unitFromSuccess = okGeneric;
         Assert.True(unitFromSuccess.IsSuccess);
         Result unitFromFailure = failGeneric;
@@ -50,5 +45,16 @@ public sealed class CommonDomainAndApplicationTests
         Assert.False(new PagedList<int>([], page, pageSize, TotalCount: 5).HasNextPage);
 
         Assert.Equal((1, 1, 0L), Paging.Normalize(int.MinValue, int.MinValue));
+    }
+
+    [Fact]
+    public void AppException_NamesTheRequestAndTheCause()
+    {
+        Assert.Equal(
+            "'SampleCommand' failed: Pipe.Err: Failed",
+            new AppException("SampleCommand", Error.Conflict("Pipe.Err", "Failed")).Message);
+        Assert.Equal(
+            "'SampleCommand' failed: Name.NotEmpty: Name is required.",
+            new AppException("SampleCommand", new ValidationError([Error.Problem("Name.NotEmpty", "Name is required.")])).Message);
     }
 }

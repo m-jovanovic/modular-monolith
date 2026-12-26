@@ -1,5 +1,5 @@
 # .NET: Release publish as in runtimes/dotnet/Dockerfile (analyzers on), then Debug builds for the edit loop.
-CLEAN_COMMAND="dotnet publish -c Release"
+CLEAN_COMMAND="dotnet publish -c Release -p:PublishReadyToRun=true"
 DEV_COMMAND="dotnet build"
 EDIT_FILE="src/Api/Modules/Orders/Features/Orders/PlaceOrder.cs"
 PROJECT="src/Api/ModularMonolith.Api.csproj"
@@ -10,7 +10,7 @@ copy_sources() {
   tar -C /repo/runtimes/dotnet --exclude=bin --exclude=obj -cf - src/Api src/Common | tar -xf -
 }
 
-fetch_dependencies() { dotnet restore "$PROJECT"; }
+fetch_dependencies() { dotnet restore "$PROJECT" --use-current-runtime -p:PublishReadyToRun=true; }
 
 # Build output goes, restore output stays, and the compiler server of the previous build is stopped.
 clean_reset() {
@@ -19,7 +19,10 @@ clean_reset() {
   rm -rf /tmp/publish
 }
 
-clean_build() { dotnet publish "$PROJECT" -c Release --no-restore -o /tmp/publish; }
+clean_build() {
+  dotnet publish "$PROJECT" -c Release --no-restore --use-current-runtime --self-contained false \
+    -p:PublishReadyToRun=true -o /tmp/publish
+}
 
 dev_build() { dotnet build "$PROJECT" --no-restore; }
 

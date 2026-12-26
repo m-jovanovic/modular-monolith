@@ -192,7 +192,7 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
 
         PurchaseOrderDto? cancelledPurchase = null;
         await Phase("9 Supplier purchase orders and idempotent receiving", async () =>
-            cancelledPurchase = await VerifySupplierReceivingAsync(seeded, anonClient));
+            cancelledPurchase = await VerifySupplierReceivingAsync(runtime, seeded, anonClient));
 
         await Phase("9a Search on the lists and the inventory totals", () => VerifySearchAndInventoryOverviewAsync(runtime, seeded, anonClient, db));
 

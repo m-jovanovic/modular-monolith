@@ -2,9 +2,11 @@ package features
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common"
@@ -77,7 +79,6 @@ func (h *PlaceOrderHandler) Handle(ctx context.Context, cmd PlaceOrderCommand) (
 			fbName = strings.TrimSpace(string(runes[:fallbackCustomerNameMaxLength]))
 		}
 		fallbackCustomer = orddomain.CreateCustomer(cmd.CustomerID, cmd.FallbackEmail, fbName, "", now)
-		customer = fallbackCustomer
 	}
 
 	// Consolidate duplicate product lines preserving insertion order.
@@ -115,29 +116,41 @@ func (h *PlaceOrderHandler) Handle(ctx context.Context, cmd PlaceOrderCommand) (
 			UnitPrice:   prod.UnitPrice,
 		})
 	}
-	if orderCurrency == "" {
-		orderCurrency = "USD"
-	}
 
-	created := orddomain.CreateOrder(
-		customer.ID,
-		customer.FullName(),
-		cmd.RecipientName,
-		customer.Email,
-		cmd.ShippingStreet,
-		cmd.ShippingCity,
-		cmd.ShippingCountry,
-		cmd.ShippingPostalCode,
-		orderCurrency,
-		snapshots,
-		idempotencyKey,
-		now,
-	)
-	if created.IsFailure() {
-		return domain.Failure[uuid.UUID](created.Error()), nil
+	var orderID uuid.UUID
+	err = h.db.ExecuteInTx(ctx, func(txCtx context.Context) error {
+		if fallbackCustomer != nil {
+			var err error
+			if customer, err = h.db.EnsureCustomer(txCtx, fallbackCustomer); err != nil {
+				return err
+			}
+		}
+		created := orddomain.CreateOrder(
+			customer.ID,
+			customer.FullName(),
+			cmd.RecipientName,
+			customer.Email,
+			cmd.ShippingStreet,
+			cmd.ShippingCity,
+			cmd.ShippingCountry,
+			cmd.ShippingPostalCode,
+			orderCurrency,
+			snapshots,
+			idempotencyKey,
+			now,
+		)
+		if created.IsFailure() {
+			// Rolls back, so a refused order leaves no customer behind.
+			return created.Error()
+		}
+		orderID = created.Value().ID
+		return h.db.InsertOrder(txCtx, created.Value())
+	})
+	var refused domain.Error
+	if errors.As(err, &refused) {
+		return domain.Failure[uuid.UUID](refused), nil
 	}
-
-	if err := h.db.InsertOrderWithOptionalCustomer(ctx, fallbackCustomer, created.Value()); err != nil {
+	if err != nil {
 		if idempotencyKey == nil || !database.IsIdempotencyKeyConflict(err) {
 			return domain.Result[uuid.UUID]{}, err
 		}
@@ -151,7 +164,7 @@ func (h *PlaceOrderHandler) Handle(ctx context.Context, cmd PlaceOrderCommand) (
 		}
 		return domain.Success(*existing), nil
 	}
-	return domain.Success(created.Value().ID), nil
+	return domain.Success(orderID), nil
 }
 
 // MaxOrderLines bounds the lines of one order, so a stock rejection can always describe them.
@@ -168,7 +181,8 @@ func validatePlaceOrder(cmd PlaceOrderCommand) (domain.Error, bool) {
 	v.NotEmpty("ShippingCity", cmd.ShippingCity).MaxLength("ShippingCity", cmd.ShippingCity, 100)
 	v.NotEmpty("ShippingCountry", cmd.ShippingCountry).MaxLength("ShippingCountry", cmd.ShippingCountry, 100)
 	v.NotEmpty("ShippingPostalCode", cmd.ShippingPostalCode).MaxLength("ShippingPostalCode", cmd.ShippingPostalCode, 30)
-	v.MaxLength("IdempotencyKey", strings.TrimSpace(cmd.IdempotencyKey), 100)
+	// A header reaches the handler as raw bytes, which may not be valid text.
+	v.MaxLength("IdempotencyKey", strings.TrimSpace(cmd.IdempotencyKey), 100).Format("IdempotencyKey", utf8.ValidString(cmd.IdempotencyKey))
 	v.Rule("Items", domain.RuleNotEmpty, len(cmd.Items) > 0, "At least one order line item is required.").
 		Rule("Items", domain.RuleMaxLength, len(cmd.Items) <= MaxOrderLines, fmt.Sprintf("An order can have at most %d lines.", MaxOrderLines))
 	if len(cmd.Items) > MaxOrderLines {
@@ -192,7 +206,6 @@ type placeOrderRequest struct {
 	Items              []PlaceOrderLineRequest `json:"items"`
 }
 
-// PlaceOrderEndpoint handles POST /api/orders.
 func PlaceOrderEndpoint(h *PlaceOrderHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		principal, ok := auth.PrincipalFromContext(r.Context())
@@ -218,15 +231,9 @@ func PlaceOrderEndpoint(h *PlaceOrderHandler) http.HandlerFunc {
 			Items:              req.Items,
 			IdempotencyKey:     r.Header.Get("Idempotency-Key"),
 		})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
+		if web.WriteFailure(w, res, err) {
 			return
 		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-
 		idStr := res.Value().String()
 		w.Header().Set("Location", "/api/orders/"+idStr)
 		web.WriteJSON(w, http.StatusCreated, map[string]string{"orderId": idStr})

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{AssertSqlSafe, PgPool, Postgres, Row, Transaction};
 use tokio::sync::{Mutex, Notify, Semaphore};
@@ -141,11 +141,12 @@ pub fn parse_pg_connect_options(raw: &str) -> Result<PgConnectOptions, String> {
             "ssl mode" | "sslmode" => {
                 let mode = match val.to_ascii_lowercase().as_str() {
                     "disable" => PgSslMode::Disable,
+                    "allow" => PgSslMode::Allow,
                     "prefer" => PgSslMode::Prefer,
                     "require" => PgSslMode::Require,
                     "verifyca" | "verify-ca" => PgSslMode::VerifyCa,
                     "verifyfull" | "verify-full" => PgSslMode::VerifyFull,
-                    _ => PgSslMode::Prefer,
+                    _ => return Err(format!("Unknown SSL Mode '{val}' in connection string.")),
                 };
                 opts = opts.ssl_mode(mode);
             }
@@ -276,7 +277,7 @@ pub async fn check_schema_health(pool: &PgPool, schema: &str) -> Result<f64, Str
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisteredModuleSchema {
     pub module_name: String,
@@ -296,15 +297,9 @@ tokio::task_local! {
 
 pub fn try_active_module_tx(schema: &str) -> Option<Arc<SharedModuleTx>> {
     ACTIVE_MODULE_TX
-        .try_with(|ctx| {
-            if ctx.schema == schema {
-                Some(Arc::clone(ctx))
-            } else {
-                None
-            }
-        })
+        .try_with(Arc::clone)
         .ok()
-        .flatten()
+        .filter(|ctx| ctx.schema == schema)
 }
 
 pub async fn run_in_module_tx<F, T>(
@@ -330,22 +325,18 @@ where
         wrote_outbox: AtomicBool::new(false),
     });
 
-    let result = ACTIVE_MODULE_TX.scope(Arc::clone(&shared), fut).await;
-    match result {
-        Ok(val) => {
-            let tx_opt = shared.tx.lock().await.take();
-            if let Some(tx) = tx_opt {
-                tx.commit()
-                    .await
-                    .map_err(|e| AppError::failure("Database.CommitTx", e.to_string()))?;
-            }
-            if shared.wrote_outbox.load(Ordering::SeqCst) {
-                wakeup.pulse();
-            }
-            Ok(val)
-        }
-        Err(err) => Err(err),
+    // An error drops the shared transaction, which rolls it back.
+    let val = ACTIVE_MODULE_TX.scope(Arc::clone(&shared), fut).await?;
+    let tx = shared.tx.lock().await.take();
+    if let Some(tx) = tx {
+        tx.commit()
+            .await
+            .map_err(|e| AppError::failure("Database.CommitTx", e.to_string()))?;
     }
+    if shared.wrote_outbox.load(Ordering::SeqCst) {
+        wakeup.pulse();
+    }
+    Ok(val)
 }
 
 /// Wakes a module's outbox workers after a commit that wrote outbox rows.
@@ -415,17 +406,24 @@ mod tests {
         assert!(parse_pg_connect_options("UnknownKey=abc;NoEquals").is_err());
         assert!(parse_pg_connect_options("Host=localhost;Port=abc").is_err());
 
-        for (mode, expected) in [
+        let with_ssl = |ssl: &str| {
+            parse_pg_connect_options(&format!(
+                "Server=db.local;Initial Catalog=modular_monolith;User Id=u;Pwd=p;SSL Mode={ssl};;Ignored"
+            ))
+        };
+        for (ssl, expected) in [
             ("Disable", PgSslMode::Disable),
-            ("Prefer", PgSslMode::Prefer),
-            ("Require", PgSslMode::Require),
+            ("allow", PgSslMode::Allow),
+            ("prefer", PgSslMode::Prefer),
+            ("require", PgSslMode::Require),
             ("Verify-CA", PgSslMode::VerifyCa),
             ("VerifyFull", PgSslMode::VerifyFull),
+            ("verify-full", PgSslMode::VerifyFull),
         ] {
-            let connection = format!("Server=db.local;SSL Mode={mode}");
-            let options = parse_pg_connect_options(&connection).unwrap();
-            assert_eq!(options.get_ssl_mode(), expected, "{mode}");
+            let opts = with_ssl(ssl).expect("valid conn");
+            assert_eq!(opts.get_ssl_mode(), expected, "{ssl}");
         }
+        assert!(with_ssl("Verify_Full").unwrap_err().contains("SSL Mode"));
     }
 
     #[tokio::test]

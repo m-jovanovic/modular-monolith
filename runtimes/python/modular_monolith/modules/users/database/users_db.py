@@ -17,32 +17,21 @@ class UsersDb(ModuleDatabase):
     def __init__(self, pool: Any) -> None:
         super().__init__(pool, "Users", USERS_SCHEMA, "UsersDbContext")
 
-    _USER_SELECT_BY_ID = """
+    _USER_SELECT = """
         SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc,
                ur.role_name
         FROM users.users u
         LEFT JOIN users.user_roles ur ON ur.user_id = u.id
-        WHERE u.id = %s
     """
+
+    _USER_SELECT_BY_ID = _USER_SELECT + "WHERE u.id = %s"
 
     # A separate statement: the select above outer-joins the roles, which a plain FOR UPDATE cannot lock.
     _USER_LOCK_BY_ID = "SELECT id FROM users.users WHERE id = %s FOR UPDATE"
 
-    _USER_SELECT_BY_IDENTITY = """
-        SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc,
-               ur.role_name
-        FROM users.users u
-        LEFT JOIN users.user_roles ur ON ur.user_id = u.id
-        WHERE u.identity_id = %s
-    """
+    _USER_SELECT_BY_IDENTITY = _USER_SELECT + "WHERE u.identity_id = %s"
 
-    _USER_SELECT_BY_EMAIL = """
-        SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.identity_id, u.is_active, u.created_at_utc,
-               ur.role_name
-        FROM users.users u
-        LEFT JOIN users.user_roles ur ON ur.user_id = u.id
-        WHERE u.email = %s
-    """
+    _USER_SELECT_BY_EMAIL = _USER_SELECT + "WHERE u.email = %s"
 
     _USER_EXISTS_BY_EMAIL = "SELECT 1 FROM users.users WHERE email = %s LIMIT 1"
 
@@ -174,25 +163,11 @@ class UsersDb(ModuleDatabase):
         scope.stage(_op)
 
     def update_profile(self, user: User) -> None:
-        scope = self.require_scope()
-        scope.track(user)
-
-        async def _op(conn: Any) -> None:
-            async with conn.cursor() as cur:
-                await cur.execute(self._USER_UPDATE_PROFILE, (user.first_name, user.last_name, user.id))
-
-        scope.stage(_op)
+        self.write(self._USER_UPDATE_PROFILE, (user.first_name, user.last_name, user.id), user)
 
     def update_status(self, user: User) -> None:
         """Writes only whether the user is active."""
-        scope = self.require_scope()
-        scope.track(user)
-
-        async def _op(conn: Any) -> None:
-            async with conn.cursor() as cur:
-                await cur.execute(self._USER_UPDATE_STATUS, (user.is_active, user.id))
-
-        scope.stage(_op)
+        self.write(self._USER_UPDATE_STATUS, (user.is_active, user.id), user)
 
     def replace_roles(self, user: User) -> None:
         """Writes only the user's roles: the profile columns stay as the user's own updates left them."""

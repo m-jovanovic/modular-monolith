@@ -18,7 +18,6 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The ConfirmShipmentDelivery use case: its request types, handler, endpoint and event handlers. */
 public final class ConfirmShipmentDelivery {
     private ConfirmShipmentDelivery() {
     }
@@ -27,7 +26,7 @@ public final class ConfirmShipmentDelivery {
     }
 
     public static final class ConfirmShipmentDeliveryCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final ShipmentsDb uow;
 
         public ConfirmShipmentDeliveryCommandHandler(Clock clock, ShipmentsDb uow) {

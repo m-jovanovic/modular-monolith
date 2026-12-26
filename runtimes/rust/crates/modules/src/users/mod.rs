@@ -30,7 +30,6 @@ use modular_monolith_common::auth::AuthConfig;
 use modular_monolith_common::auth::InMemoryCache;
 use modular_monolith_common::database::OutboxWakeupSignal;
 use modular_monolith_common::database::RegisteredModuleSchema;
-use modular_monolith_common::event_bus::EventBus;
 use modular_monolith_common::kernel::Clock;
 use modular_monolith_common::module::ModuleContext;
 use modular_monolith_common::outbox::OutboxProcessor;
@@ -40,18 +39,16 @@ use modular_monolith_common::web::ApiRouter;
 use modular_monolith_common::web::FixedWindowRateLimiter;
 use sqlx::PgPool;
 use std::sync::Arc;
-use std::sync::OnceLock;
 
 /// Everything the users handlers need, shared by endpoints and the outbox.
 pub struct UsersModule {
     pub db: UsersDb,
     pub pool: PgPool,
     pub clock: Clock,
-    pub event_bus: Arc<dyn EventBus>,
     pub auth_config: AuthConfig,
     pub cache: Arc<InMemoryCache>,
     auth_rate_limit: Arc<FixedWindowRateLimiter>,
-    outbox: OnceLock<Arc<OutboxProcessor>>,
+    outbox: Arc<OutboxProcessor>,
 }
 
 impl UsersModule {
@@ -62,20 +59,6 @@ impl UsersModule {
         auth_rate_limit: Arc<FixedWindowRateLimiter>,
     ) -> Arc<Self> {
         let wakeup = OutboxWakeupSignal::new();
-        let module = Arc::new(Self {
-            db: UsersDb {
-                pool: ctx.pool.clone(),
-                wakeup: wakeup.clone(),
-            },
-            pool: ctx.pool.clone(),
-            clock: ctx.clock,
-            event_bus: Arc::clone(&ctx.event_bus),
-            auth_config,
-            cache,
-            auth_rate_limit,
-            outbox: OnceLock::new(),
-        });
-
         let mut routes = OutboxRoutes::default();
         let pool = ctx.pool.clone();
         let bus = Arc::clone(&ctx.event_bus);
@@ -101,16 +84,28 @@ impl UsersModule {
                 }
             },
         );
-        let _ = module.outbox.set(Arc::new(OutboxProcessor::new(
+        let outbox = Arc::new(OutboxProcessor::new(
             ctx.pool.clone(),
             SCHEMA,
             "UsersDbContext",
             routes,
-            wakeup,
+            wakeup.clone(),
             ctx.outbox_options,
             ctx.span_sink.clone(),
-        )));
-        module
+        ));
+
+        Arc::new(Self {
+            db: UsersDb {
+                pool: ctx.pool.clone(),
+                wakeup,
+            },
+            pool: ctx.pool.clone(),
+            clock: ctx.clock,
+            auth_config,
+            cache,
+            auth_rate_limit,
+            outbox,
+        })
     }
 
     pub fn is_oidc_mode(&self) -> bool {
@@ -162,7 +157,7 @@ impl UsersModule {
     }
 
     pub fn outbox(&self) -> Arc<OutboxProcessor> {
-        Arc::clone(self.outbox.get().expect("outbox is built in new()"))
+        Arc::clone(&self.outbox)
     }
 
     pub fn schema_descriptor() -> RegisteredModuleSchema {

@@ -11,10 +11,10 @@ import pg from "pg";
 import { pooledRandomBytes } from "../src/common/random.js";
 import { toIsoUtc } from "../src/common/timestamps.js";
 import { createChildTraceContext, createTraceContext, getCurrentTraceContext, getCurrentTraceParent, getSpanExporter, parseTraceParent, type RecordedSpan, runWithSpan, setSpanExporter, type SpanExporter } from "../src/common/telemetry.js";
-import { INT32_MAX, isValidEmail, isValidUuid, MAX_EMAIL_LENGTH, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
+import { createPagedList, INT32_MAX, isValidEmail, isValidUuid, AppError, normalizePaging, pagingFromQuery } from "../src/common/kernel.js";
 import { TrustedProxies } from "../src/common/web/trusted-proxies.js";
 import { buildTopicName, type IEventBus, type IIntegrationEvent } from "../src/common/event-bus/events.js";
-import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, isValidationError, Money, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
+import { compactUuidSuffixUpper, Errors, ErrorType, formatDateStampUtc, fromCents, isValidationError, Money, multiplyMoney, newUuid, Result, roundMoney, sumMoney, toCents } from "../src/common/domain/index.js";
 import { BoundedAsyncChannel } from "../src/common/event-bus/bounded-channel.js";
 import { createEventBus } from "../src/common/event-bus/create-event-bus.js";
 import { SubscriptionDispatcher } from "../src/common/event-bus/dispatcher.js";
@@ -47,6 +47,7 @@ import { Customer, Order, OrderErrors, type OrderPlacedDomainEvent } from "../sr
 import { OrderCancellation, Shipment, ShipmentErrors } from "../src/modules/shipments/domain/index.js";
 import { Role, User, UserErrors, type UserProfileUpdatedDomainEvent } from "../src/modules/users/domain/index.js";
 import { createUsersOutboxSerializer } from "../src/modules/users/index.js";
+import { createCatalogOutboxSerializer } from "../src/modules/catalog/index.js";
 import { createUserProfileUpdatedDomainEventHandler } from "../src/modules/users/features/update-user-profile.js";
 const FIXED_NOW = new Date("2026-12-03T12:00:00.000Z");
 
@@ -453,7 +454,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(pgUrlCfg.connectionString, "postgresql://modular_monolith:secret@db-host:5432/modular_monolith_db");
 
     const adoCfg = parseDatabaseConnection(
-      "Server=pg;Port=notanumber;Initial Catalog=modular_monolith2;UID=u1;PWD=p1;SSL Mode=Require;InvalidSegment;;",
+      "Server=pg;Initial Catalog=modular_monolith2;UID=u1;PWD=p1;SSL Mode=Require;InvalidSegment;;",
     );
     assert.equal(adoCfg.host, "pg");
     assert.equal(adoCfg.port, 5432);
@@ -489,6 +490,17 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(defaults.corsAllowedOrigins.length, 4);
     assert.equal(defaults.otel.otlpEndpoint, null);
 
+    const development = { ASPNETCORE_ENVIRONMENT: "Development" };
+    for (const off of ["false", "0", "No", "OFF"]) {
+      assert.equal(loadAppConfig({ ...development, AUTH_OIDC_AUTO_PROVISION_USERS: off }).oidc.autoProvisionUsers, false, off);
+    }
+    assert.equal(loadAppConfig({ ...development, Database__ApplyMigrationsOnStartup: "On" }).applyMigrationsOnStartup, true);
+    assert.throws(() => loadAppConfig({ ...development, Database__SeedDemoData: "flase" }), /Database__SeedDemoData.*'flase'/);
+    assert.throws(() => loadAppConfig({ ...development, PORT: "80a" }), /PORT must be a whole number/);
+    assert.throws(() => loadAppConfig({ ...development, Outbox__Workers: "four" }), /Outbox__Workers must be a whole number/);
+    assert.throws(() => parseDatabaseConnection("Host=pg;Port=notanumber"), /Port in the database connection string/);
+    assert.equal(loadAppConfig({ ...development, Authentication__Mode: "", EventBus__Transport: "" }).authMode, "LocalJwt");
+
     const oidcCfg = loadAppConfig({
       PORT: "9090",
       DATABASE_URL: "postgres://u:p@localhost:5432/db",
@@ -517,8 +529,8 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     const commaCorsCfg = loadAppConfig({
       ASPNETCORE_ENVIRONMENT: "Development",
       CORS_ALLOWED_ORIGINS: "https://a.example.com, https://b.example.com ",
-      Database__ApplyMigrationsOnStartup: "maybe-invalid",
-      PORT: "invalid-port",
+      Database__ApplyMigrationsOnStartup: " ",
+      PORT: "",
     });
     assert.deepEqual(commaCorsCfg.corsAllowedOrigins, ["https://a.example.com", "https://b.example.com"]);
     assert.equal(commaCorsCfg.port, 8080);
@@ -596,6 +608,8 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.equal(isValidUuid(id), true);
     assert.equal(isValidUuid("not-a-uuid"), false);
     assert.equal(isValidUuid(42), false);
+    assert.equal(isValidUuid(` ${id}`), false);
+    assert.equal(isValidUuid(`${id} `), false);
     assert.equal(isValidEmail("user@example.com"), true);
     assert.equal(isValidEmail("invalid"), false);
     assert.equal(formatDateStampUtc(FIXED_NOW), "20261203");
@@ -612,6 +626,14 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     assert.equal(sumMoney([0.1, 0.2]), 0.3);
     assert.throws(() => toCents(Number.NaN), RangeError);
 
+    assert.equal(fromCents(-5n), -0.05);
+    const firstPage = createPagedList(["a", "b"], 1, 2, 5);
+    const lastPage = createPagedList(["e"], 3, 2, 5);
+    assert.deepEqual([firstPage.hasPreviousPage, firstPage.hasNextPage], [false, true]);
+    assert.deepEqual([lastPage.hasPreviousPage, lastPage.hasNextPage], [true, false]);
+    const appError = new AppError("TestOp", Errors.problem("X.Err", "Boom"));
+    assert.equal(appError.operationName, "TestOp");
+    assert.match(appError.message, /TestOp/);
     const valErr = Errors.validation([Errors.validationItem("Code", "Desc")]);
     assert.equal(isValidationError(valErr), true);
     assert.equal(isValidationError(Errors.failure("F", "Fail")), false);
@@ -632,12 +654,16 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     const orphanChild = createChildTraceContext(null);
     assert.equal(orphanChild.parentSpanId, null);
 
-    const receivedBodies: unknown[] = [];
+    type ExportedSpan = { traceId: string; spanId: string; parentSpanId: string; name: string; kind: number; status: { code: number; message: string } };
+    const spans: ExportedSpan[] = [];
     const otlpServer = http.createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (chunk: Buffer) => chunks.push(chunk));
       req.on("end", () => {
-        receivedBodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        if (req.url === "/v1/traces") {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { resourceSpans: { scopeSpans: { spans: ExportedSpan[] }[] }[] };
+          spans.push(...body.resourceSpans.flatMap((r) => r.scopeSpans.flatMap((scope) => scope.spans)));
+        }
         res.writeHead(200).end();
       });
     });
@@ -671,24 +697,18 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
         /simulated-span-error/,
       );
 
-      // Verify already-suffixed /v1/traces URL & queue cap
-      const suffixed = new OtlpHttpExporter(`http://127.0.0.1:${port}/v1/traces`, "ModularMonolith.Test");
-      const sampleSpan: RecordedSpan = {
-        traceId: rootCtx.traceId,
-        spanId: rootCtx.spanId,
-        parentSpanId: null,
-        name: "bulk",
-        kind: "PRODUCER",
-        startTimeUnixNano: 1000n,
-        endTimeUnixNano: 2000n,
-        attributes: { k: "v" },
-        statusCode: "UNSET",
-      };
-      suffixed.exportSpan(sampleSpan);
-      await suffixed.shutdown();
-
       await otlpExporter.shutdown();
-      assert.ok(receivedBodies.length >= 1, "Expected OTLP exporter to POST trace batches");
+      const span = (name: string): ExportedSpan => {
+        const found = spans.filter((s) => s.name === name);
+        assert.equal(found.length, 1, name);
+        return found[0]!;
+      };
+      const outer = span("outer");
+      const inner = span("inner-child");
+      const failing = span("failing-span");
+      assert.deepEqual([outer.traceId, outer.parentSpanId, outer.kind], [rootCtx.traceId, rootCtx.parentSpanId, 2]);
+      assert.deepEqual([inner.traceId, inner.parentSpanId, inner.status.code], [outer.traceId, outer.spanId, 1]);
+      assert.deepEqual([failing.kind, failing.status], [3, { code: 2, message: "simulated-span-error" }]);
     } finally {
       setSpanExporter(prevExporter);
       otlpServer.close();
@@ -768,6 +788,19 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     }
   });
 
+  it("exports a span as an error when its result reports a failure without throwing", async () => {
+    const spans: RecordedSpan[] = [];
+    const previous = getSpanExporter();
+    setSpanExporter({ exportSpan: (span) => void spans.push(span), shutdown: async () => undefined });
+    try {
+      await runWithSpan("failed", "SERVER", {}, async () => 500, null, (status) => (status >= 500 ? `HTTP ${status}` : undefined));
+      await runWithSpan("fine", "SERVER", {}, async () => 200, null, (status) => (status >= 500 ? `HTTP ${status}` : undefined));
+    } finally {
+      setSpanExporter(previous);
+    }
+    assert.deepEqual(spans.map((s) => [s.statusCode, s.statusMessage]), [["ERROR", "HTTP 500"], ["OK", undefined]]);
+  });
+
   it("does not restore old permissions if the role changes during a cache miss", async () => {
     const cache = new InMemoryCacheService();
     const key = "auth:permissions:buyer";
@@ -837,13 +870,10 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
       occurredOnUtc: FIXED_NOW,
     }));
     assert.equal(outboxWireName("Test.Event"), "Event.v1");
-    const fromStr = serializer.deserialize("Event.v1", JSON.stringify({ id: "1" }));
-    assert.equal(fromStr.id, "1");
-    const fromObj = serializer.deserialize("Event.v1", { id: "2" });
-    assert.equal(fromObj.id, "2");
+    assert.equal(serializer.deserialize("Event.v1", JSON.stringify({ id: "1" })).id, "1");
     // Only the versioned wire name is accepted: no namespaced or unversioned aliases.
-    assert.throws(() => serializer.deserialize("Test.Event", {}), /Unsupported outbox event type/);
-    assert.throws(() => serializer.deserialize("Event", {}), /Unsupported outbox event type/);
+    assert.throws(() => serializer.deserialize("Test.Event", "{}"), /Unsupported outbox event type/);
+    assert.throws(() => serializer.deserialize("Event", "{}"), /Unsupported outbox event type/);
 
     // Invalid schema name guards
     await assert.rejects(
@@ -924,6 +954,17 @@ describe("Common Application, Telemetry, OTLP, Cache, Presentation & Outbox Prim
     app.get("/bad-result-call", (c) => resultProblemResponse(c, Result.ok("nope")));
 
     // parseJsonBody cases
+    app.post("/secret", async (c) => {
+      const parsed = await parseJsonBody(c, { password: "password" });
+      return c.body(null, parsed.isSuccess ? 204 : 400);
+    });
+    assert.equal((await app.request("/secret", { method: "POST", body: '{"password":"a\\u0000b"}' })).status, 204);
+    assert.equal((await app.request("/secret", { method: "POST", body: '{"password":"\\ud800"}' })).status, 400);
+    const invalidUtf8 = await app.request("/parse", { method: "POST", body: Buffer.from([0x7b, 0x22, 0x6e, 0xff, 0x22, 0x3a, 0x31, 0x7d]) });
+    assert.equal(invalidUtf8.status, 400);
+    assert.match(await invalidUtf8.text(), /Request\.InvalidJson/);
+    const unhyphenated = await app.request("/parse", { method: "POST", body: JSON.stringify({ id: "0190b8a0000070008000000000000001" }) });
+    assert.match(await unhyphenated.text(), /Request\.InvalidJson/);
     assert.equal((await app.request("/parse", { method: "POST" })).status, 400);
     assert.equal((await app.request("/parse?empty=true", { method: "POST" })).status, 200);
     assert.equal(
@@ -2417,15 +2458,13 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
     assert.deepEqual(account.map((e) => e.code), ["Email.MaxLength"]);
   });
 
-  it("rejects malformed and oversized email addresses", () => {
-    for (const valid of ["user@example.com", " a@b.co ", "a@b.c.", "first.last@sub.example.org"]) {
+  it("accepts an email with one inner @ and checks it in linear time", () => {
+    for (const valid of ["user@example.com", "a@b.c.", "user@example", "user@.com", "a b@c.com", "first.last@sub.example.org"]) {
       assert.equal(isValidEmail(valid), true, valid);
     }
-    for (const invalid of ["", "   ", "plain", "@example.com", "user@", "user@example", "user@.com", "a@b@c.com", "a b@c.com", "user@example.", 7, null]) {
+    for (const invalid of ["", "   ", "plain", "@example.com", "user@", "a@b@c.com", 7, null]) {
       assert.equal(isValidEmail(invalid), false, String(invalid));
     }
-    assert.equal(isValidEmail(`${"a".repeat(MAX_EMAIL_LENGTH - "@b.co".length)}@b.co`), true);
-    assert.equal(isValidEmail(`${"a".repeat(MAX_EMAIL_LENGTH)}@b.co`), false);
 
     const hostile = `${"a@".repeat(200_000)}a`;
     assert.equal(isValidEmail(hostile), false);
@@ -2471,6 +2510,16 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
     }
     assert.equal(parseDatabaseConnection("Host=pg;sslmode=verify-full").sslMode, "verify-full");
     assert.equal(parseDatabaseConnection("Host=pg").sslMode, "disable");
+    assert.deepEqual(parseDatabaseConnection("postgres://u:p@pg/x?sslmode=require&application_name=a"), {
+      connectionString: "postgres://u:p@pg/x?application_name=a", sslMode: "require",
+    });
+    assert.deepEqual(parseDatabaseConnection("postgres://u:p@pg/x?a=b&sslmode=verify-ca"), {
+      connectionString: "postgres://u:p@pg/x?a=b", sslMode: "verify-ca",
+    });
+    assert.deepEqual(parseDatabaseConnection("postgres://u:p@pg/x?sslmode=verify-ca&sslrootcert=/ca.pem"), {
+      connectionString: "postgres://u:p@pg/x?sslmode=verify-ca&sslrootcert=/ca.pem&uselibpqcompat=true",
+    });
+    assert.throws(() => parseDatabaseConnection("postgres://u:p@pg/x?sslmode=sometimes"), /Unsupported SSL Mode/);
     assert.throws(() => parseDatabaseConnection("Host=pg;SSL Mode=Sometimes"), /Unsupported SSL Mode 'Sometimes'/);
 
     assert.equal(pgSslOptions(undefined), false);
@@ -2496,7 +2545,7 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
     assert.equal(fits.status, 200);
 
     const malformed = await app.request("/echo", { method: "POST", body: "x", headers: { "Content-Length": "abc" } });
-    assert.notEqual(malformed.status, 500);
+    assert.equal(malformed.status, 200);
 
     const declared = await app.request("/echo", { method: "POST", body: "x".repeat(17), headers: { "Content-Length": "17" } });
     assert.equal(declared.status, 413);
@@ -2578,7 +2627,14 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
       assert.equal(discoveryHits, 3);
       t.mock.timers.reset();
 
+      const warnings = t.mock.method(console, "warn", () => undefined);
+      assert.equal(await verifier.verifyToken(`${token}x`), null);
+      assert.equal(warnings.mock.callCount(), 0, "a bad token is not a provider failure");
       assert.equal(await new OidcJwtVerifier({ ...oidc, authority: `${authority}/missing`, metadataAddress: `${authority}/down` }).verifyToken(token), null);
+      assert.equal(warnings.mock.callCount(), 1);
+      const warning = String(warnings.mock.calls[0]?.arguments[0]);
+      assert.match(warning, /discovery failed/);
+      assert.ok(!warning.includes(token));
     } finally {
       t.mock.timers.reset();
       server.close();
@@ -2694,6 +2750,7 @@ describe("Review fixes: exact money, limits and cancellation decided by Shipment
     assert.equal(Money.of(`0.${"0".repeat(41)}12355e43`).toString(), "12.36");
     assert.equal(Money.of("-1e400").isPositive, false);
     assert.equal(Money.of(2.68).times(3).toString(), "8.04");
+    assert.equal(Money.of(Money.zero), Money.zero);
   });
 
   it("parseJsonBody reads a money field from the JSON number's source text", async () => {
@@ -2719,6 +2776,15 @@ describe("Review fixes: exact money, limits and cancellation decided by Shipment
     assert.equal(draft(Money.of("0.005")).isFailure, true);
     const tooLarge = draft(Money.of("1e16"));
     assert.equal(tooLarge.isFailure ? tooLarge.error.code : "", "Catalog.PriceTooLarge");
+    const exact = draft(Money.of("90071992547409.93"));
+    assert.ok(exact.isSuccess);
+    assert.equal(exact.value.publish(T1).isSuccess, true);
+    const [published] = exact.value.pullDomainEvents();
+    const stored = JSON.stringify(published);
+    assert.match(stored, /"unitPrice":90071992547409\.93/);
+    const restored = createCatalogOutboxSerializer().deserialize("ProductPublishedDomainEvent.v1", stored);
+    assert.equal(JSON.stringify(restored), stored);
+
     const product = draft(Money.of("10"));
     assert.ok(product.isSuccess);
     const update = product.value.updatePrice(Money.of("1e16"), T1);

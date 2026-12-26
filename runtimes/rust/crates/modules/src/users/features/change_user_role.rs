@@ -18,7 +18,6 @@ use modular_monolith_common::web::parse_uuid_param;
 use modular_monolith_common::web::require_permission;
 use modular_monolith_common::web::ApiJson;
 use modular_monolith_common::web::AuthOutcome;
-use modular_monolith_common::web::RawIdPath;
 use serde::Deserialize;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -78,17 +77,12 @@ pub(crate) struct ChangeRoleRequest {
 pub(crate) async fn change_role(
     State(module): State<Arc<UsersModule>>,
     auth: Option<Extension<AuthOutcome>>,
-    axum::extract::Path(raw_id): RawIdPath,
+    axum::extract::Path(raw_id): axum::extract::Path<String>,
     ApiJson(req): ApiJson<ChangeRoleRequest>,
-) -> Response {
-    if let Err(resp) = require_permission(auth.as_ref().map(|e| &e.0), permissions::MODIFY_USER) {
-        return resp;
-    }
-    let user_id = match parse_uuid_param(&raw_id, "id") {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    match ChangeUserRoleHandler::handle(
+) -> Result<Response, Response> {
+    require_permission(auth.as_ref().map(|e| &e.0), permissions::MODIFY_USER)?;
+    let user_id = parse_uuid_param(&raw_id, "id")?;
+    ChangeUserRoleHandler::handle(
         &module.db,
         &module.cache,
         ChangeUserRoleCommand {
@@ -97,8 +91,6 @@ pub(crate) async fn change_role(
         },
     )
     .await
-    {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => api_problem(err),
-    }
+    .map_err(api_problem)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }

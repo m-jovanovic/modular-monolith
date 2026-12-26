@@ -10,7 +10,7 @@ import (
 )
 
 func TestRateLimiterAnswers429WithRetryAfterPerClient(t *testing.T) {
-	limiter := NewRateLimiter(2, time.Minute)
+	limiter := NewRateLimiter(2, time.Minute, nil)
 	handler := limiter.Limit(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
 	call := func(remoteAddr string) *httptest.ResponseRecorder {
@@ -45,7 +45,7 @@ func TestRateLimiterAnswers429WithRetryAfterPerClient(t *testing.T) {
 }
 
 func TestRateLimiterResetsWindowAndEvictsExpiredClients(t *testing.T) {
-	limiter := NewRateLimiter(0, 0) // clamped to 1 permit per second
+	limiter := NewRateLimiter(0, 0, nil) // clamped to 1 permit per second
 	start := time.Unix(1_000, 0)
 	if _, ok := limiter.allow("a", start); !ok {
 		t.Fatal("first request must pass")

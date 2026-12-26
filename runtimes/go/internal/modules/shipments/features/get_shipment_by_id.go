@@ -91,7 +91,6 @@ func (h *GetShipmentByIDHandler) Handle(ctx context.Context, query GetShipmentBy
 	return domain.Success(r), nil
 }
 
-// GetShipmentByIDEndpoint handles GET /api/shipments/{id}.
 func GetShipmentByIDEndpoint(h *GetShipmentByIDHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := web.ParsePathUUID(w, r, "id")
@@ -103,14 +102,6 @@ func GetShipmentByIDEndpoint(h *GetShipmentByIDHandler) http.HandlerFunc {
 			return
 		}
 		res, err := h.Handle(r.Context(), GetShipmentByIDQuery{ShipmentID: id, CustomerID: customerID})
-		if err != nil {
-			web.WriteUnexpectedError(w, err)
-			return
-		}
-		if res.IsFailure() {
-			web.WriteProblem(w, res.Error())
-			return
-		}
-		web.WriteJSON(w, http.StatusOK, res.Value())
+		web.WriteOK(w, res, err)
 	}
 }

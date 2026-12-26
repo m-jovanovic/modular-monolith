@@ -16,7 +16,7 @@ export function createPermissionService(deps: {
       return deps.getUserPermissionsHandler.handle({ identityId });
     },
     async adminExists(): Promise<boolean> {
-      return deps.db.runInTransaction((tx) => tx.adminExists());
+      return deps.db.adminExists();
     },
     async getOrProvisionExternalUser(
       externalIdentity: ExternalIdentityInfo,

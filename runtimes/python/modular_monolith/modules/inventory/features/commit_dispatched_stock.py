@@ -33,9 +33,7 @@ class CommitDispatchedStockCommandHandler:
         product_ids = sorted({line.product_id for line in reservation.lines})
         locked_items = await self._db.get_by_product_ids_for_update(product_ids)
 
-        if not reservation.mark_committed(now):
-            return Result.success()
-
+        reservation.mark_committed(now)
         self._db.update_reservation(reservation)
         for line in reservation.lines:
             stock_item = locked_items.get(line.product_id)

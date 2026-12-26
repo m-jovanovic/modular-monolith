@@ -75,16 +75,12 @@ func (p *Product) Publish(now time.Time) domain.Result[struct{}] {
 	p.Status = ProductStatusActive
 	p.UpdatedAtUTC = ts
 	p.Raise(ProductPublishedDomainEvent{
-		BaseDomainEvent: domain.BaseDomainEvent{
-			ID:            uuid.Must(uuid.NewV7()),
-			OccurredAtUTC: ts,
-			Type:          EventTypeProductPublished,
-		},
-		ProductID: p.ID,
-		SKU:       p.SKU,
-		Name:      p.Name,
-		UnitPrice: p.UnitPrice,
-		Currency:  p.Currency,
+		BaseDomainEvent: domain.NewBaseDomainEvent(EventTypeProductPublished, ts),
+		ProductID:       p.ID,
+		SKU:             p.SKU,
+		Name:            p.Name,
+		UnitPrice:       p.UnitPrice,
+		Currency:        p.Currency,
 	})
 	return domain.SuccessUnit()
 }
@@ -124,11 +120,7 @@ func (p *Product) UpdatePrice(newUnitPrice domain.Money, now time.Time) domain.R
 
 	if p.Status == ProductStatusActive {
 		p.Raise(ProductPriceUpdatedDomainEvent{
-			BaseDomainEvent: domain.BaseDomainEvent{
-				ID:            uuid.Must(uuid.NewV7()),
-				OccurredAtUTC: ts,
-				Type:          EventTypeProductPriceUpdated,
-			},
+			BaseDomainEvent:   domain.NewBaseDomainEvent(EventTypeProductPriceUpdated, ts),
 			ProductID:         p.ID,
 			SKU:               p.SKU,
 			PreviousUnitPrice: prev,
@@ -150,13 +142,9 @@ func (p *Product) Discontinue(now time.Time) domain.Result[struct{}] {
 
 	if wasActive {
 		p.Raise(ProductDiscontinuedDomainEvent{
-			BaseDomainEvent: domain.BaseDomainEvent{
-				ID:            uuid.Must(uuid.NewV7()),
-				OccurredAtUTC: ts,
-				Type:          EventTypeProductDiscontinued,
-			},
-			ProductID: p.ID,
-			SKU:       p.SKU,
+			BaseDomainEvent: domain.NewBaseDomainEvent(EventTypeProductDiscontinued, ts),
+			ProductID:       p.ID,
+			SKU:             p.SKU,
 		})
 	}
 	return domain.SuccessUnit()

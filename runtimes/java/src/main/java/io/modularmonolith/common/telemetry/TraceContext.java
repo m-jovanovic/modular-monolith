@@ -171,19 +171,7 @@ public final class TraceContext {
     private static String randomHex(int byteCount) {
         byte[] bytes = new byte[byteCount];
         ThreadLocalRandom.current().nextBytes(bytes);
-        if (isAllZeroBytes(bytes)) {
-            bytes[byteCount - 1] = 1;
-        }
         return HexFormat.of().formatHex(bytes);
-    }
-
-    private static boolean isAllZeroBytes(byte[] bytes) {
-        for (byte b : bytes) {
-            if (b != 0) {
-                return false;
-            }
-        }
-        return true;
     }
 
     public static final class SpanScope implements AutoCloseable {

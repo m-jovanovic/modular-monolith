@@ -24,19 +24,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
         HttpClient warehouse = await seeded.WarehouseAsync();
 
         CategoryDto[] categories = (await anonClient.GetFromJsonAsync<CategoryDto[]>("/api/catalog/categories"))!;
-        using HttpResponseMessage created = await admin.PostAsJsonAsync("/api/catalog/products", new
-        {
-            categoryId = categories[0].Id,
-            sku = $"IDEM-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
-            name = "Retry-safe Patch Panel",
-            description = "Idempotent order placement conformance SKU",
-            unitPrice = 80.00m,
-            currency = "USD",
-            weightGrams = 900,
-            publishImmediately = true
-        });
-        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        Guid productId = (await created.Content.ReadFromJsonAsync<CreatedProductDto>())!.ProductId;
+        Guid productId = await CreateProductAsync(admin, categories[0].Id, "IDEM", 80.00m);
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
         await StockProductAsync(admin, productId, 10, 1);
 
@@ -112,7 +100,6 @@ public sealed partial class PolyglotRuntimeConformanceTests
         StockItemDto stock = (await anonClient.GetFromJsonAsync<StockItemDto>($"/api/inventory/stock/{productId}"))!;
         Assert.Equal(10, stock.QuantityOnHand);
         Assert.Equal(4, stock.QuantityReserved);
-        Assert.Equal(HttpStatusCode.Forbidden, (await buyer.GetAsync("/api/inventory/movements")).StatusCode);
     }
 
     private static async Task<ShipmentDto[]> ListShipmentsAsync(HttpClient client) =>

@@ -36,10 +36,10 @@ public sealed class CommonPresentationAndInfrastructureTests
         Assert.Equal(owner, userId);
     }
 
-    [Theory]
-    [InlineData("UserRegisteredDomainEvent.v1")]
-    public void OutboxReaderPreservesRowIdentityForVersionedTypes(string wireName)
+    [Fact]
+    public void OutboxReaderPreservesRowIdentityForVersionedTypes()
     {
+        const string wireName = "UserRegisteredDomainEvent.v1";
         OutboxSerializerRegistry registry = new();
         registry.RegisterDomainEventsFrom(typeof(UserRegisteredDomainEvent).Assembly);
         Guid userId = Guid.NewGuid();
@@ -54,7 +54,7 @@ public sealed class CommonPresentationAndInfrastructureTests
         var redelivered = registry.Deserialize(wireName, conflictingPayload, rowId, time);
         Assert.Equal(rowId, redelivered.Id);
         Assert.Equal(time, redelivered.OccurredOnUtc);
-        Assert.Equal("UserRegisteredDomainEvent.v1", OutboxSerializerRegistry.WireName(ev.GetType()));
+        Assert.Equal(wireName, OutboxSerializerRegistry.WireName(ev.GetType()));
         Assert.Throws<InvalidOperationException>(() => registry.Deserialize("UserRegisteredDomainEvent.v2", payload, rowId, time));
         Assert.Throws<InvalidOperationException>(() => registry.Deserialize("UserRegisteredDomainEvent", payload, rowId, time));
     }
@@ -168,9 +168,6 @@ public sealed class CommonPresentationAndInfrastructureTests
         Assert.Equal("815c24d47b8466be554c61ef687be67e54317529a1a8d9edc154278a5baae948@external.idp.local", ext4.Email);
         Assert.Equal("815c24d47b8466be554c61ef687be67e54317529a1a8d9edc154278a5baae948", ext4.FirstName);
         Assert.Equal("User", ext4.LastName);
-
-        AuthenticationSettings settings = new() { Mode = AuthenticationModes.Oidc };
-        Assert.True(settings.IsOidcMode);
     }
 
     [Fact]
@@ -209,21 +206,63 @@ public sealed class CommonPresentationAndInfrastructureTests
                 {
                     ["Authentication:Mode"] = mode,
                     ["Authentication:Oidc:Audience"] = "modular-monolith-api",
+                    ["Authentication:Oidc:Authority"] = "https://idp.example.test",
+                    ["Jwt:SecretKey"] = new('k', 64),
                     ["FirstAdmin:Email"] = email,
                     ["FirstAdmin:Password"] = password
                 })
                 .Build();
             using ServiceProvider services = new ServiceCollection()
-                .AddCommonInfrastructure(configuration, "tests")
+                .AddCommonInfrastructure(configuration, "tests", isDevelopment: false)
                 .BuildServiceProvider();
             return services.GetRequiredService<IOptions<FirstAdminOptions>>().Value;
         }
     }
 
+    [Theory]
+    [InlineData("LocalJwt", "", "")]
+    [InlineData("LocalJwt", "too-short", "")]
+    [InlineData("Oidc", "", "")]
+    public void MissingAuthenticationSettings_StopTheApplicationAtStartup(string mode, string secretKey, string authority)
+    {
+        IConfiguration configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Authentication:Mode"] = mode,
+                ["Authentication:Oidc:Audience"] = "modular-monolith-api",
+                ["Authentication:Oidc:Authority"] = authority,
+                ["Jwt:SecretKey"] = secretKey
+            })
+            .Build();
+
+        Assert.Throws<InvalidOperationException>(() =>
+            new ServiceCollection().AddCommonInfrastructure(configuration, "tests", isDevelopment: false));
+    }
+
+    [Theory]
+    [InlineData(StatusCodes.Status413PayloadTooLarge, "Request.TooLarge")]
+    [InlineData(StatusCodes.Status415UnsupportedMediaType, "Request.UnsupportedMediaType")]
+    public async Task GlobalExceptionHandler_KeepsTheStatusOfARefusedRequestBody(int status, string title)
+    {
+        DefaultHttpContext context = new()
+        {
+            RequestServices = new ServiceCollection().AddLogging().BuildServiceProvider(),
+            Response = { Body = new MemoryStream() }
+        };
+
+        await new GlobalExceptionHandler(NullLogger<GlobalExceptionHandler>.Instance)
+            .TryHandleAsync(context, new BadHttpRequestException("refused", status), CancellationToken.None);
+
+        Assert.Equal(status, context.Response.StatusCode);
+        context.Response.Body.Position = 0;
+        using JsonDocument doc = await JsonDocument.ParseAsync(context.Response.Body);
+        Assert.Equal(title, doc.RootElement.GetProperty("title").GetString());
+    }
+
     [Fact]
     public void ModuleSchemaRegistry_EnforcesUniqueSchemaOwnership()
     {
-        ModuleSchemaRegistry empty = new();
+        ModuleSchemaRegistry empty = new([]);
         Assert.Empty(empty.Modules);
 
         RegisteredModuleSchema modA = new("Alpha", "alpha", typeof(string));
@@ -258,6 +297,7 @@ public sealed class CommonPresentationAndInfrastructureTests
 
         Assert.True(handled);
         Assert.Equal(StatusCodes.Status500InternalServerError, context.Response.StatusCode);
+        Assert.Equal("application/problem+json", context.Response.ContentType);
 
         context.Response.Body.Position = 0;
         using JsonDocument doc = await JsonDocument.ParseAsync(context.Response.Body);
@@ -279,6 +319,7 @@ public sealed class CommonPresentationAndInfrastructureTests
 
         Assert.True(handled);
         Assert.Equal(StatusCodes.Status409Conflict, context.Response.StatusCode);
+        Assert.Equal("application/problem+json", context.Response.ContentType);
 
         context.Response.Body.Position = 0;
         using JsonDocument doc = await JsonDocument.ParseAsync(context.Response.Body);

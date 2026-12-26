@@ -24,21 +24,13 @@ class Argon2idHasherTests {
         try (Argon2idPasswordHasher hasher = new Argon2idPasswordHasher()) {
             String encoded = hasher.hashWithSalt("Pässword!123", salt);
 
-            Argon2BytesGenerator generator = new Argon2BytesGenerator();
-            generator.init(new Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
-                    .withVersion(Argon2Parameters.ARGON2_VERSION_13)
-                    .withMemoryAsKB(19_456)
-                    .withIterations(2)
-                    .withParallelism(1)
-                    .withSalt(salt)
-                    .build());
-            byte[] expected = new byte[32];
-            generator.generateBytes("Pässword!123".getBytes(StandardCharsets.UTF_8), expected);
-
-            String encoder = Base64.getEncoder().withoutPadding().encodeToString(expected);
-            assertEquals("$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$" + encoder, encoded);
+            // Made with the reference C library, as is the hash of the empty password.
+            assertEquals("$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$"
+                    + "wuwSY/Jmmwce3XemGstbNo1F+5vsO8Hn3fSsrfCoULQ", encoded);
             assertTrue(hasher.verify("Pässword!123", encoded));
             assertFalse(hasher.verify("Pässword!124", encoded));
+            assertEquals("$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$"
+                    + "MVSMP3rBIzE7F86FWHKNemRnE6hkgY2O2buZdxt7Gkw", hasher.hashWithSalt("", salt));
             assertTrue(hasher.verify("", hasher.hash("")));
         }
     }

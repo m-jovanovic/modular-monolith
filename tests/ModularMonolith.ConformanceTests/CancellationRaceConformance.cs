@@ -43,38 +43,11 @@ public sealed partial class PolyglotRuntimeConformanceTests
         HttpClient warehouse = await seeded.WarehouseAsync();
 
         CategoryDto[] categories = (await anonClient.GetFromJsonAsync<CategoryDto[]>("/api/catalog/categories"))!;
-        using HttpResponseMessage created = await admin.PostAsJsonAsync("/api/catalog/products", new
-        {
-            categoryId = categories[0].Id,
-            sku = $"RACE-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
-            name = "Contended Fibre Tray",
-            description = "Cancellation racing fulfilment conformance SKU",
-            unitPrice = 40.00m,
-            currency = "USD",
-            weightGrams = 500,
-            publishImmediately = true
-        });
-        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        Guid productId = (await created.Content.ReadFromJsonAsync<CreatedProductDto>())!.ProductId;
+        Guid productId = await CreateProductAsync(admin, categories[0].Id, "RACE", 40.00m);
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
         await StockProductAsync(admin, productId, 10, 1);
 
-        async Task<Guid> PlaceAsync(int quantity)
-        {
-            using HttpResponseMessage placed = await buyer.PostAsJsonAsync("/api/orders", new
-            {
-                recipientName = "Race Dock",
-                shippingStreet = "1 Race Rd",
-                shippingCity = "Austin",
-                shippingCountry = "USA",
-                shippingPostalCode = "78701",
-                items = new[] { new { productId, quantity } }
-            });
-            Assert.Equal(HttpStatusCode.Created, placed.StatusCode);
-            return (await placed.Content.ReadFromJsonAsync<CreatedOrderDto>())!.OrderId;
-        }
-
-        Guid orderId = await PlaceAsync(1);
+        Guid orderId = await PlaceOrderAsync(buyer, productId, 1);
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
         ShipmentDto shipment = Assert.Single(await ListShipmentsAsync(warehouse), s => s.OrderId == orderId);
 
@@ -117,7 +90,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
             $"[{runtime}] After dispatch: on hand {stock.QuantityOnHand}, reserved {stock.QuantityReserved}, available {stock.AvailableQuantity}; expected 9, 0, 9.");
 
         // The 9 remaining units can be sold, and no more.
-        Guid resale = await PlaceAsync(10);
+        Guid resale = await PlaceOrderAsync(buyer, productId, 10);
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
         Assert.Equal("StockRejected", (await buyer.GetFromJsonAsync<OrderDto>($"/api/orders/{resale}"))!.Status);
         stock = (await anonClient.GetFromJsonAsync<StockItemDto>($"/api/inventory/stock/{productId}"))!;

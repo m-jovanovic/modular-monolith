@@ -92,15 +92,12 @@ public final class RequestAuthenticator {
                 if (claims.fullName() != null && !claims.fullName().isBlank()) {
                     String[] parts = claims.fullName().trim().split("\\s+", 2);
                     firstName = parts[0];
-                    if (lastName == null || lastName.isBlank()) {
-                        lastName = parts.length > 1 ? parts[1] : "User";
+                    if (parts.length > 1 && (lastName == null || lastName.isBlank())) {
+                        lastName = parts[1];
                     }
                 } else {
                     int at = claims.email().indexOf('@');
                     firstName = at > 0 ? claims.email().substring(0, at) : claims.identityId();
-                    if (lastName == null || lastName.isBlank()) {
-                        lastName = "User";
-                    }
                 }
             }
             if (lastName == null || lastName.isBlank()) {

@@ -9,7 +9,6 @@ import io.modularmonolith.modules.orders.database.OrdersDb;
 import java.util.UUID;
 import java.util.function.Function;
 
-/** The RejectOrderStock use case: its request types, handler, endpoint and event handlers. */
 public final class RejectOrderStock {
     private RejectOrderStock() {
     }
@@ -40,7 +39,7 @@ public final class RejectOrderStock {
     }
 
     public static final class RejectOrderStockCommandHandler {
-            private final Clock clock;
+        private final Clock clock;
         private final OrdersDb uow;
 
         public RejectOrderStockCommandHandler(Clock clock, OrdersDb uow) {
@@ -48,13 +47,7 @@ public final class RejectOrderStock {
             this.uow = uow;
         }
         public Result<Void> handle(RejectOrderStockCommand cmd) {
-            return uow.inTransaction(() -> {
-                uow.getOrderForUpdate(cmd.orderId()).ifPresent(o -> {
-                    o.rejectNoStock(cmd.reason(), clock.utcNow());
-                    uow.update(o);
-                });
-                return Result.success();
-            });
+            return uow.applySagaChange(cmd.orderId(), o -> o.rejectNoStock(cmd.reason(), clock.utcNow()));
         }
     }
 }
