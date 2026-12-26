@@ -22,6 +22,7 @@ import { SubscriptionDispatcher } from "../src/common/event-bus/dispatcher.js";
 import { InMemoryEventBus } from "../src/common/event-bus/in-memory-event-bus.js";
 import { EventBusSubscriptions } from "../src/common/event-bus/subscriptions.js";
 import { createSystemRouter } from "../src/api/system.js";
+import { closeServer } from "../src/api/shutdown.js";
 import { ModuleSchemaRegistry } from "../src/common/migration.js";
 import { Argon2idPasswordHasher } from "../src/common/auth/crypto.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
@@ -2441,6 +2442,61 @@ describe("Parallel saga: outbox workers and consumer concurrency", () => {
       assert.equal(maxInFlight, 1);
     } finally {
       await bus.stop();
+    }
+  });
+});
+
+describe("Shutdown", () => {
+  const listen = async (handler: http.RequestListener): Promise<{ server: http.Server; port: number }> => {
+    const server = http.createServer(handler).listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    return { server, port: (server.address() as AddressInfo).port };
+  };
+  const get = (port: number, agent: http.Agent): Promise<http.IncomingMessage> =>
+    new Promise((resolve, reject) => {
+      http.get({ port, host: "127.0.0.1", agent }, (res) => res.resume().once("end", () => resolve(res))).once("error", reject);
+    });
+
+  it("closes the connection of a client that never stops sending requests, without cutting one off", async () => {
+    const { server, port } = await listen((_req, res) => void setTimeout(() => res.end("ok"), 20));
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+    try {
+      assert.notEqual((await get(port, agent)).headers.connection, "close");
+      const inFlight = get(port, agent);
+      await delay(5);
+      const started = performance.now();
+      const closed = closeServer(server, 5_000);
+      assert.equal((await inFlight).statusCode, 200);
+      const last = await get(port, agent);
+      assert.equal(last.statusCode, 200);
+      assert.equal(last.headers.connection, "close");
+      await closed;
+      assert.ok(performance.now() - started < 2_000, "the busy connection held up the shutdown");
+      await assert.rejects(get(port, agent), { code: "ECONNREFUSED" });
+    } finally {
+      agent.destroy();
+      server.closeAllConnections();
+    }
+  });
+
+  it("lets a slow request finish and then closes its idle connection, or drops it at the deadline", async () => {
+    for (const { answerAfterMs, deadlineMs, finishes } of [
+      { answerAfterMs: 300, deadlineMs: 5_000, finishes: true },
+      { answerAfterMs: 5_000, deadlineMs: 300, finishes: false },
+    ]) {
+      const { server, port } = await listen((_req, res) => void setTimeout(() => res.end("ok"), answerAfterMs).unref());
+      const agent = new http.Agent({ keepAlive: true });
+      try {
+        const outcome = get(port, agent).then((res) => res.statusCode, () => "dropped");
+        await delay(50);
+        const started = performance.now();
+        await closeServer(server, deadlineMs);
+        assert.equal(await outcome, finishes ? 200 : "dropped");
+        assert.ok(performance.now() - started < 2_000);
+      } finally {
+        agent.destroy();
+        server.closeAllConnections();
+      }
     }
   });
 });
