@@ -3507,6 +3507,101 @@ async fn one_outbox_worker_dispatches_several_messages_at_once_and_retries_only_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_messages_do_not_hold_up_the_outbox_and_finish_on_their_own() {
+    // The slow ones take every slot of the only worker.
+    const MESSAGES: usize = 60;
+    const SLOW: usize = 2;
+    let Some(db) = TestDatabase::create("outbox_slow").await else {
+        return;
+    };
+    let db_url = db.url.clone();
+    let app = app_with_idle_users_outbox(default_test_config(db_url)).await;
+
+    let calls: Arc<Mutex<Vec<Uuid>>> = Arc::default();
+    let release = Arc::new(Semaphore::new(0));
+    let mut routes = OutboxRoutes::default();
+    let (route_calls, route_release) = (Arc::clone(&calls), Arc::clone(&release));
+    routes.on(
+        "SyntheticSlowEvent",
+        "SlowHandler",
+        move |id, _at, _ev: Value| {
+            let (calls, release) = (Arc::clone(&route_calls), Arc::clone(&route_release));
+            async move {
+                let call = {
+                    let mut calls = calls.lock().unwrap();
+                    calls.push(id);
+                    calls.len()
+                };
+                if call <= SLOW {
+                    release.acquire().await.unwrap().forget();
+                }
+                if call == 1 {
+                    return Err(AppError::failure("Test.Outbox", "slow and failing"));
+                }
+                Ok(())
+            }
+        },
+    );
+    let wakeup = OutboxWakeupSignal::new();
+    let processor = Arc::new(OutboxProcessor::new(
+        app.pool.clone(),
+        "users",
+        "UsersDbContext",
+        routes,
+        wakeup.clone(),
+        OutboxOptions {
+            max_attempts: 3,
+            retry_delay_seconds: 1,
+            retention_days: 7,
+            workers: 1,
+            dispatch_concurrency: SLOW,
+        },
+        None,
+    ));
+    let workers = processor.spawn();
+    let ids = insert_users_outbox_rows(&app.pool, "SyntheticSlowEvent", MESSAGES as i64).await;
+    wakeup.pulse();
+
+    let count = async |condition: &str| -> i64 {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM users.outbox_messages WHERE id = ANY($1) AND {condition}"
+        )))
+        .bind(&ids)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap()
+    };
+    let deadline = tokio::time::Instant::now() + OUTBOX_WAIT;
+    while count("processed_on_utc IS NOT NULL").await < (MESSAGES - SLOW) as i64 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the slow messages held up the others"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // They are not done and have not failed, and no other worker claims them meanwhile.
+    let leased = "processed_on_utc IS NULL AND attempt_count = 0 \
+                  AND next_attempt_on_utc > now() + interval '5 seconds'";
+    assert_eq!(count(leased).await, SLOW as i64);
+    assert!(processor.is_busy());
+
+    release.add_permits(SLOW);
+    wait_until_processed(&app.pool, &ids).await;
+    for worker in &workers {
+        worker.abort();
+    }
+    assert_eq!(count("attempt_count = 1").await, 1);
+    let calls = calls.lock().unwrap().clone();
+    let failed = calls[0];
+    assert_eq!(calls.len(), MESSAGES + 1);
+    for id in &ids {
+        let times = calls.iter().filter(|call| *call == id).count();
+        assert_eq!(times, if *id == failed { 2 } else { 1 });
+    }
+    app.pool.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_outbox_worker_and_one_consumer_handle_events_in_outbox_order() {
     // More than two batches.
     const MESSAGES: usize = 60;
@@ -3543,6 +3638,10 @@ async fn one_outbox_worker_and_one_consumer_handle_events_in_outbox_order() {
                     Arc::clone(&subscriber_handled),
                 );
                 async move {
+                    // Longer than a worker's patience: the others still wait.
+                    if order.lock().unwrap().is_empty() {
+                        tokio::time::sleep(Duration::from_millis(1200)).await;
+                    }
                     // Recorded after giving way, so two deliveries handled at once could swap.
                     tokio::task::yield_now().await;
                     order.lock().unwrap().push(event.id);

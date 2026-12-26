@@ -229,6 +229,72 @@ func TestOneOutboxWorkerDispatchesUpToDispatchConcurrencyMessagesAtOnce(t *testi
 	}
 }
 
+func TestSlowMessagesDoNotHoldUpTheOutboxAndFinishOnTheirOwn(t *testing.T) {
+	// The slow ones take every slot of the only worker.
+	const schema, total, slow, failing = "modular_monolith_outbox_slow_test", 60, 2, 1
+	pool := newOutboxSchema(t, schema, total)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var mu sync.Mutex
+	calls := make(map[int]int)
+	release := make(chan struct{})
+	tracer := common.NewTelemetry(common.Config{OtelServiceName: "Test"})
+	proc := outbox.NewProcessor("SlowTest", schema, pool, outbox.NewSignal(), map[string][]outbox.Handler{
+		"Numbered": {outbox.On("Slow", func(_ context.Context, evt numberedEvt) error {
+			mu.Lock()
+			calls[evt.N]++
+			call := calls[evt.N]
+			mu.Unlock()
+			if evt.N < slow && call == 1 {
+				<-release
+				if evt.N == failing {
+					return errors.New("slow and failing")
+				}
+			}
+			return nil
+		})},
+	}, tracer, outbox.Options{MaxAttempts: 3, RetryDelay: time.Second, Workers: 1, DispatchConcurrency: slow})
+	proc.Start(ctx)
+
+	count := func(where string) (n int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM `+schema+`.outbox_messages WHERE `+where).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for deadline := time.Now().Add(20 * time.Second); count(`processed_on_utc IS NOT NULL`) < total-slow; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the slow messages held up the others")
+		}
+	}
+	// They are not done and have not failed, and no other worker claims them meanwhile.
+	if leased := count(`processed_on_utc IS NULL AND attempt_count = 0 AND next_attempt_on_utc > now() + interval '5 seconds'`); leased != slow {
+		t.Fatalf("expected %d leased messages, got %d", slow, leased)
+	}
+	if !proc.IsBusy() {
+		t.Fatal("expected the processor to be busy with the slow messages")
+	}
+
+	close(release)
+	waitForEmptyOutbox(t, pool, schema)
+	if retried := count(`attempt_count = 1`); retried != 1 {
+		t.Fatalf("expected one failed attempt, got %d", retried)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for n := range total {
+		want := 1
+		if n == failing {
+			want = 2
+		}
+		if calls[n] != want {
+			t.Fatalf("message %d was handled %d times, expected %d", n, calls[n], want)
+		}
+	}
+}
+
 func TestOneOutboxWorkerAndOneConsumerHandleInOutboxOrder(t *testing.T) {
 	// More than two batches, so the order must also hold from one claim to the next.
 	const schema, total = "modular_monolith_outbox_order_test", 60
@@ -240,6 +306,9 @@ func TestOneOutboxWorkerAndOneConsumerHandleInOutboxOrder(t *testing.T) {
 	var handled []int
 	subs := eventbus.NewSubscriptions()
 	eventbus.Subscribe(subs, "order-test.numbered", "NumberedHandler", func(_ context.Context, evt numberedIntegrationEvt) error {
+		if evt.N == 0 {
+			time.Sleep(1200 * time.Millisecond) // Longer than a worker's patience: the others still wait.
+		}
 		mu.Lock()
 		handled = append(handled, evt.N)
 		mu.Unlock()

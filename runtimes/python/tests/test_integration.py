@@ -2233,6 +2233,111 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({index: 2 if index == failing else 1 for index in range(total)}, second)
         self.assertEqual({"processed": total, "attempts": 1, "receipts": 2 * total}, await self._bookkeeping())
 
+    async def test_slow_messages_do_not_hold_up_the_outbox_and_finish_on_their_own(self) -> None:
+        from modular_monolith.common.domain import DomainEvent
+        from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+
+        @dataclass(frozen=True)
+        class _StepDomainEvent(DomainEvent):
+            sequence: int = 0
+
+        # The slow ones take every slot of the only worker.
+        total, slow, failing = 60, 2, 1
+        calls: dict[int, int] = {}
+        release = asyncio.Event()
+
+        async def _handler(ev: _StepDomainEvent) -> None:
+            calls[ev.sequence] = calls.get(ev.sequence, 0) + 1
+            if ev.sequence < slow and calls[ev.sequence] == 1:
+                await release.wait()
+                if ev.sequence == failing:
+                    raise RuntimeError("slow and failing")
+
+        self.db.on(_StepDomainEvent, "Slow", _handler)
+        await self._stage([_StepDomainEvent(sequence=index) for index in range(total)])
+        outbox = OutboxProcessor(self.db, OutboxOptions(3, 0, retention_days=0, workers=1, dispatch_concurrency=slow))
+        await outbox.start()
+        try:
+            await self._until_processed(total - slow)
+            # They are not done and have not failed, and no other worker claims them meanwhile.
+            async with self.pool.connection() as conn:
+                cur = await conn.execute(
+                    f"SELECT COUNT(*) AS leased FROM {self.SCHEMA}.outbox_messages WHERE processed_on_utc IS NULL "
+                    "AND attempt_count = 0 AND next_attempt_on_utc > now() + interval '5 seconds'"
+                )
+                self.assertEqual(slow, (await cur.fetchone())["leased"])
+            self.assertTrue(outbox.is_busy)
+
+            release.set()
+            await self._until_processed(total)
+        finally:
+            await outbox.stop()
+
+        self.assertEqual({index: 2 if index == failing else 1 for index in range(total)}, calls)
+        self.assertEqual({"processed": total, "attempts": 1, "receipts": total}, await self._bookkeeping())
+
+    async def test_a_slow_message_keeps_its_lease_until_it_is_finished(self) -> None:
+        from modular_monolith.common import outbox as outbox_module
+        from modular_monolith.common.domain import DomainEvent
+        from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+
+        @dataclass(frozen=True)
+        class _StepDomainEvent(DomainEvent):
+            pass
+
+        calls = 0
+
+        async def _handler(_ev: _StepDomainEvent) -> None:
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(4)
+
+        self.db.on(_StepDomainEvent, "Slow", _handler)
+        await self._stage([_StepDomainEvent()])
+        # Without a renewal the poll, every 2 seconds, would find the lease over and dispatch the message again.
+        with (
+            patch.object(outbox_module, "PATIENCE_SECONDS", 0.05),
+            patch.object(outbox_module, "LEASE_SECONDS", 1.0),
+            patch.object(outbox_module, "LEASE_INTERVAL_SECONDS", 0.01),
+        ):
+            outbox = OutboxProcessor(self.db, OutboxOptions(3, 0, retention_days=0, workers=2, dispatch_concurrency=2))
+            await outbox.start()
+            try:
+                await self._until_processed(1)
+            finally:
+                await outbox.stop()
+
+        self.assertEqual(1, calls)
+        self.assertEqual({"processed": 1, "attempts": 0, "receipts": 1}, await self._bookkeeping())
+
+    async def test_stopping_the_outbox_cancels_a_slow_message(self) -> None:
+        from modular_monolith.common.domain import DomainEvent
+        from modular_monolith.common.outbox import OutboxOptions, OutboxProcessor
+
+        @dataclass(frozen=True)
+        class _StepDomainEvent(DomainEvent):
+            pass
+
+        cancelled = asyncio.Event()
+
+        async def _handler(_ev: _StepDomainEvent) -> None:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        self.db.on(_StepDomainEvent, "Hangs", _handler)
+        await self._stage([_StepDomainEvent()])
+        outbox = OutboxProcessor(self.db, OutboxOptions(3, 0, retention_days=0, workers=1, dispatch_concurrency=2))
+        await outbox.start()
+        await asyncio.sleep(1.5)  # longer than the worker's patience
+        await outbox.stop()
+
+        self.assertTrue(cancelled.is_set())
+        self.assertFalse(outbox.is_busy)
+        self.assertEqual({"processed": 0, "attempts": 0, "receipts": 0}, await self._bookkeeping())
+
     async def test_a_parked_message_is_listed_and_a_retry_runs_only_the_failed_handler_again(self) -> None:
         from modular_monolith.common.domain import DomainEvent
         from modular_monolith.common.metrics import OUTBOX_FAILED, OUTBOX_PARKED, Metrics
@@ -2357,8 +2462,9 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
             in_flight += 1
             peak = max(peak, in_flight)
             # A real handler waits for PostgreSQL here, which is where another delivery could overtake it.
+            # The first takes longer than a worker's patience: the others still wait.
             async with self.pool.connection() as conn:
-                await conn.execute("SELECT 1")
+                await conn.execute("SELECT pg_sleep(%s)", (1.2 if ev.sequence == 0 else 0,))
             handled.append(ev.sequence)
             in_flight -= 1
 

@@ -3401,6 +3401,62 @@ describe(
       }
     });
 
+    it("slow messages do not hold up the outbox and finish on their own", async () => {
+      // The slow ones take every slot of the only worker.
+      const slow = 2;
+      const failing = 1;
+      const messages = 60;
+      const calls = new Map<number, number>();
+      const release = gate();
+      const signal = new ProbeSignal(1);
+      const processor = probeProcessor(
+        signal,
+        async (ev) => {
+          const call = (calls.get(ev.seq) ?? 0) + 1;
+          calls.set(ev.seq, call);
+          if (ev.seq < slow && call === 1) {
+            await release.promise;
+            if (ev.seq === failing) {
+              throw new Error("slow and failing");
+            }
+          }
+        },
+        slow,
+      );
+
+      processor.start(1);
+      try {
+        await within(signal.allIdle.promise, "the worker to go idle on the empty outbox");
+        const ids = await insertProbeMessages(messages);
+        const until = async (condition: string, expected: number): Promise<void> => {
+          for (const deadline = Date.now() + 20_000; ; await delay(20)) {
+            const res = await pool.query<{ n: number }>(
+              `SELECT COUNT(*)::int AS n FROM ${SCHEMA}.outbox_messages WHERE id = ANY($1::uuid[]) AND ${condition}`,
+              [ids],
+            );
+            if (res.rows[0]?.n === expected) {
+              return;
+            }
+            assert.ok(Date.now() < deadline, `expected ${expected} messages with ${condition}, got ${res.rows[0]?.n}`);
+            signal.pulse();
+          }
+        };
+        await until("processed_on_utc IS NOT NULL", messages - slow);
+        // They are not done and have not failed, and no other worker claims them meanwhile.
+        await until("processed_on_utc IS NULL AND attempt_count = 0 AND next_attempt_on_utc > now() + interval '5 seconds'", slow);
+
+        release.open();
+        await until("processed_on_utc IS NOT NULL", messages);
+        await until("attempt_count = 1", 1);
+        for (let seq = 0; seq < messages; seq++) {
+          assert.equal(calls.get(seq), seq === failing ? 2 : 1, `calls for message ${seq}`);
+        }
+      } finally {
+        release.open();
+        await processor.stop();
+      }
+    });
+
     it("a retried message skips the handlers that already ran", async () => {
       const ran: string[] = [];
       const serializer = new OutboxSerializerRegistry();
@@ -3524,8 +3580,9 @@ describe(
           async handle(ev: ProbeIntegrationEvent) {
             inFlight += 1;
             maxInFlight = Math.max(maxInFlight, inFlight);
-            // A database round trip gives a later delivery every chance to overtake this one.
-            await pool.query("SELECT 1");
+            // A database round trip gives a later delivery every chance to overtake this one. The first takes longer
+            // than a worker's patience: the others still wait.
+            await pool.query("SELECT pg_sleep($1)", [ev.seq === 0 ? 1.2 : 0]);
             handled.push(ev.seq);
             inFlight -= 1;
             if (handled.length === messages) {
