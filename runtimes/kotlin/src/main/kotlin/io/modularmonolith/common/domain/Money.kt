@@ -69,8 +69,9 @@ object MoneySerializer : KSerializer<Money> {
     override fun deserialize(decoder: Decoder): Money {
         check(decoder is JsonDecoder) { "Money is only read from JSON." }
         val number = decoder.decodeJsonElement() as? JsonPrimitive
-        val amount = number?.takeUnless { it.isString }?.content?.toBigDecimalOrNull()
-            ?: throw SerializationException("An amount of money must be a JSON number.")
+        // Other runtimes may send decimal strings in events. RequestJson still requires numbers over HTTP.
+        val amount = number?.content?.toBigDecimalOrNull()
+            ?: throw SerializationException("An amount of money must be numeric.")
         return Money.of(amount)
     }
 }

@@ -13,7 +13,7 @@ data class OrderPlacedDomainEvent(
     val orderNumber: String,
     val customerId: Uuid,
     val customerName: String,
-    val recipientName: String,
+    val recipientName: String = customerName,
     val customerEmail: String,
     val shippingStreet: String,
     val shippingCity: String,

@@ -40,19 +40,32 @@ object RequestJson {
     }
 
     /** The parser accepts any bare word as a value, also in fields the request class does not have. */
-    private fun requireWellFormed(element: JsonElement, depth: Int) {
+    private fun requireWellFormed(element: JsonElement, depth: Int, password: Boolean = false) {
         if (depth > MAX_DEPTH) {
             throw InvalidJsonException("The request body is nested too deeply.")
         }
         when (element) {
-            is JsonObject -> element.values.forEach { requireWellFormed(it, depth + 1) }
+            is JsonObject -> element.forEach { (key, value) ->
+                requireText(key, false)
+                requireWellFormed(value, depth + 1, key == "password")
+            }
             is JsonArray -> element.forEach { requireWellFormed(it, depth + 1) }
-            is JsonPrimitive -> if (!element.isString && element !is JsonNull) {
+            is JsonPrimitive -> if (element.isString) {
+                requireText(element.content, password)
+            } else if (element !is JsonNull) {
                 val literal = element.content
                 if (literal != "true" && literal != "false" && !NUMBER.matches(literal)) {
                     throw InvalidJsonException("'$literal' is not a JSON value.")
                 }
             }
+        }
+    }
+
+    /** PostgreSQL text cannot contain NUL. Passwords are hashed before they reach the database. */
+    private fun requireText(text: String, password: Boolean) {
+        val hasSurrogate = text.any { it in '\ud800'..'\udfff' }
+        if ((!password && '\u0000' in text) || (hasSurrogate && !Charsets.UTF_8.newEncoder().canEncode(text))) {
+            throw InvalidJsonException("The request contains invalid text.")
         }
     }
 

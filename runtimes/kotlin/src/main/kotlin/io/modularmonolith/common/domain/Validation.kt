@@ -41,8 +41,6 @@ class Field<out T> internal constructor(
     }
 }
 
-private val EMAIL = Regex("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")
-
 fun Field<String>.notBlank() = rule("NotEmpty", "must not be empty.") { it.isNotBlank() }
 
 @JvmName("uuidNotEmpty")
@@ -53,19 +51,25 @@ fun Field<Collection<*>>.notEmpty() = rule("NotEmpty", "must not be empty.") { i
 
 fun Field<Any?>.notNull() = rule("NotEmpty", "must not be empty.") { it != null }
 
-fun Field<String>.minLength(min: Int) = rule("MinLength", "must be at least $min characters.") { it.length >= min }
+private fun String.characters() = codePointCount(0, length)
 
-fun <T : String?> Field<T>.maxLength(max: Int) =
-    rule("MaxLength", "must be $max characters or fewer.") { it == null || it.length <= max }
+fun Field<String>.minLength(min: Int) =
+    rule("MinLength", "must be at least $min characters.") { it.characters() >= min }
+
+fun <T : String?> Field<T>.maxLength(max: Int) = maxCodePoints(max)
 
 /** Counts characters outside the Basic Multilingual Plane once, as PostgreSQL's `varchar(n)` does. */
 fun <T : String?> Field<T>.maxCodePoints(max: Int) =
-    rule("MaxLength", "must be $max characters or fewer.") { it == null || it.codePointCount(0, it.length) <= max }
+    rule("MaxLength", "must be $max characters or fewer.") { it == null || it.characters() <= max }
 
 fun Field<String>.exactLength(length: Int) =
-    rule("Length", "must be $length characters long.") { it.length == length && it.trim().length == length }
+    rule("Length", "must be $length characters long.") { it.characters() == length && it == it.trim() }
 
-fun Field<String>.email() = rule("InvalidFormat", "is not a valid email address.") { EMAIL.matches(it.trim()) }
+fun Field<String>.email() = rule("InvalidFormat", "is not a valid email address.") {
+    val email = it.trim()
+    val at = email.indexOf('@')
+    at > 0 && at < email.lastIndex && at == email.lastIndexOf('@')
+}
 
 fun Field<String>.matches(pattern: Regex, requirement: String) =
     rule("InvalidFormat", requirement) { pattern.matches(it.trim()) }

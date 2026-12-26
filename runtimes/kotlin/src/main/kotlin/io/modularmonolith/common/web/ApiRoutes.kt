@@ -4,11 +4,14 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.queryString
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.route
 import io.ktor.util.AttributeKey
 import io.modularmonolith.common.auth.AuthenticatedUser
 import io.modularmonolith.common.auth.RequestAuthenticator
+import java.net.URLDecoder
+import java.nio.charset.CharacterCodingException
 
 /** One endpoint, as the OpenAPI document lists it. A null [permission] means anyone may call it. */
 class ApiRoute(val method: HttpMethod, val template: String, val permission: String?)
@@ -67,10 +70,25 @@ class ApiRoutes(
                 return Reply(HttpStatusCode.Forbidden)
             }
         }
+        if (!validQuery(call.request.queryString())) return HttpProblems.invalidJson
         return try {
             ApiCall(call, user, authenticator).handler()
         } catch (e: ReplyException) {
             e.reply
+        }
+    }
+
+    /** Check the original bytes before URL decoding can replace invalid UTF-8 with U+FFFD. */
+    private fun validQuery(raw: String): Boolean {
+        if ('%' !in raw) return '\u0000' !in raw
+        return try {
+            // ISO-8859-1 maps each percent escape to one byte, without interpreting multibyte sequences.
+            val bytes = URLDecoder.decode(raw, Charsets.ISO_8859_1).toByteArray(Charsets.ISO_8859_1)
+            '\u0000' !in bytes.decodeToString(throwOnInvalidSequence = true)
+        } catch (_: IllegalArgumentException) {
+            false
+        } catch (_: CharacterCodingException) {
+            false
         }
     }
 
