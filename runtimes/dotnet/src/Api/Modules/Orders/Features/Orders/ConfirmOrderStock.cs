@@ -17,9 +17,13 @@ internal sealed class ConfirmOrderStockCommandHandler(
 }
 
 internal sealed class OrderStockReservedIntegrationEventHandler(
-    ConfirmOrderStockCommandHandler handler)
-    : IntegrationEventHandler<OrderStockReservedIntegrationEvent>
+    ConfirmOrderStockCommandHandler handler,
+    OrdersDb db)
+    : GroupedIntegrationEventHandler<OrderStockReservedIntegrationEvent>
 {
+    public override Task LockAsync(IReadOnlyCollection<OrderStockReservedIntegrationEvent> integrationEvents, CancellationToken cancellationToken) =>
+        db.LockOrdersAsync([.. integrationEvents.Select(e => e.OrderId)], cancellationToken);
+
     public override async Task Handle(
         OrderStockReservedIntegrationEvent integrationEvent,
         CancellationToken cancellationToken = default)
