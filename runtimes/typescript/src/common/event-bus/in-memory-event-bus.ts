@@ -20,6 +20,7 @@ export class InMemoryEventBus implements IEventBus {
   public readonly transportName = IN_MEMORY_TRANSPORT;
   private channels: Map<string, BoundedAsyncChannel<Envelope>> | null = null;
   private loops: Promise<void>[] = [];
+  private stopping = false;
 
   public constructor(
     private readonly subscriptions: EventBusSubscriptions,
@@ -38,8 +39,13 @@ export class InMemoryEventBus implements IEventBus {
     }
   }
 
+  /** Finishes the deliveries that are being handled. The outbox publishes the ones still waiting again. */
   public async stop(): Promise<void> {
-    for (const channel of this.channels?.values() ?? []) {
+    if (this.channels === null) {
+      return;
+    }
+    this.stopping = true;
+    for (const channel of this.channels.values()) {
       channel.close();
     }
     await Promise.allSettled(this.loops);
@@ -109,6 +115,10 @@ export class InMemoryEventBus implements IEventBus {
   }
 
   private async handle(sub: EventBusSubscription, envelope: Envelope): Promise<void> {
+    if (this.stopping) {
+      envelope.receipt(false);
+      return;
+    }
     envelope.receipt(await this.dispatcher.deliver(sub, envelope.event, envelope.traceParent, this.transportName));
   }
 }
