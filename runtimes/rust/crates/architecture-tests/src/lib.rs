@@ -248,9 +248,10 @@ mod tests {
     /// like a plain one: `use crate::{a::b, c::{d, e}};` gives `crate::a::b`, `crate::c::d` and
     /// `crate::c::e`.
     fn use_paths(code: &str) -> Vec<String> {
-        let use_re = Regex::new(r"(?s)\buse\s+([^;]+);").expect("use regex");
+        static USE_RE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?s)\buse\s+([^;]+);").expect("use regex"));
         let mut out = Vec::new();
-        for cap in use_re.captures_iter(code) {
+        for cap in USE_RE.captures_iter(code) {
             let tree: String = cap[1].split_whitespace().collect::<Vec<_>>().join(" ");
             expand_use_tree(
                 "",
@@ -319,9 +320,13 @@ mod tests {
     /// Every path in the file that starts at `crate`, `self` or `super`, in and outside `use`
     /// declarations. `rel` is the file's path from the workspace root.
     fn crate_paths(rel: &str, source: &str) -> Vec<CratePath> {
-        let use_re = Regex::new(r"\buse\s[^;]+;").expect("use regex");
-        let path_re = Regex::new(r"\b(?:crate|super|self)(?:\s*::\s*\w+)+").expect("path regex");
-        let inline_mod_re = Regex::new(r"\bmod\s+(\w+)\s*\{").expect("inline mod regex");
+        static USE_RE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\buse\s[^;]+;").expect("use regex"));
+        static PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\b(?:crate|super|self)(?:\s*::\s*\w+)+").expect("path regex")
+        });
+        static INLINE_MOD_RE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\bmod\s+(\w+)\s*\{").expect("inline mod regex"));
 
         let code = code_only(source);
         let file_module: Vec<&str> = rel
@@ -331,7 +336,7 @@ mod tests {
             .filter(|s| !["", "mod", "lib"].contains(s))
             .collect();
         // `super` in `mod tests { ... }` is the file's own module.
-        let inline_mods: Vec<(std::ops::Range<usize>, &str)> = inline_mod_re
+        let inline_mods: Vec<(std::ops::Range<usize>, &str)> = INLINE_MOD_RE
             .captures_iter(&code)
             .map(|cap| {
                 let start = cap.get(0).expect("match").end();
@@ -380,13 +385,13 @@ mod tests {
         };
 
         let mut out = Vec::new();
-        for declaration in use_re.find_iter(&code) {
+        for declaration in USE_RE.find_iter(&code) {
             for path in use_paths(declaration.as_str()) {
                 out.extend(resolve(&path, declaration.start(), true));
             }
         }
-        let rest = use_re.replace_all(&code, |d: &Captures| " ".repeat(d[0].len()));
-        for path in path_re.find_iter(&rest) {
+        let rest = USE_RE.replace_all(&code, |d: &Captures| " ".repeat(d[0].len()));
+        for path in PATH_RE.find_iter(&rest) {
             out.extend(resolve(path.as_str(), path.start(), false));
         }
         out
@@ -663,8 +668,9 @@ mod tests {
             }
         }
 
-        let path_re = Regex::new(r"\b\w+(?:\s*::\s*\w+)+").expect("path regex");
-        let used = path_re
+        static PATH_RE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\b\w+(?:\s*::\s*\w+)+").expect("path regex"));
+        let used = PATH_RE
             .find_iter(&code)
             .map(|m| m.as_str().split_whitespace().collect::<String>());
         let mut out = BTreeSet::new();
