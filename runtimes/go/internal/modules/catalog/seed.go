@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
@@ -99,6 +100,40 @@ var demoCatalog = []demoCategory{
 
 // SeedDemoCatalog resumes an interrupted seed without replacing an existing product or category.
 func (m *Module) SeedDemoCatalog(ctx context.Context) error {
+	existing, err := m.getCategories.Handle(ctx, features.GetCategoriesQuery{})
+	if err != nil {
+		return err
+	}
+	// A partial seed contains exactly the first N demo categories, possibly renamed.
+	categories := existing.Value()
+	if len(categories) > len(demoCatalog) {
+		return nil
+	}
+	prefix := demoCatalog[:len(categories)]
+	for _, category := range categories {
+		if !slices.ContainsFunc(prefix, func(demo demoCategory) bool {
+			return category.Slug == demo.category.Slug
+		}) {
+			return nil
+		}
+	}
+
+	if len(prefix) > 0 {
+		var demoSKUs []string
+		for _, demo := range prefix {
+			for _, product := range demo.products {
+				demoSKUs = append(demoSKUs, product.SKU)
+			}
+		}
+		var hasCustom bool
+		if err := m.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM catalog.products WHERE sku <> ALL ($1))", demoSKUs).Scan(&hasCustom); err != nil {
+			return err
+		}
+		if hasCustom {
+			return nil
+		}
+	}
+
 	for _, demo := range demoCatalog {
 		id, err := m.ensureDemoCategory(ctx, demo.category)
 		if err != nil {

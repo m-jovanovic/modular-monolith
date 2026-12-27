@@ -100,6 +100,7 @@ func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (do
 	idxByID := make(map[uuid.UUID]int)
 
 	batch := &pgx.Batch{}
+	batch.Queue(common.BeginPageRead)
 	if term == "" {
 		batch.Queue(countSQL, filter.Args()...).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&totalCount)
@@ -119,6 +120,7 @@ func (h *GetOrdersHandler) Handle(ctx context.Context, query GetOrdersQuery) (do
 		}
 		return nil
 	})
+	batch.Queue("COMMIT")
 	if err := conn.SendBatch(ctx, batch).Close(); err != nil {
 		return domain.Result[domain.PagedList[OrderResponse]]{}, err
 	}

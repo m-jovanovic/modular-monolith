@@ -67,6 +67,40 @@ func TestCatalogEndpointsAgainstAnEmptyDatabase(t *testing.T) {
 	})
 }
 
+func TestSeedDemoCatalogSkipsExistingCatalog(t *testing.T) {
+	ctx := t.Context()
+	pool := moduletest.IsolatedDatabase(t, "catalog_existing")
+	if err := catalog.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	mod := catalog.New(pool, common.Clock(common.SystemClock), moduletest.NewBus(), nil, moduletest.Outbox)
+	for i, slug := range []string{"equipment", "compute-nodes"} {
+		if _, err := pool.Exec(ctx, "INSERT INTO catalog.categories (id, slug, name, description, created_at_utc) VALUES ($1,$2,$2,'',now())", uuid.New(), slug); err != nil {
+			t.Fatal(err)
+		}
+		if err := mod.SeedDemoCatalog(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var categories, products int
+		if err := pool.QueryRow(ctx, "SELECT (SELECT COUNT(*) FROM catalog.categories), (SELECT COUNT(*) FROM catalog.products)").Scan(&categories, &products); err != nil || categories != i+1 || products != 0 {
+			t.Fatalf("expected only the original categories, got %d categories and %d products (%v)", categories, products, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		DELETE FROM catalog.categories WHERE slug = 'equipment';
+		INSERT INTO catalog.products (id, category_id, sku, name, description, unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc)
+			SELECT gen_random_uuid(), id, 'CUSTOM', 'Custom', '', 1, 'USD', 1, 'Draft', now(), now() FROM catalog.categories`); err != nil {
+		t.Fatal(err)
+	}
+	if err := mod.SeedDemoCatalog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var categories, products int
+	if err := pool.QueryRow(ctx, "SELECT (SELECT COUNT(*) FROM catalog.categories), (SELECT COUNT(*) FROM catalog.products)").Scan(&categories, &products); err != nil || categories != 1 || products != 1 {
+		t.Fatalf("expected only the custom product in its category, got %d categories and %d products (%v)", categories, products, err)
+	}
+}
+
 func TestInterruptedDemoCatalogSeedResumesWithoutRewritingData(t *testing.T) {
 	ctx := t.Context()
 	pool := moduletest.IsolatedDatabase(t, "catalog_seed")

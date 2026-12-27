@@ -26,6 +26,7 @@ type Module struct {
 	Outbox    *outbox.Processor
 	PublicAPI *features.CatalogPublicAPI
 
+	pool                 *pgxpool.Pool
 	createCategory       *features.CreateCategoryHandler
 	getCategories        *features.GetCategoriesHandler
 	createProduct        *features.CreateProductHandler
@@ -63,6 +64,7 @@ func New(
 	return &Module{
 		Outbox:               outbox.NewProcessor("Catalog", database.SchemaName, pool, signal, domainEventHandlers, tracer, outboxOpts),
 		PublicAPI:            features.NewCatalogPublicAPI(pool),
+		pool:                 pool,
 		createCategory:       features.NewCreateCategoryHandler(db, clock),
 		getCategories:        features.NewGetCategoriesHandler(pool),
 		createProduct:        features.NewCreateProductHandler(db, clock),

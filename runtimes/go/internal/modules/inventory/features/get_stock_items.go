@@ -61,8 +61,8 @@ func (h *GetStockItemsHandler) Handle(ctx context.Context, query GetStockItemsQu
 	var totalCount int
 	items := make([]StockItemResponse, 0)
 
-	// The count and the page go in one batch: one pooled connection and one round trip.
 	batch := &pgx.Batch{}
+	batch.Queue(common.BeginPageRead)
 	batch.Queue(countSQL, filter.Args()...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&totalCount)
 	})
@@ -76,6 +76,7 @@ func (h *GetStockItemsHandler) Handle(ctx context.Context, query GetStockItemsQu
 		}
 		return nil
 	})
+	batch.Queue("COMMIT")
 	if err := h.pool.SendBatch(ctx, batch).Close(); err != nil {
 		return domain.Result[domain.PagedList[StockItemResponse]]{}, err
 	}

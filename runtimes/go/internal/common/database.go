@@ -57,6 +57,10 @@ func StartTableScan(ctx context.Context) (done func(), err error) {
 	}
 }
 
+// BeginPageRead keeps a count and its page on one snapshot, even when a writer commits
+// between statements. Queue COMMIT in the same batch to keep the single round trip.
+const BeginPageRead = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+
 // QueryFilter collects the conditions a list query applies and their arguments. A filter the caller did
 // not set stays out of the statement, so every statement has one plan that PostgreSQL can cache.
 // pgx requires exactly one argument per placeholder, so the two are built together.
