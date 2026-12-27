@@ -1,5 +1,6 @@
 package io.modularmonolith.integration
 
+import com.rabbitmq.client.AMQP
 import com.rabbitmq.client.ConnectionFactory
 import io.modularmonolith.common.EventBusSettings
 import io.modularmonolith.common.RabbitMqSettings
@@ -15,11 +16,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
+import java.io.DataInputStream
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
@@ -37,7 +40,7 @@ class KernelRabbitMqTests {
     private val url = System.getenv("APP_TEST_RABBITMQ_URL")
 
     /** Forwards to the broker until [isCut]; cutting closes every connection and refuses new ones. */
-    private class Proxy(private val target: URI) : AutoCloseable {
+    private class Proxy(private val target: URI, private val beforeFirstBody: (() -> Unit)? = null) : AutoCloseable {
         private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
         private val sockets = ConcurrentLinkedQueue<Socket>()
 
@@ -66,14 +69,28 @@ class KernelRabbitMqTests {
                     sockets += client
                     sockets += broker
                     pipe(client, broker)
-                    pipe(broker, client)
+                    pipe(broker, client, beforeFirstBody)
                 }
             }
         }
 
-        private fun pipe(from: Socket, to: Socket) = thread(isDaemon = true) {
+        private fun pipe(from: Socket, to: Socket, intercept: (() -> Unit)? = null) = thread(isDaemon = true) {
             try {
-                from.getInputStream().transferTo(to.getOutputStream())
+                val input = DataInputStream(from.getInputStream())
+                val output = to.getOutputStream()
+                if (intercept != null) {
+                    // AMQP frames carry type, channel and size, then the payload and a one-byte end marker.
+                    val header = ByteArray(7)
+                    do {
+                        input.readFully(header)
+                        val body = header[0].toInt() == AMQP.FRAME_BODY
+                        if (body) intercept()
+                        output.write(header)
+                        val size = ByteBuffer.wrap(header, 3, 4).int
+                        output.write(input.readNBytes(size + 1))
+                    } while (!body)
+                }
+                input.transferTo(output)
             } catch (_: IOException) {
                 // Cut.
             } finally {
@@ -167,6 +184,36 @@ class KernelRabbitMqTests {
         val event = publishUntilAccepted(bus)
         until { event in received }
         bus.stop()
+    }
+
+    @Test
+    fun `redrive keeps the original if the destination disappears after the passive check`() = runBlocking {
+        Proxy(URI(url)) { onBroker { it.queueDelete(name) } }.use { proxy ->
+            // Manage the destination ourselves so no consumer can recreate it during the test.
+            val bus = RabbitMqEventBus(RabbitMqSettings(proxy.url, name), 1, Subscriptions(), dispatcher)
+            bus.start()
+            try {
+                bus.publish(KernelPingedIntegrationEvent())
+                val body = newId().toString()
+                onBroker {
+                    it.queueDeclare(name, true, false, false, null)
+                    it.queueDeclare("$name.dead-letter", true, false, false, null)
+                    it.basicPublish("", "$name.dead-letter", null, body.toByteArray())
+                }
+                until { bus.deadLetterCount(name) == 1 }
+
+                // The proxy drops the destination while forwarding the basic.get reply.
+                val failure = assertFailsWith<BrokerUnavailableException> { bus.redrive(name) }
+                assertContains(failure.cause?.message.orEmpty(), "NO_ROUTE")
+                until { bus.deadLetterCount(name) == 1 }
+                onBroker { it.queueDeclare(name, true, false, false, null) }
+                assertEquals(1, bus.redrive(name))
+                assertEquals(body, onBroker { it.basicGet(name, true).body.decodeToString() })
+                assertEquals(0, bus.deadLetterCount(name))
+            } finally {
+                bus.stop()
+            }
+        }
     }
 
     @Test

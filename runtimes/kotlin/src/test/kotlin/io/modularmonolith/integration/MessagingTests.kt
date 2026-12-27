@@ -1,5 +1,6 @@
 package io.modularmonolith.integration
 
+import com.rabbitmq.client.ConnectionFactory
 import io.modularmonolith.common.EventBusSettings
 import io.modularmonolith.common.OutboxSettings
 import io.modularmonolith.common.RabbitMqSettings
@@ -20,6 +21,8 @@ import io.modularmonolith.common.outbox.DomainEventHandlers
 import io.modularmonolith.common.outbox.Outbox
 import io.modularmonolith.common.outbox.OutboxProcessor
 import io.modularmonolith.common.outbox.WakeupSignal
+import io.modularmonolith.unit.KernelPingedIntegrationEvent
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -167,6 +170,40 @@ class MessagingTests {
         assertEquals(emptyList(), dispatcher.deadLetters())
         assertEquals(null, dispatcher.replay(letter.id, "in-memory"))
         bus.stop()
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "APP_TEST_RABBITMQ_URL", matches = ".+")
+    fun `RabbitMQ keeps an unrouted event retryable only when a subscriber is expected`() = runBlocking {
+        val name = "catalog.test-${newId()}"
+        val url = System.getenv("APP_TEST_RABBITMQ_URL")
+        val bus = RabbitMqEventBus(RabbitMqSettings(url, name), 1, subscriptions, dispatcher)
+        val received = CompletableDeferred<String>()
+        inbox.subscribe<ThingHappenedIntegrationEvent>(name) { received.complete(it.what) }
+        val processor = processor()
+        publishTo(bus)
+        ConnectionFactory().apply { setUri(url); virtualHost = "/" }.newConnection().use { connection ->
+            val channel = connection.createChannel()
+            bus.start()
+            try {
+                bus.publish(KernelPingedIntegrationEvent()) // No subscriber by design.
+                channel.queueUnbind(name, name, "thing-happened")
+                happen("retry")
+                assertEquals(1, processor.processBatch())
+                assertEquals(1, processor.failedMessages(10).single().attempts)
+
+                channel.queueBind(name, name, "thing-happened")
+                assertEquals(1, processor.processBatch())
+                assertEquals("retry", withTimeout(10.seconds) { received.await() })
+                assertTrue(processor.failedMessages(10).isEmpty())
+            } finally {
+                bus.stop()
+                channel.queueDelete(name)
+                channel.queueDelete("$name.dead-letter")
+                channel.exchangeDelete(name)
+                channel.exchangeDelete("$name.dead-letter")
+            }
+        }
     }
 
     @Test

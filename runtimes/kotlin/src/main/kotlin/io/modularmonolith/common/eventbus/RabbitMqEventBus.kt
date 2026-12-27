@@ -56,7 +56,7 @@ class RabbitMqEventBus(
     private val scope = CoroutineScope(job + Dispatchers.Default)
     private val deliveries = CoroutineScope(SupervisorJob(job) + Dispatchers.Default)
     private val connected = CompletableDeferred<Connection>(job)
-    private val idlePublishChannels = ConcurrentLinkedQueue<Channel>()
+    private val idlePublishers = ConcurrentLinkedQueue<Publisher>()
     private val consumers = ConcurrentLinkedQueue<Consumer>()
     private val deadLetterExchange = "${settings.exchange}.dead-letter"
     private var connector: Job? = null
@@ -95,12 +95,11 @@ class RabbitMqEventBus(
         try {
             val publish = connection.createChannel()
             declareTopology(publish)
-            publish.confirmSelect()
-            idlePublishChannels += publish
+            idlePublishers += Publisher(publish)
             subscriptions.all.forEach { consume(connection, it) }
             return connection
         } catch (e: Exception) {
-            idlePublishChannels.clear()
+            idlePublishers.clear()
             consumers.clear()
             connection.abort()
             throw e
@@ -184,16 +183,33 @@ class RabbitMqEventBus(
     private fun publishConfirmed(
         connection: Connection, topic: String, properties: AMQP.BasicProperties, body: ByteArray,
     ) {
-        val channel = idlePublishChannels.poll() ?: connection.createChannel().apply { confirmSelect() }
+        val publisher = idlePublishers.poll() ?: Publisher(connection.createChannel())
         try {
-            channel.basicPublish(settings.exchange, topic, true, properties, body)
-            channel.waitForConfirmsOrDie(CONNECT_WAIT.inWholeMilliseconds)
+            publisher.publish(settings.exchange, topic, subscriptions.forTopic(topic).isNotEmpty(), properties, body)
         } catch (e: Exception) {
             // Its confirm state is unknown now, so the next publisher must not reuse it.
-            quietly { channel.abort() }
+            quietly { publisher.channel.abort() }
             throw IllegalStateException("RabbitMQ did not confirm event ${properties.messageId}.", e)
         }
-        idlePublishChannels += channel
+        idlePublishers += publisher
+    }
+
+    /** One outstanding publish per channel. A failed publisher is discarded. */
+    private class Publisher(val channel: Channel) {
+        @Volatile
+        private var returned: String? = null
+
+        init {
+            channel.confirmSelect()
+            channel.addReturnListener { message -> returned = message.replyText }
+        }
+
+        fun publish(exchange: String, key: String, mandatory: Boolean, properties: AMQP.BasicProperties, body: ByteArray) {
+            channel.basicPublish(exchange, key, mandatory, properties, body)
+            // RabbitMQ sends basic.return before the confirm, even when that confirm is an ack.
+            channel.waitForConfirmsOrDie(CONNECT_WAIT.inWholeMilliseconds)
+            check(returned == null) { "RabbitMQ returned the message for $key: $returned" }
+        }
     }
 
     override suspend fun pendingCount(subscription: String): Int = queueDepth(subscription)
@@ -227,16 +243,15 @@ class RabbitMqEventBus(
         try {
             val channel = connection.createChannel()
             try {
-                channel.confirmSelect()
+                val publisher = Publisher(channel)
                 val source = deadLetterQueue(subscription)
                 // Only what is there now: a message that fails again comes back to this queue.
                 val depth = channel.queueDeclarePassive(source).messageCount
-                // A copy published to a missing queue would be confirmed and lost.
+                // Fail early, then require a route for every copy in case the queue disappears later.
                 channel.queueDeclarePassive(subscription)
                 while (moved < depth) {
                     val message = channel.basicGet(source, false) ?: break
-                    channel.basicPublish("", subscription, message.props.withoutBrokerHeaders(), message.body)
-                    channel.waitForConfirmsOrDie(CONNECT_WAIT.inWholeMilliseconds)
+                    publisher.publish("", subscription, true, message.props.withoutBrokerHeaders(), message.body)
                     channel.basicAck(message.envelope.deliveryTag, false)
                     moved++
                 }
