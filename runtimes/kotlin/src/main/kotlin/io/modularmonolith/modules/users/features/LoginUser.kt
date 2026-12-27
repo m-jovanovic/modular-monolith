@@ -1,7 +1,6 @@
 package io.modularmonolith.modules.users.features
 
 import io.modularmonolith.common.auth.LocalTokens
-import io.modularmonolith.common.auth.PasswordHasher
 import io.modularmonolith.common.domain.Ok
 import io.modularmonolith.common.domain.Result
 import io.modularmonolith.common.domain.email
@@ -10,18 +9,16 @@ import io.modularmonolith.common.domain.validate
 import io.modularmonolith.common.web.ApiRoutes
 import io.modularmonolith.common.web.problem
 import io.modularmonolith.common.web.toReply
-import io.modularmonolith.modules.users.database.PermissionQueries
-import io.modularmonolith.modules.users.database.UsersDb
+import io.modularmonolith.modules.users.database.UserQueries
 import io.modularmonolith.modules.users.domain.User
 import io.modularmonolith.modules.users.domain.UserErrors
 import kotlinx.serialization.Serializable
 import kotlin.uuid.Uuid
 
 class LoginUser(
-    private val db: UsersDb,
-    private val permissions: PermissionQueries,
-    private val passwords: PasswordHasher,
+    private val queries: UserQueries,
     private val tokens: LocalTokens,
+    private val verifyPassword: suspend (String, String?) -> Boolean,
 ) {
     @Serializable
     data class Command(val email: String = "", val password: String = "")
@@ -43,26 +40,23 @@ class LoginUser(
             field("Password", command.password).notBlank()
         }?.let { return it }
 
-        val user = db.userByEmail(User.normalizeEmail(command.email))
-        val passwordHash = user?.passwordHash?.ifBlank { null }
-        if (user == null || passwordHash == null) {
-            // As slow as a wrong password, so the time does not tell which emails are registered.
-            passwords.verifyNothing(command.password)
+        val credentials = queries.credentials(User.normalizeEmail(command.email))
+        if (!verifyPassword(command.password, credentials?.passwordHash) || credentials == null) {
             return UserErrors.invalidCredentials
         }
-        if (!passwords.verify(command.password, passwordHash)) return UserErrors.invalidCredentials
+        val profile = queries.loginProfile(credentials) ?: return UserErrors.invalidCredentials
+        val user = profile.user
         if (!user.isActive) return UserErrors.deactivated
 
-        val roles = user.roles.map { it.name }.sorted()
         return Ok(
             Response(
-                accessToken = tokens.create(user.id, user.identityId, user.email, roles),
+                accessToken = tokens.create(user.id, profile.identityId, user.email, user.roles),
                 userId = user.id,
                 email = user.email,
                 firstName = user.firstName,
                 lastName = user.lastName,
-                roles = roles,
-                permissions = permissions.permissionsOf(user.identityId)?.permissions.orEmpty().sorted(),
+                roles = user.roles,
+                permissions = profile.permissions,
             ),
         )
     }

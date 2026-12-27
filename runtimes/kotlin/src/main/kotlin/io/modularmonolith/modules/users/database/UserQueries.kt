@@ -22,6 +22,25 @@ data class UserResponse(
 )
 
 class UserQueries(private val database: Database) {
+    class Credentials(val id: Uuid, val passwordHash: String)
+    class LoginProfile(val user: UserResponse, val identityId: String, val permissions: List<String>)
+
+    suspend fun credentials(email: String): Credentials? = database.queryOne(
+        "SELECT id, password_hash FROM users.users WHERE email = ? AND password_hash IS NOT NULL",
+        email,
+    ) { Credentials(it.uuid("id"), it.string("password_hash")) }
+
+    /** One snapshot after password verification, including active users without any grants. */
+    suspend fun loginProfile(verified: Credentials): LoginProfile? = database.queryOne(
+        """
+        SELECT $COLUMNS, u.identity_id,
+               (SELECT string_agg(DISTINCT rp.permission_code, ',') FROM users.user_roles ur
+                JOIN users.role_permissions rp ON rp.role_name = ur.role_name WHERE ur.user_id = u.id) AS permissions
+        FROM users.users u WHERE u.id = ? AND u.password_hash = ?
+        """,
+        verified.id, verified.passwordHash,
+    ) { LoginProfile(toResponse(it), it.string("identity_id"), it.stringOrNull("permissions")?.split(',')?.sorted().orEmpty()) }
+
     suspend fun user(id: Uuid): UserResponse? = database.queryOne(
         "SELECT $COLUMNS FROM users.users u WHERE u.id = ?", id, map = ::toResponse,
     )
