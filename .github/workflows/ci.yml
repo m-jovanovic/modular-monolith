@@ -439,6 +439,8 @@ jobs:
           bash tests/scripts/schema-process.sh
           bash tests/scripts/startup-cleanup.sh
 
+  # Split a full run evenly across two x64 Ubuntu images. Keep Docker BuildKit on ubuntu-latest
+  # and use the 24.04 LTS image for the four generated-project and six native runtime jobs.
   # Scaffold each runtime and run the verify command of the project's own ci.yml, with the toolchain and PostgreSQL
   # service that workflow sets up, so a user's first push is green. The project lives outside the checkout: it must
   # not lean on template files.
@@ -446,7 +448,7 @@ jobs:
     name: Verify Generated ${{ matrix.runtime }}${{ matrix.companion && format(' + {0}', matrix.companion) || '' }} Skeleton
     needs: changes
     if: ${{ !cancelled() && (inputs.scope == 'all' || needs.changes.outputs.cli == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -606,7 +608,7 @@ jobs:
     name: Verify ${{ matrix.runtime }} Guardrails & Coverage
     needs: changes
     if: ${{ !cancelled() && (inputs.scope == 'all' || needs.changes.outputs.has_polyglot == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
