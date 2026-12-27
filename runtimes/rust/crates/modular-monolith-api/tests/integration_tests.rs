@@ -2142,16 +2142,21 @@ async fn demo_seeding_leaves_an_existing_catalog_alone() {
     let mut cfg = default_test_config(db.url.clone());
     cfg.seed_demo_data = false;
     let app = build_app(cfg).await.unwrap();
-    for (slug, expected) in [("equipment", 1), ("compute-nodes", 2)] {
-        sqlx::query(
-            "INSERT INTO catalog.categories (id, slug, name, description, created_at_utc)
-             VALUES ($1, $2, $2, '', now())",
-        )
-        .bind(Uuid::now_v7())
-        .bind(slug)
-        .execute(&app.pool)
-        .await
-        .unwrap();
+    // Unrelated and mixed catalogs, a custom SKU, a missing earlier product,
+    // two empty demo categories, and the right SKUs assigned to the wrong categories.
+    for (step, expected) in [
+        ("INSERT INTO catalog.categories (id, slug, name, description, created_at_utc) VALUES (gen_random_uuid(), 'equipment', 'Equipment', '', now())", (1, 0)),
+        ("INSERT INTO catalog.categories (id, slug, name, description, created_at_utc) VALUES (gen_random_uuid(), 'compute-nodes', 'Compute', '', now())", (2, 0)),
+        ("DELETE FROM catalog.categories WHERE slug = 'equipment';
+          INSERT INTO catalog.products (id, category_id, sku, name, description, unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc)
+          SELECT gen_random_uuid(), id, 'CUSTOM', 'Custom', '', 1, 'USD', 1, 'Draft', now(), now() FROM catalog.categories", (1, 1)),
+        ("UPDATE catalog.products SET sku = 'GPU-MOD-H200'", (1, 1)),
+        ("DELETE FROM catalog.products;
+          INSERT INTO catalog.categories (id, slug, name, description, created_at_utc) VALUES (gen_random_uuid(), 'optical-networking', 'Optical', '', now())", (2, 0)),
+        ("INSERT INTO catalog.products (id, category_id, sku, name, description, unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc)
+          SELECT gen_random_uuid(), id, CASE slug WHEN 'compute-nodes' THEN 'SRV-BLADE-X2' ELSE 'GPU-MOD-H200' END, 'Custom', '', 1, 'USD', 1, 'Draft', now(), now() FROM catalog.categories", (2, 2)),
+    ] {
+        sqlx::raw_sql(step).execute(&app.pool).await.unwrap();
         app.catalog.seed_demo_catalog().await.unwrap();
         let counts: (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM catalog.categories), (SELECT COUNT(*) FROM catalog.products)",
@@ -2159,24 +2164,8 @@ async fn demo_seeding_leaves_an_existing_catalog_alone() {
         .fetch_one(&app.pool)
         .await
         .unwrap();
-        assert_eq!(counts, (expected, 0));
+        assert_eq!(counts, expected, "{step}");
     }
-    sqlx::query("DELETE FROM catalog.categories WHERE slug = 'equipment'")
-        .execute(&app.pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO catalog.products (id, category_id, sku, name, description, unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc)
-         SELECT gen_random_uuid(), id, 'CUSTOM', 'Custom', '', 1, 'USD', 1, 'Draft', now(), now() FROM catalog.categories",
-    ).execute(&app.pool).await.unwrap();
-    app.catalog.seed_demo_catalog().await.unwrap();
-    let counts: (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT COUNT(*) FROM catalog.categories), (SELECT COUNT(*) FROM catalog.products)",
-    )
-    .fetch_one(&app.pool)
-    .await
-    .unwrap();
-    assert_eq!(counts, (1, 1));
     app.shutdown().await;
     app.pool.close().await;
 }
