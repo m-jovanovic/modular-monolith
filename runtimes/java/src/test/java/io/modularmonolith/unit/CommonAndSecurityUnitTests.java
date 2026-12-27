@@ -342,6 +342,20 @@ class CommonAndSecurityUnitTests {
     }
 
     @Test
+    void readsQuotedDatabaseSettingsWithoutSplittingCredentials() {
+        var database = AppEnvironmentConfig.parseDatabaseConnection(null,
+                "Host=db;User Id='alice;owner';Pwd=\" a;Host=other;\"\"secret\"\" \" ;Database=app");
+        assertEquals("jdbc:postgresql://db:5432/app", database.jdbcUrl());
+        assertEquals("alice;owner", database.username());
+        assertEquals(" a;Host=other;\"secret\" ", database.password());
+        for (String bad : List.of("Pwd='secret;Host=other", "Pwd='secret'junk")) {
+            var error = assertThrows(IllegalStateException.class,
+                    () -> AppEnvironmentConfig.parseDatabaseConnection(null, bad));
+            assertFalse(error.getMessage().contains("secret"));
+        }
+    }
+
+    @Test
     void onlyExplicitOptOutsDisableOidcMetadataHttps() {
         for (String key : List.of("Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS")) {
             Map<String, String> env = new LinkedHashMap<>(Map.of(
