@@ -1,8 +1,8 @@
 use std::future::Future;
 use std::time::Duration;
 
+use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 use modular_monolith_api::build_app;
-use modular_monolith_common::auth::verify_hs512_jwt;
 use modular_monolith_common::database::create_pg_pool;
 use modular_monolith_modules::inventory::features::get_purchase_orders::GetPurchaseOrdersHandler;
 use modular_monolith_modules::users::features::get_users::GetUsersHandler;
@@ -88,8 +88,13 @@ async fn login_uses_current_access_after_verification() {
     .unwrap();
     assert_eq!(profile.roles, ["CatalogManager"]);
     assert!(profile.permissions.iter().any(|p| p == "catalog:modify"));
-    let claims = verify_hs512_jwt(auth, &profile.access_token).unwrap();
-    assert_eq!(claims.roles, profile.roles);
+    // The middleware deliberately skips role claims. Check what was actually signed.
+    let mut validation = Validation::new(Algorithm::HS512);
+    validation.set_audience(&[&auth.jwt_audience]);
+    validation.set_issuer(&[&auth.jwt_issuer]);
+    let key = DecodingKey::from_secret(auth.jwt_secret_key.as_bytes()).unwrap();
+    let token = decode::<serde_json::Value>(&profile.access_token, &key, &validation).unwrap();
+    assert_eq!(token.claims["roles"], json!(profile.roles));
 
     sqlx::query("DELETE FROM users.user_roles WHERE user_id = (SELECT id FROM users.users WHERE email = 'buyer@example.com')")
         .execute(&app.pool).await.unwrap();
