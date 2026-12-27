@@ -203,7 +203,12 @@ class AppConfig(variables: Map<String, String>) {
             names.firstNotNullOfOrNull { name -> values[name]?.trim()?.takeIf { it.isNotEmpty() } }
 
         fun boolean(vararg names: String, default: Boolean): Boolean =
-            first(*names)?.let { it.equals("true", ignoreCase = true) || it == "1" } ?: default
+            when (first(*names)?.lowercase()) {
+                null -> default
+                "true", "1", "yes", "on" -> true
+                "false", "0", "no", "off" -> false
+                else -> error("${names.first()} must be true or false.")
+            }
 
         fun int(vararg names: String, default: Int): Int = first(*names)?.toIntOrNull() ?: default
     }

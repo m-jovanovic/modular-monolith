@@ -133,7 +133,11 @@ class KernelConfigTests {
         refuses("Authority must be configured", oidc + ("AUTH_OIDC_AUDIENCE" to "api"))
         val insecure = oidc + mapOf("AUTH_OIDC_AUDIENCE" to "api", "AUTH_OIDC_AUTHORITY" to "http://id")
         refuses("https://", insecure)
-        assertEquals("http://id", AppConfig(insecure + ("AUTH_OIDC_REQUIRE_HTTPS" to "false")).oidc.authority)
+        for (key in listOf("Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS")) {
+            refuses("must be true or false", insecure + (key to "tru"))
+            refuses("https://", insecure + (key to "True"))
+            assertFalse(AppConfig(insecure + (key to " false ")).oidc.requireHttpsMetadata)
+        }
     }
 
     @Test
