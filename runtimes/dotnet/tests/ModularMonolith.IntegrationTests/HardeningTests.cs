@@ -298,6 +298,44 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
     }
 
     [Fact]
+    public async Task MissingReservedStock_RollsBackReleaseAndDispatch()
+    {
+        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+        IServiceProvider services = scope.ServiceProvider;
+        Guid orderId = Guid.CreateVersion7();
+        Guid productId = Guid.CreateVersion7();
+        Assert.True((await services.GetRequiredService<ProvisionStockItemCommandHandler>().Handle(
+            new ProvisionStockItemCommand(productId, $"MISS-{productId:N}", "Widget"))).IsSuccess);
+        await using NpgsqlConnection connection = new(factory.ConnectionString);
+        await connection.ExecuteAsync("UPDATE inventory.stock_items SET quantity_on_hand = 10 WHERE product_id = @productId", new { productId });
+        Assert.True((await services.GetRequiredService<ReserveOrderStockCommandHandler>().Handle(
+            new ReserveOrderStockCommand(orderId, "ORD-MISS", "Dock", "1 Street", "Austin", "USA", "78701",
+                [new ReserveOrderStockLine(productId, "MISS", "Widget", 2)]))).IsSuccess);
+        await factory.WaitForAsyncProcessingAsync();
+        await connection.ExecuteAsync(
+            """
+            INSERT INTO inventory.stock_reservation_lines (id, stock_reservation_id, product_id, sku, product_name, quantity)
+            SELECT gen_random_uuid(), id, gen_random_uuid(), 'MISSING', 'Missing', 1
+            FROM inventory.stock_reservations WHERE order_id = @orderId
+            """, new { orderId });
+        const string count = "SELECT COUNT(*)::int FROM inventory.stock_movements WHERE product_id = @productId";
+        int before = await connection.ExecuteScalarAsync<int>(count, new { productId });
+
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => services.GetRequiredService<ReleaseOrderStockCommandHandler>()
+            .Handle(new ReleaseOrderStockCommand(orderId, "ORD-MISS")));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => services.GetRequiredService<CommitDispatchedStockCommandHandler>()
+            .Handle(new CommitDispatchedStockCommand(orderId, "SHP-MISS")));
+
+        Assert.Equal("Reserved", await connection.ExecuteScalarAsync<string>(
+            "SELECT status FROM inventory.stock_reservations WHERE order_id = @orderId", new { orderId }));
+        Assert.False(await connection.ExecuteScalarAsync<bool>(
+            "SELECT EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id = @orderId)", new { orderId }));
+        Assert.Equal(before, await connection.ExecuteScalarAsync<int>(count, new { productId }));
+        Assert.Equal((10, 2), await connection.QuerySingleAsync<(int, int)>(
+            "SELECT quantity_on_hand, quantity_reserved FROM inventory.stock_items WHERE product_id = @productId", new { productId }));
+    }
+
+    [Fact]
     public async Task RepeatedStockAndCancellationEvents_ChangeNothing()
     {
         await factory.WaitForAsyncProcessingAsync();

@@ -17,13 +17,12 @@ class CommitDispatchedStock(private val db: InventoryDb, private val clock: Cloc
         val now = clock.now()
         if (!reservation.commit(now)) return@transaction
         val items = db.lockStockItems(reservation.lines.map { it.productId })
-        val movements = reservation.lines.mapNotNull { line ->
-            items[line.productId]?.let {
-                if (wasReleased) {
-                    it.dispatchReleased(line.quantity, shipmentNumber, now)
-                } else {
-                    it.commitDispatch(line.quantity, shipmentNumber, now)
-                }
+        val movements = reservation.lines.map { line ->
+            val item = items.getValue(line.productId)
+            if (wasReleased) {
+                item.dispatchReleased(line.quantity, shipmentNumber, now)
+            } else {
+                item.commitDispatch(line.quantity, shipmentNumber, now)
             }
         }
         db.save(items.values, movements)

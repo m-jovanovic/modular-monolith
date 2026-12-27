@@ -72,9 +72,10 @@ public final class ReleaseOrderStock {
                 List<StockMovement> movements = new ArrayList<>(resv.lines().size());
                 for (StockReservation.ReservationLine line : resv.lines()) {
                     StockItem item = locked.get(line.productId());
-                    if (item != null) {
-                        movements.add(item.releaseReservation(line.quantity(), cmd.orderNumber(), now));
+                    if (item == null) {
+                        throw new IllegalStateException("Missing stock for reserved product " + line.productId());
                     }
+                    movements.add(item.releaseReservation(line.quantity(), cmd.orderNumber(), now));
                 }
                 uow.saveStock(locked.values(), movements);
                 uow.updateReservation(resv);

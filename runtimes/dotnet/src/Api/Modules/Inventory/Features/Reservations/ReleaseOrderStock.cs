@@ -35,10 +35,8 @@ internal sealed class ReleaseOrderStockCommandHandler(
                 List<StockMovement> movements = [];
                 foreach (StockReservationLine line in reservation.Lines)
                 {
-                    if (lockedItems.TryGetValue(line.ProductId, out StockItem? stockItem))
-                    {
-                        movements.Add(stockItem.ReleaseReservation(line.Quantity, command.OrderNumber, utcNow));
-                    }
+                    StockItem stockItem = lockedItems[line.ProductId];
+                    movements.Add(stockItem.ReleaseReservation(line.Quantity, command.OrderNumber, utcNow));
                 }
 
                 await db.UpdateReservationStatusAsync(reservation, cancellationToken);

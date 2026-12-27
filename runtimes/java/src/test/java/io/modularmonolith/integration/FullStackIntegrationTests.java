@@ -2395,6 +2395,39 @@ class FullStackIntegrationTests {
 
     @Test
     @Order(24)
+    void missingReservedStockRollsBackReleaseAndDispatch() {
+        UUID product = UUID.randomUUID();
+        UUID order = UUID.randomUUID();
+        assertTrue(inventoryFacade.provisionStockItem(
+                new ProvisionStockItemCommand(product, "MISS-" + product.toString().substring(0, 6), "Widget", 10, 1))
+                .isSuccess());
+        assertTrue(inventoryFacade.reserveOrderStock(reserve(order, product, 2)).isSuccess());
+        awaitAllMessagingIdle();
+        jdbcTemplate.update("""
+                INSERT INTO inventory.stock_reservation_lines (id, stock_reservation_id, product_id, sku, product_name, quantity)
+                SELECT gen_random_uuid(), id, gen_random_uuid(), 'MISSING', 'Missing', 1
+                FROM inventory.stock_reservations WHERE order_id = ?
+                """, order);
+        String count = "SELECT COUNT(*) FROM inventory.stock_movements WHERE product_id = ?";
+        Integer before = jdbcTemplate.queryForObject(count, Integer.class, product);
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> inventoryFacade.releaseOrderStock(new ReleaseOrderStockCommand(order, "ORD-MISS")));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> inventoryFacade.commitDispatchedStock(new CommitDispatchedStockCommand(order, "SHP-MISS")));
+
+        assertEquals("Reserved", jdbcTemplate.queryForObject(
+                "SELECT status FROM inventory.stock_reservations WHERE order_id = ?", String.class, order));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM inventory.cancelled_orders WHERE order_id = ?", Integer.class, order));
+        assertEquals(before, jdbcTemplate.queryForObject(count, Integer.class, product));
+        var stock = inventoryFacade.getStockByProduct(product).value();
+        assertEquals(10, stock.quantityOnHand());
+        assertEquals(2, stock.quantityReserved());
+    }
+
+    @Test
+    @Order(24)
     void repeatedStockAndShipmentEventsChangeNothing() {
         UUID product = UUID.randomUUID();
         assertTrue(inventoryFacade.provisionStockItem(
