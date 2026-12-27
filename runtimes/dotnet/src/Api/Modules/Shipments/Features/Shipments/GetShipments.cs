@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using System.Security.Claims;
 using Dapper;
@@ -114,6 +115,7 @@ internal sealed class GetShipmentsQueryHandler(NpgsqlDataSource dataSource)
             ? await TableScans.StartAsync(cancellationToken)
             : null;
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
 
         var parameters = new
         {
@@ -129,23 +131,25 @@ internal sealed class GetShipmentsQueryHandler(NpgsqlDataSource dataSource)
         if (searchPattern is null)
         {
             await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(new CommandDefinition(
-                Sql(where), parameters, cancellationToken: cancellationToken));
+                Sql(where), parameters, transaction, cancellationToken: cancellationToken));
             totalCount = await multi.ReadSingleAsync<int>();
             heads = (await multi.ReadAsync<ShipmentHeadRow>()).ToArray();
         }
         else
         {
             FoundRow found = await connection.QuerySingleAsync<FoundRow>(new CommandDefinition(
-                SearchSql(where), parameters, cancellationToken: cancellationToken));
+                SearchSql(where), parameters, transaction, cancellationToken: cancellationToken));
             totalCount = found.TotalCount;
             heads = (await connection.QueryAsync<ShipmentHeadRow>(new CommandDefinition(
                 HeadsSql("WHERE s.id = ANY(@Ids)"),
                 new { found.Ids, PageSize = pageSize, Offset = 0 },
+                transaction,
                 cancellationToken: cancellationToken))).ToArray();
         }
 
         if (heads.Length == 0)
         {
+            await transaction.CommitAsync(cancellationToken);
             return new PagedList<ShipmentResponse>([], page, pageSize, totalCount);
         }
 
@@ -166,7 +170,8 @@ internal sealed class GetShipmentsQueryHandler(NpgsqlDataSource dataSource)
 
         IEnumerable<ShipmentItemWithParentRow> itemRows =
             await connection.QueryAsync<ShipmentItemWithParentRow>(
-                new CommandDefinition(itemsSql, new { ShipmentIds = shipmentIds }, cancellationToken: cancellationToken));
+                new CommandDefinition(itemsSql, new { ShipmentIds = shipmentIds }, transaction, cancellationToken: cancellationToken));
+        await transaction.CommitAsync(cancellationToken);
 
         ILookup<Guid, ShipmentItemResponse> itemsByShipment = itemRows.ToLookup(
             r => r.ShipmentId,

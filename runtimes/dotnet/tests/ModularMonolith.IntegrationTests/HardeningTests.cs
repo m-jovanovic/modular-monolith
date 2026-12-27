@@ -13,6 +13,7 @@ using ModularMonolith.Modules.Inventory.Features.Stock;
 using ModularMonolith.Modules.Orders.Database;
 using ModularMonolith.Modules.Orders.Features.Orders;
 using ModularMonolith.Modules.Shipments.Features.Shipments;
+using ModularMonolith.Modules.Users.Features.Users;
 using Npgsql;
 using Xunit;
 
@@ -20,6 +21,43 @@ namespace ModularMonolith.IntegrationTests;
 
 public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClassFixture<ModularMonolithWebAppFactory>
 {
+    [Fact]
+    public async Task UserPageAndCount_SeeTheSameCommittedRows()
+    {
+        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+        GetUsersQueryHandler users = scope.ServiceProvider.GetRequiredService<GetUsersQueryHandler>();
+        string term = Guid.CreateVersion7().ToString("N");
+        const string insert = """
+            INSERT INTO users.users (id, email, first_name, last_name, identity_id, is_active, created_at_utc)
+            VALUES (gen_random_uuid(), @email, 'Page', 'Test', gen_random_uuid()::text, true, now())
+            """;
+        await using NpgsqlConnection writer = new(factory.ConnectionString);
+        await writer.OpenAsync();
+        await writer.ExecuteAsync(insert, new { email = $"{term}1@example.com" });
+
+        // Only the page joins user_roles. Hold it until the count has run and another user commits.
+        await using NpgsqlTransaction transaction = await writer.BeginTransactionAsync();
+        await writer.ExecuteAsync("LOCK TABLE users.user_roles IN ACCESS EXCLUSIVE MODE", transaction: transaction);
+        Task<Result<PagedList<UserResponse>>> pending = users.Handle(new GetUsersQuery(SearchTerm: term));
+        await using NpgsqlConnection observer = new(factory.ConnectionString);
+        const string blocked = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE @pid = ANY(pg_blocking_pids(pid)))";
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        while (!await observer.ExecuteScalarAsync<bool>(blocked, new { pid = writer.ProcessID }))
+        {
+            await Task.Delay(20, timeout.Token);
+        }
+
+        await writer.ExecuteAsync(insert, new { email = $"{term}2@example.com" }, transaction);
+        await transaction.CommitAsync();
+        PagedList<UserResponse> page = (await pending).ValueOrThrow;
+        Assert.Equal(1, page.TotalCount);
+        Assert.Single(page.Items);
+
+        PagedList<UserResponse> pastEnd = (await users.Handle(new GetUsersQuery(Page: 3, PageSize: 1, SearchTerm: term))).ValueOrThrow;
+        Assert.Equal(2, pastEnd.TotalCount);
+        Assert.Empty(pastEnd.Items);
+    }
+
     [Fact]
     public async Task ConcurrentFirstSignIns_ResolveOneAccountWithoutLinkingByEmail()
     {
