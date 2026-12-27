@@ -164,6 +164,24 @@ class KernelRabbitMqTests {
     }
 
     @Test
+    fun `a canceled consumer resubscribes once without losing the connection`() = runBlocking {
+        val bus = bus(url)
+        bus.start()
+        try {
+            val before = publishUntilAccepted(bus)
+            until { before in received }
+            onBroker { it.queueDelete(name) }
+            val after = publishUntilAccepted(bus)
+            until { after in received }
+            assertEquals(listOf(before, after), received.toList())
+            assertEquals(1L, onBroker { it.consumerCount(name) })
+        } finally {
+            bus.stop()
+        }
+        assertEquals(0L, onBroker { it.consumerCount(name) })
+    }
+
+    @Test
     fun `a handler assertion releases the only delivery slot`() = runBlocking {
         val poison = KernelPingedIntegrationEvent()
         val next = KernelPingedIntegrationEvent()
@@ -228,7 +246,8 @@ class KernelRabbitMqTests {
 
                 // The proxy drops the destination while forwarding the basic.get reply.
                 val failure = assertFailsWith<BrokerUnavailableException> { bus.redrive(name) }
-                assertContains(failure.cause?.message.orEmpty(), "NO_ROUTE")
+                val rootCause = generateSequence<Throwable>(failure) { it.cause }.last()
+                assertContains(rootCause.message.orEmpty(), "NO_ROUTE")
                 until { bus.deadLetterCount(name) == 1 }
                 onBroker { it.queueDeclare(name, true, false, false, null) }
                 assertEquals(1, bus.redrive(name))

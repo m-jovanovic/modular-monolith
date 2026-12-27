@@ -134,27 +134,77 @@ public final class RabbitMqEventBus implements IEventBus {
         connection = conn;
 
         Channel publish = conn.createChannel();
-        declareTopology(publish);
+        declareTopology(publish, subscriptions.all());
         idlePublishers.offer(new Publisher(publish));
 
-        for (Subscription subscription : subscriptions.freeze()) {
-            Channel channel = conn.createChannel();
+        for (Subscription subscription : subscriptions.all()) {
+            consume(conn, subscription, false);
+        }
+    }
+
+    private void consume(Connection conn, Subscription subscription, boolean recovering) throws IOException {
+        Channel channel = conn.createChannel();
+        try {
+            if (recovering) {
+                declareTopology(channel, List.of(subscription));
+            }
             channel.basicQos(options.consumerConcurrency());
             // The client hands one channel's deliveries to its callback one at a time, so each delivery moves
             // to its own virtual thread; the prefetch keeps at most consumerConcurrency of them unacked.
             DeliverCallback onDelivery = (tag, delivery) ->
                     consumerExecutor.execute(() -> handleDelivery(channel, subscription, delivery));
-            String tag = channel.basicConsume(subscription.name(), false, onDelivery, consumerTag -> { });
             synchronized (consumers) {
+                if (stopped.get() || conn != connection) {
+                    channel.abort();
+                    return;
+                }
+                String tag = channel.basicConsume(subscription.name(), false, onDelivery,
+                        ignored -> onCancel(conn, channel, subscription));
                 consumers.add(new Consumer(channel, tag));
+            }
+        } catch (IOException | RuntimeException ex) {
+            channel.abort();
+            throw ex;
+        }
+    }
+
+    // A server-side basic.cancel leaves the connection open. Automatic network recovery won't run.
+    private void onCancel(Connection conn, Channel channel, Subscription subscription) {
+        synchronized (consumers) {
+            if (stopped.get() || !consumers.removeIf(consumer -> consumer.channel() == channel)) {
+                return;
+            }
+            consumerExecutor.execute(() -> recoverConsumer(conn, channel, subscription));
+        }
+    }
+
+    private void recoverConsumer(Connection conn, Channel channel, Subscription subscription) {
+        LOG.warn("RabbitMQ canceled the consumer of {}. Retrying in {}ms.", subscription.name(), RECONNECT_DELAY_MS);
+        try {
+            channel.abort(); // Forget the old consumer before the client can replay it on reconnect.
+        } catch (IOException ex) {
+            LOG.debug("Could not close the canceled consumer channel.", ex);
+        }
+        while (!stopped.get() && conn == connection) {
+            try {
+                Thread.sleep(RECONNECT_DELAY_MS);
+                if (!stopped.get() && conn == connection) {
+                    consume(conn, subscription, true);
+                }
+                return;
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (IOException | RuntimeException ex) {
+                LOG.warn("Could not restore consumer of {}: {}", subscription.name(), ex.getMessage());
             }
         }
     }
 
-    private void declareTopology(Channel channel) throws IOException {
+    private void declareTopology(Channel channel, List<Subscription> targets) throws IOException {
         channel.exchangeDeclare(options.exchange(), BuiltinExchangeType.TOPIC, true);
         channel.exchangeDeclare(deadLetterExchange(), BuiltinExchangeType.DIRECT, true);
-        for (Subscription subscription : subscriptions.freeze()) {
+        for (Subscription subscription : targets) {
             String deadLetterQueue = deadLetterQueue(subscription.name());
             channel.queueDeclare(deadLetterQueue, true, false, false, null);
             channel.queueBind(deadLetterQueue, deadLetterExchange(), subscription.name());

@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.time.Duration.Companion.seconds
 
@@ -56,9 +57,10 @@ class RabbitMqEventBus(
     private val job = SupervisorJob()
     private val scope = CoroutineScope(job + Dispatchers.Default)
     private val deliveries = CoroutineScope(SupervisorJob(job) + Dispatchers.Default)
+    private val recoveries = CoroutineScope(SupervisorJob(job) + io)
     private val connected = CompletableDeferred<Connection>(job)
     private val idlePublishers = ConcurrentLinkedQueue<Publisher>()
-    private val consumers = ConcurrentLinkedQueue<Consumer>()
+    private val consumers = ConcurrentHashMap<Subscription, Consumer>()
     private val deadLetterExchange = "${settings.exchange}.dead-letter"
     private var connector: Job? = null
 
@@ -95,7 +97,7 @@ class RabbitMqEventBus(
         val connection = factory.newConnection("modular-monolith")
         try {
             val publish = connection.createChannel()
-            declareTopology(publish)
+            declareTopology(publish, subscriptions.all)
             idlePublishers += Publisher(publish)
             subscriptions.all.forEach { consume(connection, it) }
             return connection
@@ -107,10 +109,10 @@ class RabbitMqEventBus(
         }
     }
 
-    private fun declareTopology(channel: Channel) {
+    private fun declareTopology(channel: Channel, targets: List<Subscription>) {
         channel.exchangeDeclare(settings.exchange, BuiltinExchangeType.TOPIC, true)
         channel.exchangeDeclare(deadLetterExchange, BuiltinExchangeType.DIRECT, true)
-        for (subscription in subscriptions.all) {
+        for (subscription in targets) {
             val deadLetters = deadLetterQueue(subscription.name)
             channel.queueDeclare(deadLetters, true, false, false, null)
             channel.queueBind(deadLetters, deadLetterExchange, subscription.name)
@@ -123,16 +125,39 @@ class RabbitMqEventBus(
         }
     }
 
-    private fun consume(connection: Connection, subscription: Subscription) {
+    private fun consume(connection: Connection, subscription: Subscription, recovering: Boolean = false) {
         val channel = connection.createChannel()
-        channel.basicQos(consumerConcurrency)
-        val onDelivery = DeliverCallback { _, delivery ->
-            deliveries.launch { handleDelivery(channel, subscription, delivery) }
+        try {
+            if (recovering) declareTopology(channel, listOf(subscription))
+            channel.basicQos(consumerConcurrency)
+            val onDelivery = DeliverCallback { _, delivery ->
+                deliveries.launch { handleDelivery(channel, subscription, delivery) }
+            }
+            val tag = channel.basicConsume(subscription.name, false, onDelivery) { _ ->
+                recoveries.launch { recoverConsumer(connection, channel, subscription) }
+            }
+            consumers[subscription] = Consumer(channel, tag)
+        } catch (e: Exception) {
+            quietly { channel.abort() }
+            throw e
         }
-        val tag = channel.basicConsume(subscription.name, false, onDelivery) { _ ->
-            log.warn("RabbitMQ cancelled the consumer of {}.", subscription.name)
+    }
+
+    // A server-side basic.cancel leaves the connection open. Automatic network recovery won't run.
+    private suspend fun recoverConsumer(connection: Connection, channel: Channel, subscription: Subscription) {
+        if (connected.await() !== connection) return
+        log.warn("RabbitMQ cancelled the consumer of {}. Retrying in {}.", subscription.name, RECONNECT_DELAY)
+        quietly { channel.abort() } // Forget the old consumer before the client can replay it on reconnect.
+        while (true) {
+            delay(RECONNECT_DELAY)
+            try {
+                consume(connection, subscription, recovering = true)
+                return
+            } catch (e: Exception) {
+                e.rethrowIfCancelled()
+                log.warn("Could not restore consumer of {}: {}", subscription.name, e.message)
+            }
         }
-        consumers += Consumer(channel, tag)
     }
 
     private suspend fun handleDelivery(channel: Channel, subscription: Subscription, delivery: Delivery) {
@@ -271,7 +296,8 @@ class RabbitMqEventBus(
     /** Stops consuming, waits a few seconds for deliveries in progress, then closes the connection. */
     override suspend fun stop() {
         connector?.cancelAndJoin()
-        withContext(io) { consumers.forEach { quietly { it.channel.basicCancel(it.tag) } } }
+        recoveries.coroutineContext.job.cancelAndJoin()
+        withContext(io) { consumers.values.forEach { quietly { it.channel.basicCancel(it.tag) } } }
         withTimeoutOrNull(DRAIN_WAIT) { deliveries.coroutineContext.job.children.toList().joinAll() }
         val connection = openConnection()
         job.cancelAndJoin()

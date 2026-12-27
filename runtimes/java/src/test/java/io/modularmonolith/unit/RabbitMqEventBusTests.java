@@ -486,6 +486,39 @@ class RabbitMqEventBusTests {
 
     @Test
     @EnabledIfEnvironmentVariable(named = "APP_TEST_RABBITMQ_URL", matches = ".+")
+    void aCanceledConsumerResubscribesOnceWithoutLosingTheConnection() throws Exception {
+        String exchange = "java-test-" + UUID.randomUUID();
+        String queue = exchange + ".cancel";
+        List<String> handled = new CopyOnWriteArrayList<>();
+        EventBusSubscriptions subscriptions = new EventBusSubscriptions();
+        subscriptions.subscribe(RabbitProbeIntegrationEvent.class, queue, "Handler",
+                handler(RabbitProbeIntegrationEvent.class, event -> handled.add(event.payload())));
+        try (Connection connection = brokerFactory(BROKER_URL).newConnection("rabbitmq-event-bus-test");
+                Channel channel = connection.createChannel()) {
+            try (RabbitMqEventBus bus = bus(BROKER_URL, exchange, subscriptions)) {
+                bus.start();
+                bus.publish(new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "before"));
+                awaitSize(handled, 1);
+
+                channel.queueDelete(queue);
+                channel.queueDeclare(queue, true, false, false, Map.of(
+                        "x-dead-letter-exchange", exchange + ".dead-letter", "x-dead-letter-routing-key", queue));
+                long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+                while (channel.consumerCount(queue) == 0 && System.nanoTime() < deadline) {
+                    Thread.sleep(50);
+                }
+                assertEquals(1, channel.consumerCount(queue));
+                bus.publish(new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "after"));
+                awaitSize(handled, 2);
+                assertEquals(List.of("before", "after"), handled);
+            }
+            assertEquals(0, channel.consumerCount(queue));
+            deleteTopology(channel, exchange, queue);
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "APP_TEST_RABBITMQ_URL", matches = ".+")
     void aDeliveryCutOffByALostConnectionIsHandledAgainOnceTheBusIsBack() throws Exception {
         String prefix = "java-test-" + UUID.randomUUID().toString().substring(0, 8);
         String queue = prefix + ".reconnect";
