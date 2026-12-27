@@ -36,13 +36,14 @@ export class CommitDispatchedStockCommandHandler {
       const movements: StockMovement[] = [];
       for (const line of reservation.lines) {
         const stockItem = lockedItems.get(line.productId.toLowerCase());
-        if (stockItem) {
-          movements.push(
-            wasReleased
-              ? stockItem.dispatchReleased(line.quantity, command.shipmentNumber, utcNow)
-              : stockItem.commitDispatch(line.quantity, command.shipmentNumber, utcNow),
-          );
+        if (!stockItem) {
+          throw new Error(`Reservation ${reservation.id} references missing stock for product ${line.productId}`);
         }
+        movements.push(
+          wasReleased
+            ? stockItem.dispatchReleased(line.quantity, command.shipmentNumber, utcNow)
+            : stockItem.commitDispatch(line.quantity, command.shipmentNumber, utcNow),
+        );
       }
       await tx.saveStock([...lockedItems.values()], movements);
 
