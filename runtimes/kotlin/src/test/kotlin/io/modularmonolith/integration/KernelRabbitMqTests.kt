@@ -164,6 +164,30 @@ class KernelRabbitMqTests {
     }
 
     @Test
+    fun `a handler assertion releases the only delivery slot`() = runBlocking {
+        val poison = KernelPingedIntegrationEvent()
+        val next = KernelPingedIntegrationEvent()
+        val handlers = Subscriptions()
+        handlers.add(
+            Subscription(name, "kernel-pinged", "KernelPingedIntegrationEvent", "H", KernelPingedIntegrationEvent.serializer()) {
+                if (it.id == poison.id) throw AssertionError("handler invariant failed")
+                received += it.id
+            },
+        )
+        val bus = RabbitMqEventBus(RabbitMqSettings(url, name), 1, handlers, dispatcher)
+        bus.start()
+        try {
+            bus.publish(poison)
+            bus.publish(next)
+            until { next.id in received }
+            until { bus.deadLetterCount(name) == 1 }
+            assertEquals(poison.id.toString(), onBroker { it.basicGet("$name.dead-letter", true).props.messageId })
+        } finally {
+            bus.stop()
+        }
+    }
+
+    @Test
     fun `dead-letters an unreadable message`() = runBlocking {
         val bus = bus(url)
         bus.start()

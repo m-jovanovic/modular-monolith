@@ -13,6 +13,7 @@ import io.modularmonolith.common.json.AppJson
 import io.modularmonolith.common.rethrowIfCancelled
 import io.modularmonolith.common.telemetry.SpanKind
 import io.modularmonolith.common.telemetry.withSpan
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -138,9 +139,11 @@ class RabbitMqEventBus(
         val succeeded = try {
             val event = AppJson.decodeFromString(subscription.serializer, delivery.body.decodeToString())
             dispatcher.deliver(subscription, event, delivery.properties.traceParent(), transportName)
-        } catch (e: Exception) {
-            e.rethrowIfCancelled()
-            log.error("Subscription {} received an unreadable message; dead-lettered.", subscription.name, e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // A handler Error must not hold this delivery's prefetch slot forever.
+            log.error("Subscription {} failed to process a delivery; dead-lettered.", subscription.name, e)
             false
         }
         try {
