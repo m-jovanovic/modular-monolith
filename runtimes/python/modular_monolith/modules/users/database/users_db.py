@@ -105,8 +105,7 @@ class UsersDb(ModuleDatabase):
         return await self.get_user(user_id)
 
     # The three reads below also run with no transaction open, on a connection that goes back to the pool
-    # as soon as they return: login and registration hash a password after them, which takes tens of
-    # milliseconds of CPU, and must not hold a connection meanwhile.
+    # as soon as they return, before registration hashes the password.
     async def get_user_by_identity_id(self, identity_id: str) -> User | None:
         async with self.read_connection() as conn, conn.cursor() as cur:
             await cur.execute(self._USER_SELECT_BY_IDENTITY, (identity_id,))

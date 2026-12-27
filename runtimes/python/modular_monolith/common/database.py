@@ -138,7 +138,7 @@ class PostgresQueryExecutor:
 
     async def fetch_batch(self, *queries: Query, plan_per_call: bool = False) -> list[list[dict[str, Any]]]:
         """Sends the statements together in one round trip (libpq pipeline mode) and returns each one's
-        rows. For reads that do not depend on each other: a page and its total, a head and its lines.
+        rows. For reads that do not depend on each other: a head and its lines.
 
         `plan_per_call` keeps the statements unprepared, so PostgreSQL plans them for this call's values
         instead of reusing a cached plan: for a text search, whose best plan depends on the term."""
@@ -150,9 +150,26 @@ class PostgresQueryExecutor:
     async def fetch_page(
         self, count: Query, page: Query, *, plan_per_call: bool = False
     ) -> tuple[int, list[dict[str, Any]]]:
-        """A paged list: the total and the page's rows in one round trip."""
-        count_rows, rows = await self.fetch_batch(count, page, plan_per_call=plan_per_call)
-        return int(next(iter(count_rows[0].values())) or 0), rows
+        """One statement gives both reads the same snapshot. The left join keeps the count on an empty page,
+        and the ordinal preserves the order chosen by the inner page query across the join."""
+        sql = f"""
+            SELECT t.page_total, p.*
+            FROM ({count[0]}) t(page_total)
+            LEFT JOIN (
+                SELECT row_number() OVER () AS page_row, items.*
+                FROM ({page[0]}) items
+            ) p ON true
+            ORDER BY p.page_row
+        """
+        async with self._connection() as conn:
+            cur = await conn.execute(sql, (*count[1], *page[1]), prepare=False if plan_per_call else None)
+            rows = await cur.fetchall()
+        total = rows[0]["page_total"]
+        if rows[0]["page_row"] is None:
+            return total, []
+        for row in rows:
+            del row["page_total"], row["page_row"]
+        return total, rows
 
     async def fetch_all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
         async with self._connection() as conn, conn.cursor() as cur:
