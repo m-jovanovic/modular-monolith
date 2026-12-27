@@ -10,6 +10,7 @@ import io.modularmonolith.common.web.ApiRoutes
 import io.modularmonolith.common.web.problem
 import io.modularmonolith.common.web.toReply
 import io.modularmonolith.modules.users.database.UserQueries
+import io.modularmonolith.modules.users.domain.Role
 import io.modularmonolith.modules.users.domain.User
 import io.modularmonolith.modules.users.domain.UserErrors
 import kotlinx.serialization.Serializable
@@ -48,14 +49,15 @@ class LoginUser(
         val user = profile.user
         if (!user.isActive) return UserErrors.deactivated
 
+        val roles = user.roles.filter { Role.fromName(it) != null }
         return Ok(
             Response(
-                accessToken = tokens.create(user.id, profile.identityId, user.email, user.roles),
+                accessToken = tokens.create(user.id, profile.identityId, user.email, roles),
                 userId = user.id,
                 email = user.email,
                 firstName = user.firstName,
                 lastName = user.lastName,
-                roles = user.roles,
+                roles = roles,
                 permissions = profile.permissions,
             ),
         )

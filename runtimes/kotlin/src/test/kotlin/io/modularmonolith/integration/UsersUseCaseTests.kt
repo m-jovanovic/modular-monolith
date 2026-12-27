@@ -220,7 +220,8 @@ class UsersUseCaseTests {
         assertContains(changed.permissions, "catalog:modify")
 
         val noGrants = value(duringVerification {
-            database.execute("DELETE FROM users.user_roles WHERE user_id = ?", id)
+            database.execute("INSERT INTO users.roles (name) VALUES ('Auditor')")
+            database.execute("UPDATE users.user_roles SET role_name = 'Auditor' WHERE user_id = ?", id)
         })
         assertTrue(noGrants.roles.isEmpty())
         assertTrue(noGrants.permissions.isEmpty())
