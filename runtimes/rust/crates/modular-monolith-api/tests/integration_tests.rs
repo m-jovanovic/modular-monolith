@@ -2,6 +2,7 @@ mod fault_injection;
 mod first_admin;
 mod hardening;
 mod projection_order;
+mod snapshots;
 mod supplier_receiving;
 
 use std::collections::HashMap;
@@ -2136,6 +2137,52 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
 
 #[tokio::test]
 #[ignore = "needs APP_TEST_DATABASE_URL"]
+async fn demo_seeding_leaves_an_existing_catalog_alone() {
+    let db = TestDatabase::create("existing_catalog").await;
+    let mut cfg = default_test_config(db.url.clone());
+    cfg.seed_demo_data = false;
+    let app = build_app(cfg).await.unwrap();
+    for (slug, expected) in [("equipment", 1), ("compute-nodes", 2)] {
+        sqlx::query(
+            "INSERT INTO catalog.categories (id, slug, name, description, created_at_utc)
+             VALUES ($1, $2, $2, '', now())",
+        )
+        .bind(Uuid::now_v7())
+        .bind(slug)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+        app.catalog.seed_demo_catalog().await.unwrap();
+        let counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM catalog.categories), (SELECT COUNT(*) FROM catalog.products)",
+        )
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (expected, 0));
+    }
+    sqlx::query("DELETE FROM catalog.categories WHERE slug = 'equipment'")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO catalog.products (id, category_id, sku, name, description, unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc)
+         SELECT gen_random_uuid(), id, 'CUSTOM', 'Custom', '', 1, 'USD', 1, 'Draft', now(), now() FROM catalog.categories",
+    ).execute(&app.pool).await.unwrap();
+    app.catalog.seed_demo_catalog().await.unwrap();
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM catalog.categories), (SELECT COUNT(*) FROM catalog.products)",
+    )
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(counts, (1, 1));
+    app.shutdown().await;
+    app.pool.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn demo_seeding_resumes_with_concurrent_startup_and_reports_invalid_users() {
     use modular_monolith_modules::users::DemoUser;
 
@@ -2397,6 +2444,56 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     ReserveOrderStockHandler::handle(&app.inventory.db, &app.inventory.clock, reserve_cmd.clone())
         .await
         .expect("reserve outside tx");
+    // A missing line must prevent release and dispatch of the entire reservation.
+    let missing_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO inventory.stock_reservation_lines
+             (id, stock_reservation_id, product_id, sku, product_name, quantity)
+         SELECT $1, id, $2, 'MISSING-SKU', 'Missing', 1
+         FROM inventory.stock_reservations WHERE order_id = $3",
+    )
+    .bind(Uuid::now_v7())
+    .bind(missing_id)
+    .bind(direct_order_id)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    for result in [
+        ReleaseOrderStockHandler::handle(
+            &app.inventory.db,
+            &app.inventory.clock,
+            direct_order_id,
+            "ORD-DIRECT",
+        )
+        .await,
+        CommitDispatchedStockHandler::handle(
+            &app.inventory.db,
+            &app.inventory.clock,
+            direct_order_id,
+            "SHP-DIRECT",
+        )
+        .await,
+    ] {
+        assert_eq!(result.unwrap_err().code, "Inventory.MissingReservedStock");
+    }
+    let state: (String, i32, i64) = sqlx::query_as(
+        "SELECT status, (SELECT quantity_reserved FROM inventory.stock_items WHERE product_id = $2),
+         (SELECT COUNT(*) FROM inventory.stock_movements
+          WHERE product_id = $2 AND movement_type IN ('Released', 'Dispatched'))
+         FROM inventory.stock_reservations WHERE order_id = $1",
+    )
+    .bind(direct_order_id)
+    .bind(direct_prod_id)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(state, ("Reserved".into(), 2, 0));
+    sqlx::query("DELETE FROM inventory.stock_reservation_lines WHERE product_id = $1")
+        .bind(missing_id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+
     // Idempotent second reserve
     ReserveOrderStockHandler::handle(&app.inventory.db, &app.inventory.clock, reserve_cmd)
         .await

@@ -47,35 +47,18 @@ impl GetUsersHandler {
             filters.push("(CASE WHEN is_active THEN 'Active' ELSE 'Deactivated' END) = $5");
         }
         let filter = where_clause(&filters);
-        let total_count: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
-            "SELECT COUNT(*) FROM users.users {filter}"
-        )))
-        .bind(&search)
-        .bind(i64::from(page_size))
-        .bind(offset)
-        .bind(&role)
-        .bind(&status)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| AppError::failure("Users.QueryError", e.to_string()))?;
         let rows = sqlx::query(AssertSqlSafe(format!(
-            r#"SELECT
-            u.id,
-            u.email,
-            u.first_name,
-            u.last_name,
-            u.is_active,
-            u.created_at_utc,
-            ur.role_name
-        FROM (
-            SELECT id, email, first_name, last_name, is_active, created_at_utc
-            FROM users.users
-            {filter}
-            ORDER BY created_at_utc DESC, id DESC
-            LIMIT $2 OFFSET $3
-        ) u
-        LEFT JOIN users.user_roles ur ON ur.user_id = u.id
-        ORDER BY u.created_at_utc DESC, u.id DESC"#
+            r#"SELECT t.total_count, u.*, ur.role_name
+               FROM (SELECT COUNT(*) FROM users.users {filter}) t(total_count)
+               LEFT JOIN (
+                   SELECT id, email, first_name, last_name, is_active, created_at_utc
+                   FROM users.users
+                   {filter}
+                   ORDER BY created_at_utc DESC, id DESC
+                   LIMIT $2 OFFSET $3
+               ) u ON true
+               LEFT JOIN users.user_roles ur ON ur.user_id = u.id
+               ORDER BY u.created_at_utc DESC, u.id DESC"#
         )))
         .bind(&search)
         .bind(i64::from(page_size))
@@ -86,6 +69,11 @@ impl GetUsersHandler {
         .await
         .map_err(|e| AppError::failure("Users.QueryError", e.to_string()))?;
 
+        // The left join preserves the total when the page is past the last user.
+        let total_count = i32::try_from(rows[0].get::<i64, _>("total_count")).unwrap_or(i32::MAX);
+        if rows[0].get::<Option<Uuid>, _>("id").is_none() {
+            return Ok(PagedList::new(Vec::new(), page, page_size, total_count));
+        }
         // The outer ORDER BY keeps each user's role rows together.
         let out = rows
             .chunk_by(|a, b| a.get::<Uuid, _>("id") == b.get::<Uuid, _>("id"))
@@ -96,12 +84,7 @@ impl GetUsersHandler {
                 user
             })
             .collect();
-        Ok(PagedList::new(
-            out,
-            page,
-            page_size,
-            i32::try_from(total_count).unwrap_or(i32::MAX),
-        ))
+        Ok(PagedList::new(out, page, page_size, total_count))
     }
 }
 

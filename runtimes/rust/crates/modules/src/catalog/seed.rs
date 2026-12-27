@@ -1,4 +1,4 @@
-use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::domain::{AppError, AppResult};
 use rust_decimal::Decimal;
 
 use crate::catalog::features::create_category::{CreateCategoryCommand, CreateCategoryHandler};
@@ -93,6 +93,35 @@ impl CatalogModule {
     /// Seeds the demo B2B catalog. What is already there stays as it is, so the next start completes a
     /// seed that was interrupted.
     pub async fn seed_demo_catalog(&self) -> AppResult<()> {
+        // A partial seed contains exactly the first N demo categories, possibly renamed.
+        let existing = GetCategoriesHandler::handle(&self.pool).await?;
+        let Some(prefix) = DEMO_CATALOG.get(..existing.len()) else {
+            return Ok(());
+        };
+        if existing
+            .iter()
+            .any(|c| !prefix.iter().any(|d| d.0 == c.slug))
+        {
+            return Ok(());
+        }
+
+        if !existing.is_empty() {
+            let demo_skus: Vec<_> = prefix
+                .iter()
+                .flat_map(|d| d.3.iter().map(|p| p.0))
+                .collect();
+            let has_custom: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM catalog.products WHERE sku <> ALL ($1))",
+            )
+            .bind(&demo_skus)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| AppError::failure("Catalog.QueryError", e.to_string()))?;
+            if has_custom {
+                return Ok(());
+            }
+        }
+
         for &(slug, name, description, products) in DEMO_CATALOG {
             let cmd = CreateCategoryCommand {
                 slug: slug.into(),
