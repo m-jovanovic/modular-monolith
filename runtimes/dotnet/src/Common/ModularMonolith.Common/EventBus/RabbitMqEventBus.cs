@@ -158,8 +158,7 @@ public sealed class RabbitMqEventBus(
                 }
 
                 await EnsureConnectedAsync(stoppingToken);
-                await StartConsumersAsync(stoppingToken);
-                return;
+                break;
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
@@ -168,33 +167,53 @@ public sealed class RabbitMqEventBus(
                 await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
             }
         }
+
+        await Task.WhenAll(subscriptions.All.Select(subscription => ConsumeAsync(subscription, stoppingToken)));
     }
 
-    private async Task StartConsumersAsync(CancellationToken stoppingToken)
+    private async Task ConsumeAsync(EventBusSubscription subscription, CancellationToken stoppingToken)
     {
-        // One channel per subscription: the broker hands it up to ConsumerConcurrency unacked deliveries and the
-        // client runs that many handlers at the same time. Each delivery is acked once its own handler committed.
         ushort concurrency = (ushort)Math.Min(options.Value.EffectiveConsumerConcurrency, ushort.MaxValue);
-        foreach (EventBusSubscription subscription in subscriptions.All)
+        bool retry = false;
+        while (!stoppingToken.IsCancellationRequested)
         {
-            IChannel channel = await _connection!.CreateChannelAsync(
-                new CreateChannelOptions(
-                    publisherConfirmationsEnabled: false,
-                    publisherConfirmationTrackingEnabled: false,
-                    consumerDispatchConcurrency: concurrency),
-                stoppingToken);
-            await channel.BasicQosAsync(0, concurrency, global: false, stoppingToken);
+            try
+            {
+                await using IChannel channel = await _connection!.CreateChannelAsync(
+                    new CreateChannelOptions(
+                        publisherConfirmationsEnabled: false,
+                        publisherConfirmationTrackingEnabled: false,
+                        consumerDispatchConcurrency: concurrency),
+                    stoppingToken);
+                if (retry)
+                {
+                    await DeclareSubscriptionAsync(channel, subscription, stoppingToken);
+                }
 
-            AsyncEventingBasicConsumer consumer = new(channel);
-            consumer.ReceivedAsync += (_, delivery) => HandleDeliveryAsync(channel, subscription, delivery, stoppingToken);
-            await channel.BasicConsumeAsync(subscription.Name, autoAck: false, consumer, stoppingToken);
+                await channel.BasicQosAsync(0, concurrency, global: false, stoppingToken);
+                TaskCompletionSource cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                AsyncEventingBasicConsumer consumer = new(channel);
+                consumer.ReceivedAsync += (_, delivery) => HandleDeliveryAsync(channel, subscription, delivery, stoppingToken);
+                // A server-side basic.cancel can leave the connection open, so connection recovery never runs.
+                consumer.UnregisteredAsync += (_, _) =>
+                {
+                    cancelled.TrySetResult();
+                    return Task.CompletedTask;
+                };
+                await channel.BasicConsumeAsync(subscription.Name, autoAck: false, consumer, stoppingToken);
+                logger.LogInformation("RabbitMQ consuming {SubscriptionName} with concurrency {ConsumerConcurrency}.",
+                    subscription.Name, concurrency);
+                await cancelled.Task.WaitAsync(stoppingToken);
+                logger.LogWarning("RabbitMQ cancelled {SubscriptionName}. Resubscribing in 2s.", subscription.Name);
+            }
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "RabbitMQ subscription {SubscriptionName} failed. Retrying in 2s.", subscription.Name);
+            }
+
+            retry = true;
+            await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
         }
-
-        logger.LogInformation(
-            "RabbitMQ event bus consuming {SubscriptionCount} subscriptions on exchange {Exchange}, {ConsumerConcurrency} consumer(s) each.",
-            subscriptions.All.Length,
-            _options.Exchange,
-            concurrency);
     }
 
     public override async Task StopAsync(CancellationToken cancellationToken)
@@ -406,17 +425,22 @@ public sealed class RabbitMqEventBus(
 
         foreach (EventBusSubscription subscription in subscriptions.All)
         {
-            string deadLetterQueue = DeadLetterQueue(subscription.Name);
-            await channel.QueueDeclareAsync(deadLetterQueue, durable: true, exclusive: false, autoDelete: false, cancellationToken: cancellationToken);
-            await channel.QueueBindAsync(deadLetterQueue, DeadLetterExchange, subscription.Name, cancellationToken: cancellationToken);
-
-            Dictionary<string, object?> arguments = new()
-            {
-                ["x-dead-letter-exchange"] = DeadLetterExchange,
-                ["x-dead-letter-routing-key"] = subscription.Name
-            };
-            await channel.QueueDeclareAsync(subscription.Name, durable: true, exclusive: false, autoDelete: false, arguments, cancellationToken: cancellationToken);
-            await channel.QueueBindAsync(subscription.Name, _options.Exchange, subscription.TopicName, cancellationToken: cancellationToken);
+            await DeclareSubscriptionAsync(channel, subscription, cancellationToken);
         }
+    }
+
+    private async Task DeclareSubscriptionAsync(IChannel channel, EventBusSubscription subscription, CancellationToken cancellationToken)
+    {
+        string deadLetterQueue = DeadLetterQueue(subscription.Name);
+        await channel.QueueDeclareAsync(deadLetterQueue, durable: true, exclusive: false, autoDelete: false, cancellationToken: cancellationToken);
+        await channel.QueueBindAsync(deadLetterQueue, DeadLetterExchange, subscription.Name, cancellationToken: cancellationToken);
+
+        Dictionary<string, object?> arguments = new()
+        {
+            ["x-dead-letter-exchange"] = DeadLetterExchange,
+            ["x-dead-letter-routing-key"] = subscription.Name
+        };
+        await channel.QueueDeclareAsync(subscription.Name, durable: true, exclusive: false, autoDelete: false, arguments, cancellationToken: cancellationToken);
+        await channel.QueueBindAsync(subscription.Name, _options.Exchange, subscription.TopicName, cancellationToken: cancellationToken);
     }
 }
