@@ -220,8 +220,9 @@ class UsersUseCaseTests {
         assertContains(changed.permissions, "catalog:modify")
 
         val noGrants = value(duringVerification {
-            database.execute("INSERT INTO users.roles (name) VALUES ('Auditor')")
-            database.execute("UPDATE users.user_roles SET role_name = 'Auditor' WHERE user_id = ?", id)
+            // A custom role is a single name, even if one part happens to match a built-in role.
+            database.execute("INSERT INTO users.roles (name) VALUES ('Auditor,Admin')")
+            database.execute("UPDATE users.user_roles SET role_name = 'Auditor,Admin' WHERE user_id = ?", id)
         })
         assertTrue(noGrants.roles.isEmpty())
         assertTrue(noGrants.permissions.isEmpty())

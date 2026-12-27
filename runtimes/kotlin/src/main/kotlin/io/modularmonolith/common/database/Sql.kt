@@ -25,6 +25,15 @@ class Row(private val result: ResultSet) {
 
     fun stringOrNull(column: String): String? = result.getString(column)
 
+    fun strings(column: String): List<String> {
+        val values = required(column, result.getArray(column))
+        try {
+            return (values.array as Array<*>).map { it as String }
+        } finally {
+            values.free()
+        }
+    }
+
     fun int(column: String): Int = required(column, result.getInt(column).takeUnless { result.wasNull() })
 
     fun long(column: String): Long = required(column, longOrNull(column))
