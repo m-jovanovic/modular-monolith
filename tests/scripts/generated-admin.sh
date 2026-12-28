@@ -28,7 +28,7 @@ case "$runtime" in
   *) echo "Unknown runtime $runtime" >&2; exit 1 ;;
 esac
 
-export PORT=8080 ASPNETCORE_HTTP_PORTS=8080 ASPNETCORE_ENVIRONMENT=Development
+export PORT="$4" ASPNETCORE_HTTP_PORTS="$4" ASPNETCORE_ENVIRONMENT=Development
 export DATABASE_URL="postgres://modular_monolith:modular_monolith_ci@localhost:5432/$db"
 export ConnectionStrings__Database="Host=localhost;Database=$db;Username=modular_monolith;Password=modular_monolith_ci"
 export Database__ApplyMigrationsOnStartup=true Database__SeedDemoData=false EventBus__Transport=InMemory

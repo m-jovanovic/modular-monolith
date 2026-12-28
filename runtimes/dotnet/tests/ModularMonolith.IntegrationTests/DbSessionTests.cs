@@ -1,22 +1,21 @@
 using ModularMonolith.Common.Database;
 using ModularMonolith.Common.Domain;
 using Npgsql;
-using Testcontainers.PostgreSql;
 using Xunit;
 
 namespace ModularMonolith.IntegrationTests;
 
 /// <summary>Queued writes keep the promises of a transaction: in order, all or nothing, and committed once it returns.</summary>
-public sealed class DbSessionTests : IAsyncLifetime
+public sealed class DbSessionTests : IAsyncLifetime, IAsyncDisposable
 {
     private const string Insert = "INSERT INTO notes (id, body, noted_at_utc) VALUES (@Id, @Body, @NotedAtUtc)";
     private const string Count = "SELECT COUNT(*)::int FROM notes";
 
-    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:18-alpine")
-        .WithCommand("-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off")
-        .Build();
+    private readonly IsolatedPostgres _postgres = new();
 
     private NpgsqlDataSource _dataSource = null!;
+
+    ValueTask IAsyncDisposable.DisposeAsync() => new(DisposeAsync());
 
     public async Task InitializeAsync()
     {

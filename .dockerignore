@@ -23,6 +23,8 @@ runtimes/kotlin/build
 docs/
 tests/
 runtimes/dotnet/tests/
+# Rust integration tests are run from the checkout, outside the application image.
+runtimes/rust/crates/*/tests/
 cli/
 .agents/
 .claude/

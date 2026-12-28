@@ -1,0 +1,15 @@
+name: Set up Kotlin
+description: Keep the Gradle action download off runners that do not use Kotlin.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v6
+      with:
+        distribution: "temurin"
+        java-version: "27"
+
+    - uses: gradle/actions/setup-gradle@v6
+      with:
+        gradle-version: "9.8.1"
+        # Share compilation across builds of a branch. The test task always executes.
+        cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork }}

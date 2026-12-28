@@ -129,7 +129,12 @@ if [ "$HAS_LOCAL_GRADLE" = true ]; then
         STARTED_PG=true
     fi
 
-    (cd "$SCRIPT_DIR" && gradle --no-daemon testClasses)
+    # On an ephemeral CI runner, reuse the warm JVM once the services are ready.
+    GRADLE_MODE=--no-daemon
+    if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+        GRADLE_MODE=--daemon
+    fi
+    (cd "$SCRIPT_DIR" && gradle "$GRADLE_MODE" testClasses)
 
     if [ -n "$PG_START_PID" ]; then
         wait "$PG_START_PID"
@@ -145,7 +150,7 @@ if [ "$HAS_LOCAL_GRADLE" = true ]; then
         RMQ_PORT="$(docker port "$RMQ_CONTAINER" 5672/tcp | head -n 1 | awk -F: '{print $NF}')"
         export APP_TEST_RABBITMQ_URL="amqp://guest:guest@127.0.0.1:${RMQ_PORT}/"
     fi
-    (cd "$SCRIPT_DIR" && gradle --no-daemon test --rerun check koverVerify)
+    (cd "$SCRIPT_DIR" && gradle "$GRADLE_MODE" test --rerun check koverVerify)
 else
     echo "Local 'gradle' not found; executing inside Docker (gradle:9.8.1-jdk27) with ${GRADLE_CACHE}..."
     RMQ_URL="${APP_TEST_RABBITMQ_URL:-}"
