@@ -651,6 +651,7 @@ impl<'a> FaultWorkload<'a> {
             !self.strict
                 || !(user_id.is_empty()
                     || product_id.is_empty()
+                    || draft_id.is_empty()
                     || shipped_order_id.is_empty()
                     || cancelled_order_id.is_empty()
                     || purchase_order_id.is_empty()
