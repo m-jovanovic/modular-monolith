@@ -7,7 +7,7 @@ import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { assertMigrationOrder, type SchemaMigration } from "../src/common/migration.js";
 import * as ts from "typescript/ast";
-import { API, ModuleKind, SymbolFlags } from "typescript/sync";
+import { API, type Checker, ModuleKind, SymbolFlags } from "typescript/sync";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(THIS_DIR, "..");
@@ -102,7 +102,6 @@ interface ParsedSource {
   readonly rawImports: readonly string[];
   readonly resolvedInternalImports: readonly string[];
   readonly stringLiterals: readonly string[];
-  readonly routes: boolean;
 }
 
 function resolveInternalImport(root: string, importerAbsPath: string, specifier: string): string | null {
@@ -136,12 +135,10 @@ function resolveInternalImport(root: string, importerAbsPath: string, specifier:
 function scanTypeScriptSource(api: API, fileName: string, content: string): {
   readonly rawImports: readonly string[];
   readonly stringLiterals: readonly string[];
-  readonly routes: boolean;
 } {
   using parsed = api.createSourceFile(fileName, content);
   const rawImports: string[] = [];
   const stringLiterals: string[] = [];
-  let routes = false;
 
   // Keep the text around interpolations together.
   const templateText = (node: ts.TemplateExpression): string =>
@@ -164,10 +161,6 @@ function scanTypeScriptSource(api: API, fileName: string, content: string): {
       addImport(node.expression);
     } else if (ts.isCallExpression(node)) {
       const target = node.expression;
-      if (ts.isPropertyAccessExpression(target) && /^(get|post|put|patch|delete|all|on|route)$/.test(target.name.text)) {
-        const arg = node.arguments[target.name.text === "on" ? 1 : 0];
-        if (arg && node.arguments.length >= 2 && (!ts.isStringLiteral(arg) || arg.text.startsWith("/"))) routes = true;
-      }
       if (target.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(target) && target.text === "require")) {
         addImport(node.arguments[0]);
       }
@@ -183,7 +176,7 @@ function scanTypeScriptSource(api: API, fileName: string, content: string): {
   }
 
   visit(parsed.sourceFile);
-  return { rawImports, stringLiterals, routes };
+  return { rawImports, stringLiterals };
 }
 
 function parseAllSrcFiles(root: string): readonly ParsedSource[] {
@@ -191,7 +184,7 @@ function parseAllSrcFiles(root: string): readonly ParsedSource[] {
   const tsFiles = collectTsFiles(path.join(root, "src"));
   return tsFiles.map((absPath) => {
     const content = fs.readFileSync(absPath, "utf8");
-    const { rawImports, stringLiterals, routes } = scanTypeScriptSource(api, absPath, content);
+    const { rawImports, stringLiterals } = scanTypeScriptSource(api, absPath, content);
 
     const resolvedInternalImports = rawImports
       .map((spec) => resolveInternalImport(root, absPath, spec))
@@ -203,7 +196,6 @@ function parseAllSrcFiles(root: string): readonly ParsedSource[] {
       rawImports,
       resolvedInternalImports,
       stringLiterals,
-      routes,
     };
   });
 }
@@ -262,8 +254,10 @@ function isolationViolations(files: readonly ParsedSource[], mod: ModuleDescript
   return violations;
 }
 
-const SQL_STATEMENT =
-  /(?<!\.)\b(?:SELECT\b[\s\S]*\bFROM\b|(?:INSERT|MERGE)\s+INTO\s|TRUNCATE\s|UPDATE\b[\s\S]*\bSET\b|DELETE\s+FROM\s|CREATE\s+TABLE\s)/i;
+const RELATION_DDL = String.raw`(?:CREATE(?:\s+OR\s+REPLACE)?|ALTER|DROP|LOCK)\s+(?:(?:UNLOGGED|TEMP(?:ORARY)?|MATERIALIZED)\s+)?(?:TABLE|VIEW|SEQUENCE)`;
+const SQL_STATEMENT = new RegExp(
+  String.raw`(?<!\.)\b(?:SELECT\b[\s\S]*\bFROM\b|(?:INSERT|MERGE)\s+INTO\s|TRUNCATE\s|UPDATE\b[\s\S]*\bSET\b|DELETE\s+FROM\s|${RELATION_DDL}\s)`, "i",
+);
 
 const IDENT = `(?:"[^"]+"|[a-zA-Z_]\\w*)`;
 const sqlRegex = (pattern: string, flags = "gi"): RegExp => new RegExp(pattern.replaceAll("IDENT", IDENT), flags);
@@ -282,7 +276,7 @@ const SOURCE = sqlRegex(
   String.raw`(?:,|\b(?:FROM|JOIN|USING)\b)\s*(?:(?:ONLY|LATERAL)\s+)?(IDENT)(?:\s*\.\s*(IDENT))?(\s*\[\])?`,
 );
 const TARGET = sqlRegex(
-  String.raw`(\b(?:FOR|KEY|DO|ON)\s+)?\b(?:INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:(?:CREATE|ALTER|DROP|LOCK)\s+(?:TABLE|VIEW|SEQUENCE)|(?:ALTER|DROP)\s+INDEX)(?:\s+IF(?:\s+NOT)?\s+EXISTS)?(?:\s+ONLY)?|INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?IDENT\s+ON)\s+(?:ONLY\s+)?(IDENT)(?:\s*\.\s*(IDENT))?`,
+  String.raw`(\b(?:FOR|KEY|DO|ON)\s+)?\b(?:INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:${RELATION_DDL}|(?:ALTER|DROP)\s+INDEX)(?:\s+IF(?:\s+NOT)?\s+EXISTS)?(?:\s+ONLY)?|INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?IDENT\s+ON)\s+(?:ONLY\s+)?(IDENT)(?:\s*\.\s*(IDENT))?`,
 );
 const NOT_A_TABLE = /^(?:SET|ON|OR|OF|ONLY|LATERAL)$/i;
 
@@ -388,19 +382,40 @@ function scanSql(
   return { statements, violations };
 }
 
-function serviceInterfaces(root: string, files: readonly ParsedSource[]): string[] {
+function registersRoute(call: ts.CallExpression, checker: Checker): boolean {
+  const target = call.expression;
+  if (!ts.isPropertyAccessExpression(target) || !/^(get|post|put|patch|delete|all|on|route)$/.test(target.name.text)) return false;
+
+  // Resolve the method, so computed Hono paths count but calls such as Reflect.get(record, key) do not.
+  const method = checker.getSymbolAtLocation(target.name);
+  if (method) return method.getParent()?.name === "Hono";
+
+  // Untyped routers still expose literal routes.
+  const path = call.arguments[target.name.text === "on" ? 1 : 0];
+  if (!path || call.arguments.length < 2) return false;
+  const prefix = ts.isTemplateExpression(path) ? path.head.text
+    : ts.isStringLiteral(path) || ts.isNoSubstitutionTemplateLiteral(path) ? path.text : "";
+  return prefix.startsWith("/") || prefix.startsWith("*");
+}
+
+function semanticViolations(root: string, files: readonly ParsedSource[]) {
   using api = new API();
   using snapshot = api.createSnapshot({
     createPrograms: [{ rootFiles: files.map((f) => f.absPath), compilerOptions: { module: ModuleKind.NodeNext } }],
   });
   const program = snapshot.operation.createdPrograms[0];
   const checker = snapshot.getProject(program.id)!.checker;
-  const violations: string[] = [];
+  const services: string[] = [];
+  const routes: string[] = [];
   for (const file of files) {
     const owner = moduleOf(file.relPath);
-    if (owner?.area !== "features" && owner?.area !== "database") continue;
+    if (!owner) continue;
+    const implementation = owner.area === "features" || owner.area === "database";
     const visit = (node: ts.Node): void => {
-      if (ts.isHeritageClause(node) && node.token === ts.SyntaxKind.ImplementsKeyword) {
+      if (owner.area !== "features" && ts.isCallExpression(node) && registersRoute(node, checker)) {
+        routes.push(file.relPath);
+      }
+      if (implementation && ts.isHeritageClause(node) && node.token === ts.SyntaxKind.ImplementsKeyword) {
         for (const type of node.types) {
           const symbol = checker.getSymbolAtLocation(ts.isTypeReferenceNode(type) ? type.typeName : type.expression);
           if (!symbol) continue;
@@ -409,7 +424,7 @@ function serviceInterfaces(root: string, files: readonly ParsedSource[]): string
             const declaration = handle.resolve();
             if (!declaration || !ts.isInterfaceDeclaration(declaration)) continue;
             const area = moduleOf(normalizeRelPath(root, declaration.getSourceFile().fileName))?.area;
-            if (area === "features" || area === "database") violations.push(file.relPath + " implements " + binding.name);
+            if (area === "features" || area === "database") services.push(file.relPath + " implements " + binding.name);
           }
         }
       }
@@ -417,7 +432,7 @@ function serviceInterfaces(root: string, files: readonly ParsedSource[]): string
     };
     visit(program.getSourceFile(file.absPath)!);
   }
-  return violations;
+  return { services, routes };
 }
 
 describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
@@ -553,18 +568,14 @@ describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
     });
   }
 
+  const violations = semanticViolations(PROJECT_ROOT, ALL_PARSED);
+
   it("No Service Interfaces: features/ and database/ declare no interfaces that their own classes implement", () => {
-    assert.deepEqual(serviceInterfaces(PROJECT_ROOT, ALL_PARSED), []);
+    assert.deepEqual(violations.services, []);
   });
 
   it("Endpoints live next to their handlers: only features/ registers HTTP routes", () => {
-    for (const file of ALL_PARSED) {
-      const owner = moduleOf(file.relPath);
-      if (!owner || owner.area === "features") {
-        continue;
-      }
-      assert.ok(!file.routes, `${file.relPath} registers HTTP routes. Endpoints belong in features/.`);
-    }
+    assert.deepEqual(violations.routes, [], "HTTP routes belong in features/. Move the registrations from " + violations.routes.join(", "));
   });
 
   it("SQL lives only in a module's database/ or features/ folders", () => {
@@ -668,6 +679,9 @@ describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
       ["WITH recent AS (SELECT id FROM users.users) SELECT * FROM recent; SELECT * FROM recent", ["users.users", "recent"]],
       ["ALTER TABLE IF EXISTS ONLY billing.accounts DROP COLUMN note;", ["billing.accounts"]],
       ['CREATE TABLE public."notes" (id uuid);', ["public.notes"]],
+      ["CREATE UNLOGGED TABLE orders.audit_log (id int);", ["orders.audit_log"]],
+      ['CREATE OR REPLACE VIEW "Orders".active AS SELECT 1;', ["Orders.active"]],
+      ["CREATE MATERIALIZED VIEW orders.totals AS SELECT * FROM users.users;", ["orders.totals", "users.users"]],
       ["CREATE TABLE users.notes (id uuid REFERENCES accounts (id));", ["users.notes", "accounts"]],
       ["CREATE INDEX ix_note ON accounts (note);", ["accounts"]],
       ["DROP INDEX IF EXISTS ix_note;", ["ix_note"]],
@@ -731,13 +745,25 @@ describe("Unregistered modules are under every rule", () => {
       'import type { Service } from "../contracts/service.js";',
       'class Example implements Service, Local<number> {}',
     ].join("\n"));
-    assert.deepEqual(serviceInterfaces(root, parseAllSrcFiles(root)), ["src/modules/purchase_orders/features/use.ts implements Service"]);
+    assert.deepEqual(semanticViolations(root, parseAllSrcFiles(root)).services, ["src/modules/purchase_orders/features/use.ts implements Service"]);
   });
 
   it("detects actual route registrations independently of the receiver name", () => {
-    using api = new API();
-    assert.ok(scanTypeScriptSource(api, "route.ts", 'http.post("/route", fn)').routes);
-    assert.ok(!scanTypeScriptSource(api, "map.ts", '// router.post("/ignored", fn)\nlookup.get(key)').routes);
+    const root = newRoot();
+    write(root, "purchase_orders/index.ts", 'http.post("/route", fn)');
+    write(root, "purchase_orders/contracts/index.ts", 'router.get("*", handler)');
+    write(root, "purchase_orders/domain/index.ts", '// router.post("/ignored", fn)\nlookup.get(key); Reflect.get(record, key);');
+    write(root, "purchase_orders/database/routes.ts", [
+      "declare class Hono { get(path: string, handler: Function): void }",
+      "const renamed = new Hono();",
+      "renamed.get(path, handler);",
+    ].join("\n"));
+    const { routes } = semanticViolations(root, parseAllSrcFiles(root));
+    assert.deepEqual(routes.sort(), [
+      "src/modules/purchase_orders/contracts/index.ts",
+      "src/modules/purchase_orders/database/routes.ts",
+      "src/modules/purchase_orders/index.ts",
+    ]);
   });
 
   it("passes a clean module", () => {

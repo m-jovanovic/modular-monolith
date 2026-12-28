@@ -1629,6 +1629,27 @@ class DomainInvariantsTests(unittest.TestCase):
 
 
 class ApplicationErrorBranchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_get_missing_user_returns_users_not_found(self) -> None:
+        from modular_monolith.modules.users.features.get_user import GetUserQueryHandler
+
+        result = await GetUserQueryHandler(_EmptyDbExecutor()).handle(uuid4())
+        self.assertEqual("Users.NotFound", result.error.code)
+
+    async def test_create_product_with_missing_category_returns_category_not_found(self) -> None:
+        from unittest.mock import MagicMock
+
+        from modular_monolith.modules.catalog.database.catalog_db import CatalogDb
+        from modular_monolith.modules.catalog.features.create_product import (
+            CreateProductCommand,
+            CreateProductCommandHandler,
+        )
+
+        db = MagicMock(spec=CatalogDb)
+        db.category_exists.return_value = False
+        command = CreateProductCommand(uuid4(), "SKU-1", "Widget", "", Decimal("10"), "USD", 100, False)
+        result = await CreateProductCommandHandler(utc_now, db).handle(command)
+        self.assertEqual("Catalog.CategoryNotFound", result.error.code)
+
     async def test_integration_and_domain_event_handlers_raise_modular_monolith_exception_on_failure(self) -> None:
         now = utc_now()
         err = Error.failure("Test.Boom", "Simulated failure")
