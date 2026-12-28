@@ -411,11 +411,11 @@ describe('overview totals', () => {
     expect(units('Available')).toHaveTextContent('–');
     down = false;
     click('Retry');
-    await waitFor(() => expect(units('Available')).toHaveTextContent('5,000'));
-    expect(screen.getByText('7,500')).toBeVisible();
-    expect(units('Reserved')).toHaveTextContent('2,500');
-    expect(units('On order')).toHaveTextContent('34,000');
-    expect(screen.getByRole('link', { name: /Awaiting receipt\s*1,200/ })).toBeVisible();
+    await waitFor(() => expect(units('Available')?.textContent).toContain((5000).toLocaleString()));
+    expect(screen.getByText((7500).toLocaleString(), { normalizer: text => text })).toBeVisible();
+    expect(units('Reserved')?.textContent).toContain((2500).toLocaleString());
+    expect(units('On order')?.textContent).toContain((34000).toLocaleString());
+    expect(screen.getByRole('link', { name: name => name.replace(/\s/g, '') === 'Awaitingreceipt' + (1200).toLocaleString().replace(/\s/g, '') })).toBeVisible();
     expect(requests.mock.calls.some(([url]) => String(url).includes('/purchase-orders?'))).toBe(
       false
     );

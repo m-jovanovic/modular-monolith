@@ -255,7 +255,10 @@ describe('api client', () => {
   describe('OIDC / Keycloak authentication helpers', () => {
     it('maps application roles to RBAC permissions and ignores unknown roles', () => {
       expect(permissionsForRoles(['Admin'])).toContain('catalog:modify');
-      expect(permissionsForRoles(['WarehouseOperator', 'UnknownRole'])).toContain('shipments:manage');
+      const warehouse = permissionsForRoles(['WarehouseOperator']);
+      expect(warehouse).toContain('shipments:manage');
+      expect(permissionsForRoles(['UnknownRole'])).toEqual([]);
+      expect(permissionsForRoles(['WarehouseOperator', 'UnknownRole'])).toEqual(warehouse);
       expect(permissionsForRoles(['Customer'])).toContain('orders:create');
       expect(permissionsForRoles(['Customer'])).not.toContain('inventory:read');
       expect(permissionsForRoles(['Admin'])).toContain('system:manage');
