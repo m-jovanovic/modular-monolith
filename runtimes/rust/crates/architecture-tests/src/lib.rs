@@ -10,6 +10,7 @@ mod tests {
     use std::sync::LazyLock;
 
     use regex::{Captures, Regex};
+    use syn::visit::Visit;
 
     /// A bounded context found on disk: its folder under `crates/modules/src` and the PostgreSQL schema it
     /// declares as `SCHEMA`. Nothing registers a module here, so a new folder is under every rule at once.
@@ -822,28 +823,72 @@ mod tests {
     }
 
     fn missing_endpoint_handler(source: &str) -> Option<String> {
-        static ENDPOINT: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"\basync\s+fn\s+(\w+)\s*\([^{};]*?:\s*(?:axum::extract::)?State\s*<")
-                .unwrap()
-        });
-        static HANDLER: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"\bpub\s+struct\s+\w+Handler\b").unwrap());
-        let code = code_only(source);
-        let endpoint = ENDPOINT.captures(&code)?;
-        (!HANDLER.is_match(&code)).then(|| endpoint[1].to_string())
+        #[derive(Default)]
+        struct HandlerCalls(Vec<syn::Ident>);
+
+        impl<'ast> Visit<'ast> for HandlerCalls {
+            fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+                if let syn::Expr::Path(path) = call.func.as_ref() {
+                    let mut segments = path.path.segments.iter().rev();
+                    if let (Some(method), Some(owner)) = (segments.next(), segments.next()) {
+                        if method.ident == "handle" && owner.ident.to_string().ends_with("Handler")
+                        {
+                            self.0.push(owner.ident.clone());
+                        }
+                    }
+                }
+                syn::visit::visit_expr_call(self, call);
+            }
+        }
+
+        let file = syn::parse_file(source).expect("parse feature");
+        let declared: HashSet<_> = file
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                syn::Item::Struct(decl) if matches!(decl.vis, syn::Visibility::Public(_)) => {
+                    Some(&decl.ident)
+                }
+                _ => None,
+            })
+            .collect();
+        for item in &file.items {
+            let syn::Item::Fn(endpoint) = item else {
+                continue;
+            };
+            let uses_state = endpoint.sig.inputs.iter().any(|arg| {
+                matches!(arg, syn::FnArg::Typed(arg)
+                    if matches!(arg.ty.as_ref(), syn::Type::Path(ty)
+                        if ty.path.segments.last().is_some_and(|seg| seg.ident == "State")))
+            });
+            if endpoint.sig.asyncness.is_none() || !uses_state {
+                continue;
+            }
+            let mut calls = HandlerCalls::default();
+            calls.visit_block(&endpoint.block);
+            if calls.0.is_empty() || calls.0.iter().any(|name| !declared.contains(name)) {
+                return Some(endpoint.sig.ident.to_string());
+            }
+        }
+        None
     }
 
     #[test]
-    fn endpoint_check_uses_the_extractor_type_and_ignores_comments() {
-        let endpoint = "pub(crate) async fn show(id: Id, State(other): State<Arc<App>>) {}";
-        assert_eq!(
-            missing_endpoint_handler(&format!("{endpoint} // pub struct ShowHandler")).as_deref(),
-            Some("show")
-        );
+    fn endpoints_must_call_handlers_declared_in_the_same_file() {
+        let endpoint = "pub(crate) async fn show(id: Id, State(other): State<Arc<App>>) { ShowHandler::handle(id).await }";
+        for unrelated in ["// pub struct ShowHandler", "pub struct OtherHandler;"] {
+            assert_eq!(
+                missing_endpoint_handler(&format!("{endpoint} {unrelated}")).as_deref(),
+                Some("show")
+            );
+        }
         assert_eq!(missing_endpoint_handler(&format!("/* {endpoint} */")), None);
+        let valid = format!("{endpoint} pub struct ShowHandler;");
+        assert_eq!(missing_endpoint_handler(&valid), None);
+        let second = "async fn hide(_: axum::extract::State<App>) { /* ShowHandler::handle() */ }";
         assert_eq!(
-            missing_endpoint_handler(&format!("{endpoint} pub struct ShowHandler;")),
-            None
+            missing_endpoint_handler(&format!("{valid} {second}")).as_deref(),
+            Some("hide")
         );
     }
 
@@ -1096,18 +1141,48 @@ mod tests {
     }
 
     /// The files listed as `("name.sql", include_str!("name.sql"))` in a module's `migrations.rs`.
+    /// Parse the actual slice so nested comments and examples outside the list cannot register a file.
     fn listed_migrations(source: &str) -> Vec<String> {
-        let comment = Regex::new(r"(?s)//[^\n]*|/\*.*?\*/").expect("comment regex");
-        let entry = Regex::new(r#"\(\s*"([^"]+)"\s*,\s*include_str!\(\s*"([^"]+)"\s*\)\s*,?\s*\)"#)
-            .expect("entry regex");
-        entry
-            .captures_iter(&comment.replace_all(source, ""))
-            .map(|cap| {
+        let file = syn::parse_file(source).expect("parse migrations.rs");
+        let Some(list) = file.items.iter().find_map(|item| match item {
+            syn::Item::Const(c) if c.ident == "MIGRATIONS" => Some(c.expr.as_ref()),
+            _ => None,
+        }) else {
+            return Vec::new();
+        };
+        let syn::Expr::Reference(slice) = list else {
+            panic!("expected MIGRATIONS = &[...]")
+        };
+        let syn::Expr::Array(entries) = slice.expr.as_ref() else {
+            panic!("expected MIGRATIONS = &[...]")
+        };
+        entries
+            .elems
+            .iter()
+            .map(|entry| {
+                let syn::Expr::Tuple(pair) = entry else {
+                    panic!("expected migration tuple")
+                };
+                let mut parts = pair.elems.iter();
+                let (Some(syn::Expr::Lit(name)), Some(syn::Expr::Macro(include))) =
+                    (parts.next(), parts.next())
+                else {
+                    panic!("expected migration filename and include_str!")
+                };
+                let syn::Lit::Str(name) = &name.lit else {
+                    panic!("expected migration filename")
+                };
+                assert!(include.mac.path.is_ident("include_str"));
+                let path = include
+                    .mac
+                    .parse_body::<syn::LitStr>()
+                    .expect("expected include_str! path");
                 assert_eq!(
-                    &cap[1], &cap[2],
+                    name.value(),
+                    path.value(),
                     "a migration is listed under another file's name"
                 );
-                cap[1].to_string()
+                name.value()
             })
             .collect()
     }
@@ -1195,10 +1270,11 @@ mod tests {
             |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
         let source = r#"
             /// `("0002_example.sql", include_str!("0002_example.sql")),`
-            /* disabled
-                ("0004_inactive.sql", include_str!("0004_inactive.sql")),
-            */
             const MIGRATIONS: &[MigrationFile] = &[
+                /* ("0005_disabled.sql", include_str!("0005_disabled.sql")), */
+                /* disabled /* previous rollout */
+                    ("0004_inactive.sql", include_str!("0004_inactive.sql")),
+                */
                 ("0002_a.sql", include_str!("0002_a.sql")),
                 ("0003_b.sql", include_str!("0003_b.sql")),
             ];"#;
