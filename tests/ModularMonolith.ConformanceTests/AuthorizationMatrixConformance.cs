@@ -31,18 +31,18 @@ public sealed partial class PolyglotRuntimeConformanceTests
     };
 
     /// <summary>(method, path, required permission or null for public, JSON body or null).</summary>
-    private static IReadOnlyList<(HttpMethod Method, string Path, string? Permission, object? Body)> RouteMatrix()
+    private static IReadOnlyList<(HttpMethod Method, string Path, string? Permission, object? Body)> RouteMatrix(
+        string id, string subscription, string module)
     {
-        string id = Guid.NewGuid().ToString();
         return
         [
             (HttpMethod.Get, "/api/system/architecture", null, null),
             (HttpMethod.Get, "/api/system/demo-personas", null, null),
             (HttpMethod.Get, "/api/system/event-bus/dead-letters", "system:read", null),
             (HttpMethod.Post, $"/api/system/event-bus/dead-letters/{id}/replay", "system:manage", null),
-            (HttpMethod.Post, "/api/system/event-bus/subscriptions/orders.unknown/redrive", "system:manage", null),
+            (HttpMethod.Post, $"/api/system/event-bus/subscriptions/{subscription}/redrive", "system:manage", null),
             (HttpMethod.Get, "/api/system/outbox/failed", "system:read", null),
-            (HttpMethod.Post, $"/api/system/outbox/Orders/{id}/retry", "system:manage", null),
+            (HttpMethod.Post, $"/api/system/outbox/{module}/{id}/retry", "system:manage", null),
 
             (HttpMethod.Post, "/api/users/register", null, new { email = "", password = "", firstName = "", lastName = "" }),
             (HttpMethod.Post, "/api/users/login", null, new { email = "", password = "" }),
@@ -100,7 +100,8 @@ public sealed partial class PolyglotRuntimeConformanceTests
     {
         Dictionary<string, HttpClient> callers = await seeded.CallersAsync(anonClient);
         List<string> mismatches = [];
-        foreach ((HttpMethod method, string path, string? permission, object? body) in RouteMatrix())
+        foreach ((HttpMethod method, string path, string? permission, object? body) in
+            RouteMatrix(Guid.NewGuid().ToString(), "orders.unknown", "Orders"))
         {
             foreach ((string role, HttpClient client) in callers)
             {

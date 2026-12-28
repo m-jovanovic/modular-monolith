@@ -101,6 +101,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
         Assert.Equal(products.Count(p => p.GetProperty("categoryId").GetString() == categoryId), byCategory.GetProperty("totalCount").GetInt32());
 
         JsonElement active = await GetJsonAsync(runtime, anonClient, "/api/catalog/products?status=Active&pageSize=100");
+        Assert.Equal(Math.Min(100, active.GetProperty("totalCount").GetInt32()), active.GetProperty("items").GetArrayLength());
         Assert.All(active.GetProperty("items").EnumerateArray(), p => Assert.Equal("Active", p.GetProperty("status").GetString()));
         Assert.Equal(products.Count(p => p.GetProperty("status").GetString() == "Active"), active.GetProperty("totalCount").GetInt32());
 
@@ -153,6 +154,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
         foreach (JsonElement order in buyerOrders)
         {
             AssertFields(runtime, "order", order, OrderFields);
+            Assert.NotEmpty(order.GetProperty("items").EnumerateArray());
             foreach (JsonElement line in order.GetProperty("items").EnumerateArray())
             {
                 AssertFields(runtime, "order line", line, OrderItemFields);
@@ -185,6 +187,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
         int pending = await db.ExecuteScalarAsync<int>("SELECT COUNT(*)::int FROM shipments.shipments WHERE status = 'Pending'");
         JsonElement pendingPage = await GetJsonAsync(runtime, warehouse, "/api/shipments?status=Pending&page=1&pageSize=100");
         Assert.Equal(pending, pendingPage.GetProperty("totalCount").GetInt32());
+        Assert.Equal(Math.Min(100, pending), pendingPage.GetProperty("items").GetArrayLength());
         Assert.All(pendingPage.GetProperty("items").EnumerateArray(), s => Assert.Equal("Pending", s.GetProperty("status").GetString()));
         AssertNewestFirst(runtime, "shipments", [.. pendingPage.GetProperty("items").EnumerateArray()]);
 

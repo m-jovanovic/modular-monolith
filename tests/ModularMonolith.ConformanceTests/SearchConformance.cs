@@ -75,9 +75,7 @@ public sealed partial class PolyglotRuntimeConformanceTests
                 await AssertEachRowOnceAcrossPagesAsync(runtime, "found rows", admin, $"{list}?search={tag}", 8);
             }
 
-            // Only a few searches of every customer's rows run at once. The others wait for their turn, and each gets its answer.
-            await Task.WhenAll(Enumerable.Range(0, 24).Select(i =>
-                AssertFoundAsync(runtime, admin, i % 2 == 0 ? "/api/orders" : "/api/shipments", $"{tag}-{(i % 8) + 1}", 1)));
+            await AssertSearchConcurrencyAsync(runtime, admin, db, tag);
 
             await AssertFoundAsync(runtime, admin, "/api/orders", $"mail7@{tag}.test", 1);
             await AssertFoundAsync(runtime, admin, "/api/orders?mineOnly=true", tag, 0);
@@ -263,6 +261,41 @@ public sealed partial class PolyglotRuntimeConformanceTests
         string separator = list.Contains('?', StringComparison.Ordinal) ? "&" : "?";
         JsonElement page = await GetJsonAsync(runtime, client, $"{list}{separator}search={Uri.EscapeDataString(term)}&pageSize=100");
         return [.. page.GetProperty("items").EnumerateArray()];
+    }
+
+    private static async Task AssertSearchConcurrencyAsync(string runtime, HttpClient admin, NpgsqlConnection db, string tag)
+    {
+        // Hold admitted scans at the database while the remaining searches queue outside it.
+        int limit = runtime is "typescript" or "python" ? 1 : 2;
+        await using NpgsqlTransaction gate = await db.BeginTransactionAsync();
+        await db.ExecuteAsync("LOCK TABLE orders.orders, shipments.shipments IN ACCESS EXCLUSIVE MODE", transaction: gate);
+        // Exceed the 64-connection pool so queuing after checkout would starve an unrelated read.
+        Task searches = Task.WhenAll(Enumerable.Range(0, 72).Select(i =>
+            AssertFoundAsync(runtime, admin, i % 2 == 0 ? "/api/orders" : "/api/shipments", $"{tag}-{(i % 8) + 1}", 1)));
+        try
+        {
+            Task<int> BlockedScansAsync() => db.ExecuteScalarAsync<int>(
+                """
+                SELECT count(DISTINCT pid)::int FROM pg_locks
+                WHERE NOT granted AND mode = 'AccessShareLock'
+                    AND relation IN ('orders.orders'::regclass, 'shipments.shipments'::regclass)
+                    AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                """, transaction: gate);
+
+            using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+            while (await BlockedScansAsync() < limit)
+            {
+                await Task.Delay(20, timeout.Token);
+            }
+
+            await GetJsonAsync(runtime, admin, "/api/users/me").WaitAsync(timeout.Token);
+            Assert.Equal(limit, await BlockedScansAsync());
+        }
+        finally
+        {
+            await gate.RollbackAsync();
+            await searches;
+        }
     }
 
     private static async Task AssertFoundAsync(string runtime, HttpClient client, string list, string term, int expected)

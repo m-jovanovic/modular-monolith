@@ -345,7 +345,20 @@ public sealed partial class PolyglotRuntimeConformanceTests(ITestOutputHelper ou
         HttpResponseMessage openApiResp = await anonClient.GetAsync("/openapi/v1.json");
         Assert.Equal(HttpStatusCode.OK, openApiResp.StatusCode);
         using JsonDocument openApi = JsonDocument.Parse(await openApiResp.Content.ReadAsStringAsync());
+        Assert.Matches(@"^3\.[01]\.\d+$", openApi.RootElement.GetProperty("openapi").GetString());
         JsonElement paths = openApi.RootElement.GetProperty("paths");
+        // Parameter names differ across runtimes. Compare each route by its literal segments and method.
+        var operations = paths.EnumerateObject().SelectMany(path =>
+        {
+            string template = string.Join('/', path.Name.Split('/').Select(segment =>
+                segment.StartsWith('{') && segment.EndsWith('}') ? "{}" : segment));
+            return path.Value.EnumerateObject().Select(operation => (template, operation.Name));
+        }).ToHashSet();
+        foreach (var route in RouteMatrix("{}", "{}", "{}"))
+        {
+            Assert.Contains((route.Path, route.Method.Method.ToLowerInvariant()), operations);
+        }
+
         foreach ((string route, string method, string code) in new[]
         {
             ("/api/catalog/products", "post", "201"),
