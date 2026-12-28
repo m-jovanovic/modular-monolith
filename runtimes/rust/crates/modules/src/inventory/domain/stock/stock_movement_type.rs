@@ -20,3 +20,27 @@ impl StockMovementType {
         }
     }
 }
+
+#[test]
+fn movement_names_match_the_persisted_contract() {
+    use StockMovementType::*;
+    assert_eq!(
+        [
+            InitialStock,
+            Restock,
+            Adjustment,
+            Reserved,
+            Released,
+            Dispatched
+        ]
+        .map(|t| t.as_str()),
+        [
+            "InitialStock",
+            "Restock",
+            "Adjustment",
+            "Reserved",
+            "Released",
+            "Dispatched"
+        ]
+    );
+}

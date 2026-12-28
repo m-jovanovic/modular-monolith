@@ -46,6 +46,7 @@ import { LoginUserCommandHandler } from "../src/modules/users/features/login-use
 import { UsersDb } from "../src/modules/users/database/users-db.js";
 import { UpdateUserProfileCommandHandler } from "../src/modules/users/features/update-user-profile.js";
 import { ChangeUserRoleCommandHandler } from "../src/modules/users/features/change-user-role.js";
+import { GetUserPermissionsQueryHandler } from "../src/modules/users/features/get-user-permissions.js";
 import { InMemoryCacheService } from "../src/common/auth/cache.js";
 
 const TEST_DATABASE_URL = process.env["APP_TEST_DATABASE_URL"]?.trim() ?? "";
@@ -171,14 +172,15 @@ async function withoutAdministrators(pool: PgPool, work: () => Promise<void>): P
 }
 
 /** Waits until another session is blocked on a lock while running a statement that mentions `tableFragment`. */
-async function waitForLockWait(pool: PgPool, tableFragment: string): Promise<void> {
+async function waitForLockWait(pool: PgPool, holderPid: number, tableFragment: string, count: number): Promise<void> {
   const deadline = Date.now() + 10_000;
   for (;;) {
     const waiting = await pool.query(
-      "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1 AND pid <> pg_backend_pid()",
-      [`%${tableFragment}%`],
+      `SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+       AND query LIKE $1 AND $2 = ANY(pg_blocking_pids(pid))`,
+      [`%${tableFragment}%`, holderPid],
     );
-    if (waiting.rows.length > 0) {
+    if (waiting.rows.length >= count) {
       return;
     }
     assert.ok(Date.now() < deadline, `Expected a statement on ${tableFragment} to wait for a lock`);
@@ -193,6 +195,7 @@ async function whileBlocked<T>(
   prepare: (holder: PgPoolClient) => Promise<unknown>,
   work: () => Promise<T>,
   beforeCommit?: (holder: PgPoolClient) => Promise<void>,
+  waiters = 1,
 ): Promise<T> {
   const holder = await pool.connect();
   let pending: Promise<T> | undefined;
@@ -200,8 +203,9 @@ async function whileBlocked<T>(
   try {
     await holder.query("BEGIN");
     await prepare(holder);
+    const backend = await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
     pending = work();
-    await waitForLockWait(pool, table);
+    await waitForLockWait(pool, backend.rows[0]!.pid, table, waiters);
     await beforeCommit?.(holder);
     await holder.query("COMMIT");
     committed = true;
@@ -458,14 +462,15 @@ describe(
         purged += await processor.purgeExpired();
       }
       assert.ok(purged >= 2, `expected the two expired messages purged, got ${purged}`);
-      const remaining = await runtime.pool.query<{ count: number }>(
-        `SELECT ((SELECT COUNT(*) FROM catalog.outbox_messages WHERE id = ANY($1::uuid[])) +
-                 (SELECT COUNT(*) FROM catalog.inbox_messages WHERE id = ANY($1::uuid[])) +
-                 (SELECT COUNT(*) FROM catalog.outbox_message_consumers WHERE outbox_message_id = ANY($1::uuid[])) +
-                 (SELECT COUNT(*) FROM catalog.inbox_message_consumers WHERE inbox_message_id = ANY($1::uuid[])))::int AS count`,
+      const remaining = await runtime.pool.query(
+        `SELECT 'outbox' AS source, id FROM catalog.outbox_messages WHERE id = ANY($1::uuid[])
+         UNION ALL SELECT 'inbox', id FROM catalog.inbox_messages WHERE id = ANY($1::uuid[])
+         UNION ALL SELECT 'outbox receipt', outbox_message_id FROM catalog.outbox_message_consumers WHERE outbox_message_id = ANY($1::uuid[])
+         UNION ALL SELECT 'inbox receipt', inbox_message_id FROM catalog.inbox_message_consumers WHERE inbox_message_id = ANY($1::uuid[])`,
         [ids],
       );
-      assert.equal(remaining.rows[0]?.count, 3);
+      assert.deepEqual(remaining.rows.map(({ source, id }) => [source, id]).sort(),
+        [["outbox", freshOutbox], ["outbox", pending], ["inbox", freshInbox]].sort());
       await runtime.pool.query("DELETE FROM catalog.outbox_messages WHERE id = ANY($1::uuid[])", [[freshOutbox, pending]]);
 
       // Customers see their own orders and shipments, not the warehouse ledger.
@@ -1051,7 +1056,12 @@ describe(
       assert.ok(created.isSuccess);
       const id = created.value;
       const pick = () => db.changeShipment(id, (shipment) => shipment.startPicking(new Date()));
-      const results = await Promise.all([pick(), pick()]);
+      // A SHARE lock admits both reads but holds both UPDATEs until both requests have seen the original status.
+      const results = await whileBlocked(
+        runtime.pool, "UPDATE shipments.shipments",
+        (holder) => holder.query("LOCK TABLE shipments.shipments IN SHARE MODE"),
+        () => Promise.all([pick(), pick()]), undefined, 2,
+      );
       assert.deepEqual(results.map((r) => (r.isFailure ? r.error.code : "changed")).sort(), ["Shipments.ChangedConcurrently", "changed"]);
     });
 
@@ -1260,7 +1270,7 @@ describe(
       await verifyZeroPublicSchemaTables(runtime.pool);
     });
 
-    it("Users module handles registration, login errors, profile update sync, role RBAC & cache eviction", async () => {
+    it("Users module handles registration, login errors, profile update sync, role RBAC & cache eviction", async (t) => {
       // Validation & bad credentials on login
       await expectStatus(400, "POST", "/api/users/login", { rawBody: "" });
       await expectStatus(400, "POST", "/api/users/login", { body: { email: "bad", password: "" } });
@@ -1305,13 +1315,16 @@ describe(
       const newUserAuth = await login(runtime, uniqueEmail, "Demo!User123");
       const userToken = newUserAuth.accessToken;
 
-      // GET /api/users/me twice (second request hits the permission cache)
+      const lookups = t.mock.method(GetUserPermissionsQueryHandler.prototype, "handle");
       const me1 = await reqJson<{ id: string; firstName: string }>(runtime, "GET", "/api/users/me", {
         token: userToken,
       });
       assert.equal(me1.status, 200);
       assert.equal(me1.data.firstName, "Grace");
+      assert.equal(lookups.mock.callCount(), 1);
       await expectStatus(200, "GET", "/api/users/me", { token: userToken });
+      assert.equal(lookups.mock.callCount(), 1);
+      lookups.mock.restore();
 
       // PUT /api/users/me/profile (invalid body, validation error, valid update -> propagates to Orders)
       await expectStatus(400, "PUT", "/api/users/me/profile", { token: userToken, rawBody: "" });
@@ -2493,7 +2506,8 @@ describe(
         const delivered = await runtime.pool.query(
           `SELECT 1 FROM orders.outbox_messages
             WHERE id=$1 AND processed_on_utc IS NOT NULL AND error IS NULL AND next_attempt_on_utc IS NULL
-              AND EXISTS (SELECT 1 FROM shipments.inbox_message_consumers WHERE inbox_message_id=$1)`,
+              AND (SELECT array_agg(name::text) FROM shipments.inbox_message_consumers WHERE inbox_message_id=$1)
+                  = ARRAY['shipments.order-cancelled']`,
           [eventId],
         );
         assert.equal(delivered.rowCount, 1, "The retried row must be delivered once to Shipments");
@@ -2533,6 +2547,7 @@ describe(
       const rsaPair = generateKeyPairSync("rsa", { modulusLength: 2048 });
       const rsaJwk = { ...rsaPair.publicKey.export({ format: "jwk" }), kid: "oidc-test-kid" };
 
+      const spanNames: string[] = [];
       const mockIdp = http.createServer((req, res) => {
         const addr = mockIdp.address() as AddressInfo;
         const baseUrl = `http://127.0.0.1:${addr.port}`;
@@ -2549,7 +2564,17 @@ describe(
           return;
         }
         if (req.url === "/v1/traces") {
-          res.writeHead(200).end();
+          let payload = "";
+          req.setEncoding("utf8");
+          req.on("data", (chunk: string) => { payload += chunk; });
+          req.on("end", () => {
+            for (const resource of JSON.parse(payload).resourceSpans) {
+              for (const scope of resource.scopeSpans) {
+                for (const span of scope.spans) spanNames.push(span.name);
+              }
+            }
+            res.writeHead(200).end();
+          });
           return;
         }
         res.writeHead(404).end();
@@ -2781,6 +2806,7 @@ describe(
         setSpanExporter(prevExporter);
         mockIdp.close();
       }
+      assert.ok(spanNames.includes("GET /api/users/me"));
     });
 
     // A new installation without demo data gets its first administrator from the configuration.

@@ -556,6 +556,19 @@ var (
 // only separate tables inside a FROM list, so each parenthesised group is read on its own, innermost first, and
 // then replaced by `[]`: what is left is flat clauses. CTE names and unqualified function calls are not tables.
 func referencedTables(sql string) (refs []string) {
+	text := sqlNoiseRe.ReplaceAllStringFunc(sql, func(noise string) string {
+		if noise[0] == '\'' {
+			return "''"
+		}
+		return " "
+	})
+	for statement := range strings.SplitSeq(text, ";") {
+		refs = append(refs, statementTables(statement)...)
+	}
+	return refs
+}
+
+func statementTables(text string) (refs []string) {
 	ctes := map[string]bool{}
 	add := func(schema, table string) {
 		schema, table = strings.Trim(schema, `"`), strings.Trim(table, `"`)
@@ -587,12 +600,6 @@ func referencedTables(sql string) (refs []string) {
 		}
 	}
 
-	text := sqlNoiseRe.ReplaceAllStringFunc(sql, func(noise string) string {
-		if noise[0] == '\'' {
-			return "''"
-		}
-		return " "
-	})
 	text = strings.NewReplacer("[", "(", "]", ")").Replace(sqlDistinctFromRe.ReplaceAllString(text, "="))
 	for {
 		group := sqlGroupRe.FindStringSubmatchIndex(text)
@@ -638,6 +645,9 @@ func TestTheSQLScannerReadsEveryTableInAFromList(t *testing.T) {
 		if foreign := slices.DeleteFunc(refs, func(ref string) bool { return strings.HasPrefix(ref, "billing.") }); !slices.Equal(foreign, []string{"purchase_orders.lines"}) {
 			t.Errorf("%s\nfound %v", sql, foreign)
 		}
+	}
+	if refs := referencedTables("WITH lines AS (SELECT 1) SELECT * FROM lines; SELECT 1 FROM billing.a x, lines y"); !slices.Equal(refs, []string{"billing.a", "lines"}) {
+		t.Fatalf("CTE hid a table in the next statement: %v", refs)
 	}
 	if refs := referencedTables("SELECT 1 FROM billing.a x, lines y"); !slices.Equal(refs, []string{"billing.a", "lines"}) {
 		t.Errorf("an unqualified table in a list is still unqualified, got %v", refs)

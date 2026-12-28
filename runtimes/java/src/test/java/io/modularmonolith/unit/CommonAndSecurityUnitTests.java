@@ -87,6 +87,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -726,7 +727,8 @@ class CommonAndSecurityUnitTests {
 
         OutboxWakeupSignal signal = new OutboxWakeupSignal();
         signal.pulse();
-        signal.waitForSignalOrTimeout(Duration.ofMillis(50));
+        assertTimeoutPreemptively(Duration.ofSeconds(2),
+                () -> signal.waitForSignalOrTimeout(Duration.ofSeconds(30)));
         signal.waitForSignalOrTimeout(Duration.ofMillis(5));
 
         OutboxActivityTracker tracker = new OutboxActivityTracker();

@@ -40,3 +40,13 @@ for runtime in rust go typescript python java kotlin; do
   rm -r snapshot
 done
 grep -Fx 'pub mod billing_data;' runtimes/rust/crates/modules/src/lib.rs
+
+mkdir -p runtimes/dotnet/src/Api/Modules/Orders
+cat > runtimes/dotnet/src/Api/Modules/Orders/Read.cs <<'EOF'
+const string sql = "SELECT 1 FROM orders.orders o, \"users\" . \"users\" u";
+EOF
+if dotnet bin/PolyglotCli.dll audit-sql --runtime dotnet > audit.log 2>&1; then
+  echo "The quoted second table must fail the SQL audit" >&2
+  exit 1
+fi
+grep -F "referenced 'users.users'" audit.log

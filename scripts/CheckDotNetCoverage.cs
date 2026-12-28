@@ -14,11 +14,13 @@ if (args.Length == 0 || args[0] is "-h" or "--help")
 string resultsDir = args[0];
 double minPercent = 95.0;
 
-int minIndex = Array.IndexOf(args, "--min");
-if (minIndex >= 0 && minIndex + 1 < args.Length &&
-    double.TryParse(args[minIndex + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
+if (args.Length != 1 &&
+    (args.Length != 3 || args[1] != "--min" ||
+     !double.TryParse(args[2], NumberStyles.Float, CultureInfo.InvariantCulture, out minPercent) ||
+     !double.IsFinite(minPercent) || minPercent is < 0 or > 100))
 {
-    minPercent = parsed;
+    await Console.Error.WriteLineAsync("Expected --min followed by a finite percentage from 0 to 100.");
+    return 2;
 }
 
 if (!Directory.Exists(resultsDir))

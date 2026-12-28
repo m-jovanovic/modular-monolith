@@ -308,7 +308,7 @@ export async function scaffoldProject({
     const required = ["infra/gateway/traefik.yml", "infra/gateway/dynamic/routes.yml"];
     if (oidcProviderDescriptor?.localDocker) required.push("infra/keycloak/modular-monolith-realm.json");
     if (includeUi) {
-      required.push("web/Dockerfile", "web/nginx.conf", "web/package.json", "web/package-lock.json",
+      required.push("infra/gateway/verify.mjs", "web/Dockerfile", "web/nginx.conf", "web/package.json", "web/package-lock.json",
         "web/tsconfig.json", "web/index.html", "web/src/main.tsx");
     }
     for (const file of required) {

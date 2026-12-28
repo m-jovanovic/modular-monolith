@@ -38,6 +38,8 @@ if ($Fast) {
     exit 0
 }
 
+# Full verification uses the race detector, which requires cgo.
+$HasLocalGo = $HasLocalGo -and (go env CGO_ENABLED) -eq "1"
 $RunId = [guid]::NewGuid().ToString("N").Substring(0, 8)
 $PgContainer = ""
 $RabbitContainer = ""
@@ -115,7 +117,7 @@ try {
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             Write-Host "==> Running local go test with coverage (unit + PostgreSQL + RabbitMQ integration)..."
-            go test -count=1 -parallel 12 "-coverprofile=$CoverageFile" -coverpkg=./internal/... ./...
+            go test -race -count=1 -parallel 12 "-coverprofile=$CoverageFile" -coverpkg=./internal/... ./...
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             $CoverOutput = go tool cover "-func=$CoverageFile"
@@ -135,7 +137,7 @@ try {
             Pop-Location
         }
     } else {
-        Write-Host "==> Local 'go' toolchain not found; running full verification with coverage inside golang:1.27-alpine..."
+        Write-Host "==> Local Go with cgo unavailable; running full verification with coverage inside golang:1.27-bookworm..."
         # A database or broker on this machine is reached as host.docker.internal; the ephemeral ones share a network.
         $DockerArgs = @("run", "--rm", "--add-host=host.docker.internal:host-gateway")
         $env:APP_TEST_DATABASE_URL = $env:APP_TEST_DATABASE_URL -replace "127\.0\.0\.1|localhost", "host.docker.internal"
@@ -147,7 +149,7 @@ try {
         $ContainerCmd = @'
 set -eu
 go vet ./...
-go test -count=1 -parallel 12 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
+go test -race -count=1 -parallel 12 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
 REPORT=$(go tool cover -func=/tmp/coverage.out)
 printf "%s\n" "$REPORT"
 TOTAL=$(printf "%s\n" "$REPORT" | awk '/^total:/ { gsub(/%/, "", $NF); print $NF }')
@@ -166,7 +168,7 @@ awk -v t="$TOTAL" -v min="$MIN_COVERAGE" 'BEGIN { exit (t + 0 < min + 0) ? 1 : 0
             "-v", "${GoRoot}:/workspace/runtimes/go",
             "-v", "modular-monolith-go-cache:/go/pkg/mod",
             "-w", "/workspace/runtimes/go",
-            "golang:1.27-alpine",
+            "golang:1.27-bookworm",
             "sh", "-c", ($ContainerCmd -replace "`r", "")
         )
 

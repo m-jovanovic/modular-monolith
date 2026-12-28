@@ -39,13 +39,7 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
         await using NpgsqlTransaction transaction = await writer.BeginTransactionAsync();
         await writer.ExecuteAsync("LOCK TABLE users.user_roles IN ACCESS EXCLUSIVE MODE", transaction: transaction);
         Task<Result<PagedList<UserResponse>>> pending = users.Handle(new GetUsersQuery(SearchTerm: term));
-        await using NpgsqlConnection observer = new(factory.ConnectionString);
-        const string blocked = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE @pid = ANY(pg_blocking_pids(pid)))";
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
-        while (!await observer.ExecuteScalarAsync<bool>(blocked, new { pid = writer.ProcessID }))
-        {
-            await Task.Delay(20, timeout.Token);
-        }
+        await WaitForBlockedSessionAsync(writer.ProcessID);
 
         await writer.ExecuteAsync(insert, new { email = $"{term}2@example.com" }, transaction);
         await transaction.CommitAsync();
@@ -495,17 +489,21 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
         await connection.ExecuteAsync(insert, row, competing);
         Task<HttpResponseMessage> request = send();
 
-        await using NpgsqlConnection observer = new(factory.ConnectionString);
-        for (int i = 0; i < 200 && !await observer.ExecuteScalarAsync<bool>(
-            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE @pid = ANY(pg_blocking_pids(pid)))",
-            new { pid = connection.ProcessID }); i++)
-        {
-            await Task.Delay(25);
-        }
-
+        await WaitForBlockedSessionAsync(connection.ProcessID);
         Assert.False(request.IsCompleted, "The request must wait on the uncommitted unique key.");
         await competing.CommitAsync();
         return await request;
+    }
+
+    private async Task WaitForBlockedSessionAsync(int blocker)
+    {
+        await using NpgsqlConnection observer = new(factory.ConnectionString);
+        const string blocked = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE @blocker = ANY(pg_blocking_pids(pid)))";
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        while (!await observer.ExecuteScalarAsync<bool>(blocked, new { blocker }))
+        {
+            await Task.Delay(20, timeout.Token);
+        }
     }
 
     private static async Task AssertConflictAsync(string code, HttpResponseMessage response)

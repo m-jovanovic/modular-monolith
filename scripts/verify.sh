@@ -184,6 +184,7 @@ if [ "$INCLUDE_CLI" = true ] || { [ "$RUNTIME" = "all" ] && [ "$SKIP_WEB" = fals
   echo "==> [CLI] Verifying create-modular-monolith Tests (>= 98% Line Coverage)..."
   (
     cd "$REPO_ROOT/cli/create-modular-monolith"
+    [[ -d node_modules/yaml ]] || npm ci
     if [ "$FAST" = true ] && [ "$COVERAGE" = false ]; then
       npm test
     else

@@ -40,7 +40,9 @@ public sealed class PurchaseOrderTests(ModularMonolithWebAppFactory factory) : I
 
         Assert.Empty((await client.GetFromJsonAsync<PagedList<PurchaseOrderResponse>>($"{BasePath}?search=no-such-supplier"))!.Items);
         Assert.Contains((await ListAsync<PurchaseOrderResponse>($"{BasePath}?status=Outstanding")).Items, p => p.Id == id);
-        Assert.All((await ListAsync<PurchaseOrderResponse>($"{BasePath}?status=Open")).Items, p => Assert.Equal("Open", p.Status));
+        PagedList<PurchaseOrderResponse> open = await ListAsync<PurchaseOrderResponse>($"{BasePath}?status=Open");
+        Assert.Contains(open.Items, p => p.Id == id);
+        Assert.All(open.Items, p => Assert.Equal("Open", p.Status));
         int items = (await ListAsync<StockItemResponse>("/api/inventory/stock?lowStockFirst=false")).TotalCount;
         foreach (string status in new[] { "Discontinued", "OutOfStock", "LowStock", "InStock" })
         {

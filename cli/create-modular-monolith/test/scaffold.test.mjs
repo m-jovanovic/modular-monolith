@@ -10,6 +10,7 @@ import { parseCliArgs, runCli } from "../src/cli.mjs";
 import { scaffoldProject } from "../src/scaffold.mjs";
 import { commerceReferences, createEditor } from "../src/skeleton-edits.mjs";
 import { applySkeletonMode, SkeletonRewriteError } from "../src/skeletons.mjs";
+import { extractTarGzBuffer } from "../src/tarball.mjs";
 import { buildTarGz, mockGet } from "./helpers.mjs";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -379,6 +380,7 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
   it("downloads and extracts remote tarball archive when fromLocal is omitted and cleans up temp stage dir", async () => {
     const seen = mockGet(() => ({ chunks: [buildMinimalRemoteArchive()] }));
 
+    const stages = mock.method(fs, "mkdtempSync");
     const targetDir = path.join(TMP_ROOT, "remote-go-app");
     try {
       const projectDir = await scaffoldProject({
@@ -404,6 +406,10 @@ describe("scaffoldProject error handling, git init, and remote download", () => 
         runtime: "go", mode: "reference", includeUi: false, initGit: false,
       });
       assert.match(seen.urls[1], /\/tar\.gz\/[a-f0-9]{40}$/);
+      const downloads = stages.mock.calls.filter(({ arguments: [prefix] }) =>
+        path.basename(prefix) === "create-modular-monolith-");
+      assert.equal(downloads.length, 2);
+      for (const { result } of downloads) assert.equal(fs.existsSync(result), false, result);
       assert.equal(projectDir, path.resolve(targetDir));
       assert.equal(fs.existsSync(path.join(targetDir, "Dockerfile")), true);
       assert.equal(fs.existsSync(path.join(targetDir, "infra", "keycloak", "modular-monolith-realm.json")), true);
@@ -486,7 +492,7 @@ describe("bin/create-modular-monolith.mjs entrypoint", () => {
 
   it("includes bin/create-modular-monolith.mjs and excludes test/ in npm pack tarball", () => {
     const npmCacheDir = path.join(TMP_ROOT, "npm-pack-cache");
-    const packArgs = ["pack", "--dry-run", "--json", "--cache", npmCacheDir];
+    const packArgs = ["pack", "--pack-destination", TMP_ROOT, "--json", "--cache", npmCacheDir];
     const res = process.env.npm_execpath
       ? spawnSync(process.execPath, [process.env.npm_execpath, ...packArgs], {
           cwd: CLI_ROOT,
@@ -515,6 +521,11 @@ describe("bin/create-modular-monolith.mjs entrypoint", () => {
     assert.equal(paths.has("README.md"), true);
     assert.equal(paths.has("LICENSE"), true);
     assert.equal(paths.has("src/cli.mjs"), true);
+    assert.ok(paths.has("src/template-revision.txt"), "published CLI must pin the template revision");
+    const unpacked = path.join(TMP_ROOT, "unpacked");
+    extractTarGzBuffer(fs.readFileSync(path.join(TMP_ROOT, pkgInfo.filename)), unpacked);
+    assert.equal(fs.readFileSync(path.join(unpacked, "src/template-revision.txt"), "utf8").trim(),
+      execFileSync("git", ["rev-parse", "HEAD"], { cwd: CLI_ROOT, encoding: "utf8" }).trim());
     for (const filePath of paths) {
       assert.equal(filePath.startsWith("test/"), false, `Unexpected test file packed: ${filePath}`);
     }

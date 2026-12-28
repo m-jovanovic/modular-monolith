@@ -489,6 +489,8 @@ class ArchitectureAndSchemaTests {
                 Map.entry("DROP INDEX IF EXISTS ix_note;", Set.of("ix_note")),
                 Map.entry("UPDATE users.users u SET note = a.note FROM accounts a;", Set.of("users.users", "accounts")),
                 Map.entry("DELETE FROM accounts;", Set.of("accounts")),
+                Map.entry("SELECT 1 FROM users.users u, \"orders\".\"orders\" o;", Set.of("users.users", "orders.orders")),
+                Map.entry("WITH recent AS (SELECT 1) SELECT * FROM recent; SELECT * FROM recent;", Set.of("recent")),
                 Map.entry("TRUNCATE billing.accounts;", Set.of("billing.accounts")))
                 .forEach((sql, expected) -> assertEquals(expected, schemaFileReferences(sql), sql));
     }
@@ -598,9 +600,17 @@ class ArchitectureAndSchemaTests {
      * unqualified function calls are not tables.
      */
     private static List<TableReference> referencedTables(String sql) {
+        String clean = SQL_NOISE.matcher(sql).replaceAll(noise -> noise.group().startsWith("'") ? "''" : " ");
+        List<TableReference> tables = new ArrayList<>();
+        for (String statement : clean.split(";")) {
+            tables.addAll(statementTables(statement));
+        }
+        return tables;
+    }
+
+    private static List<TableReference> statementTables(String text) {
         List<TableReference> tables = new ArrayList<>();
         Set<String> ctes = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-        String text = SQL_NOISE.matcher(sql).replaceAll(noise -> noise.group().startsWith("'") ? "''" : " ");
         text = SQL_DISTINCT_FROM.matcher(text).replaceAll("=").replace('[', '(').replace(']', ')');
         for (Matcher group = SQL_GROUP.matcher(text); group.find(); group = SQL_GROUP.matcher(text)) {
             String before = group.group(1) == null ? "" : group.group(1);

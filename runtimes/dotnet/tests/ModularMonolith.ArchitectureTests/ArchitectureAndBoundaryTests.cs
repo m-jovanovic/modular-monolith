@@ -308,6 +308,17 @@ public sealed class LayerDependencyTests
 
 public sealed class CodingConventionsAndDddTests
 {
+    private static bool IsWithin(string? candidate, string root) =>
+        candidate == root || candidate?.StartsWith(root + ".", StringComparison.Ordinal) == true;
+
+    [Theory]
+    [InlineData("Features", "Features", true)]
+    [InlineData("Features.Login", "Features", true)]
+    [InlineData("FeaturesExperimental", "Features", false)]
+    [InlineData("ContractsInternal", "Contracts", false)]
+    public void NamespaceMembership_RequiresAComponentBoundary(string candidate, string root, bool expected) =>
+        Assert.Equal(expected, IsWithin(candidate, root));
+
     [Theory]
     [MemberData(nameof(ModuleIsolationTests.ModuleNames), MemberType = typeof(ModuleIsolationTests))]
     public void DomainEntities_ShouldBeSealed_AndHavePrivateParameterlessConstructor(string moduleName)
@@ -418,7 +429,7 @@ public sealed class CodingConventionsAndDddTests
             Assert.True(
                 endpoint is { IsAbstract: true, IsSealed: true, IsPublic: false },
                 $"Endpoint '{endpoint.FullName}' must be an internal static class.");
-            Assert.StartsWith(m.FeaturesNamespace, endpoint.Namespace, StringComparison.Ordinal);
+            Assert.True(IsWithin(endpoint.Namespace, m.FeaturesNamespace), $"{endpoint.FullName} must be in {m.FeaturesNamespace}.");
             Assert.NotNull(endpoint.GetMethod("MapEndpoint", BindingFlags.Public | BindingFlags.Static));
         }
     }
@@ -431,9 +442,8 @@ public sealed class CodingConventionsAndDddTests
 
         string[] misplaced = ModuleDescriptorCatalog.ApiAssembly.GetTypes()
             .Where(t => t.IsInterface &&
-                        t.Namespace is not null &&
-                        (t.Namespace == m.RootNamespace || t.Namespace.StartsWith(m.RootNamespace + ".", StringComparison.Ordinal)) &&
-                        !t.Namespace.StartsWith(m.ContractsNamespace, StringComparison.Ordinal))
+                        IsWithin(t.Namespace, m.RootNamespace) &&
+                        !IsWithin(t.Namespace, m.ContractsNamespace))
             .Select(t => t.FullName!)
             .ToArray();
 

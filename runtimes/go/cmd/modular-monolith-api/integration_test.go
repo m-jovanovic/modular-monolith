@@ -797,13 +797,21 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
                   AND EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id=$1)`, orderID).Scan(&accepted)
 			return err == nil && accepted
 		}, "the cancellation to be accepted by Shipments and recorded by Inventory")
-		if err = app.Bus.Publish(ctx, ordcontracts.OrderPlacedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
+		placedID, reservedID := uuid.New(), uuid.New()
+		if err = app.Bus.Publish(ctx, ordcontracts.OrderPlacedIntegrationEvent{ID: placedID, OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
 			t.Fatal(err)
 		}
-		if err = app.Bus.Publish(ctx, invcontracts.OrderStockReservedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
+		if err = app.Bus.Publish(ctx, invcontracts.OrderStockReservedIntegrationEvent{ID: reservedID, OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
 			t.Fatal(err)
 		}
 		flushAllOutboxesAndBus(t, ctx, app)
+		waitUntil(t, 10*time.Second, func() bool {
+			var processed bool
+			err := pool.QueryRow(ctx, `
+               SELECT EXISTS (SELECT 1 FROM inventory.inbox_message_consumers WHERE inbox_message_id=$1 AND name='inventory.order-placed')
+                  AND EXISTS (SELECT 1 FROM shipments.inbox_message_consumers WHERE inbox_message_id=$2 AND name='shipments.order-stock-reserved')`, placedID, reservedID).Scan(&processed)
+			return err == nil && processed
+		}, "Inventory and Shipments to commit both late deliveries")
 		var count int
 		err = pool.QueryRow(ctx, ` SELECT (SELECT count(*) FROM inventory.stock_reservations WHERE order_id=$1)
                                           + (SELECT count(*) FROM shipments.shipments WHERE order_id=$1) `, orderID).Scan(&count)

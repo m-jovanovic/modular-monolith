@@ -45,7 +45,15 @@ func TestQueryFilterNumbersPlaceholdersInArgumentOrder(t *testing.T) {
 		t.Fatalf("unexpected arguments: %v", args)
 	}
 	// Each call returns its own slice: the count and the page of one batch take different arguments.
-	if count := filter.Args(); len(count) != 2 || len(args) != 4 {
+	count := filter.Args()
+	if len(count) != 2 || len(args) != 4 {
 		t.Fatalf("unexpected count arguments: %v", count)
+	}
+	count[0], args[1] = "Inactive", "%y%"
+	if args[0] != "Active" || count[1] != "%x%" {
+		t.Fatalf("count and page arguments alias: %v, %v", count, args)
+	}
+	if original := filter.Args(); original[0] != "Active" || original[1] != "%x%" {
+		t.Fatalf("changing arguments mutated the filter: %v", original)
 	}
 }

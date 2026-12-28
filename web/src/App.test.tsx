@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import * as oidc from './oidc';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -76,7 +77,10 @@ describe('workspace account and navigation', () => {
     fail = false;
     click('Sign in');
     await screen.findByRole('button', { name: /Elena Vance/ });
-    expect(requests.mock.calls.filter(([url]) => url === '/api/users/login')).toHaveLength(4);
+    const logins = requests.mock.calls.filter(([url]) => url === '/api/users/login');
+    expect(logins).toHaveLength(4);
+    const entered = { email: ADMIN_SESSION.email, password: 'EnteredPassword' };
+    expect(logins.slice(2).map(([, init]) => JSON.parse(String(init?.body)))).toEqual([entered, entered]);
   });
 
   it('opens public stock when no sample login is available and retries failed reads', async () => {
@@ -214,7 +218,7 @@ describe('workspace account and navigation', () => {
       ? jsonResponse({ authentication: { mode: 'Oidc', oidcAuthority: 'https://issuer.test' } })
       : url === '/api/users/me' ? jsonResponse({ ...ADMIN_SESSION, id: ADMIN_SESSION.userId }) : undefined);
     try {
-      await boot();
+      render(<StrictMode><App /></StrictMode>);
       expect(await screen.findByRole('button', { name: /Elena Vance/ })).toBeVisible();
       expect(JSON.parse(localStorage.getItem(SESSION_KEY)!).accessToken).toBe('hosted-access');
       expect(window.location.search).toBe('');

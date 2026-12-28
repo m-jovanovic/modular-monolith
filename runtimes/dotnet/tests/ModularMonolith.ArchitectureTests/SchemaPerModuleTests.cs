@@ -198,6 +198,8 @@ public sealed partial class SchemaPerModuleTests
     [Theory]
     [InlineData("SELECT 1 FROM orders.orders o, users.users u WHERE u.id = o.customer_id", "users", "users")]
     [InlineData("SELECT 1 FROM orders.orders,\n    customers", "", "customers")]
+    [InlineData("SELECT 1 FROM orders.orders o, \"users\" . \"users\" u", "users", "users")]
+    [InlineData("SELECT 1 FROM \"orders\".\"orders\" AS \"o\", \"users\" u", "", "users")]
     public void SqlCommaScanner_FindsTheLaterTablesOfAFromList(string sql, string expectedSchema, string expectedTable)
     {
         Match match = Assert.Single(SqlCommaTableRegex().Matches(sql));
@@ -226,7 +228,9 @@ public sealed partial class SchemaPerModuleTests
     private static partial Regex SqlTableClauseRegex();
 
     /// <summary>The second and later tables of <c>FROM a, b</c>.</summary>
-    [GeneratedRegex(@"(?<=\bFROM\s+[\w.]+(?:\s+(?:AS\s+)?\w+)?(?:\s*,\s*[\w.]+(?:\s+(?:AS\s+)?\w+)?)*\s*,\s*)(?!LATERAL\b)(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b(?!\s*\()", RegexOptions.IgnoreCase)]
+    private const string FromSource = @"""?\w+""?(?:\s*\.\s*""?\w+""?)?(?:\s+(?:AS\s+)?""?\w+""?)?";
+
+    [GeneratedRegex(@"(?<=\bFROM\s+" + FromSource + @"(?:\s*,\s*" + FromSource + @")*\s*,\s*)(?!LATERAL\b)" + TableReference + @"(?!\s*\()", RegexOptions.IgnoreCase)]
     private static partial Regex SqlCommaTableRegex();
 
     /// <summary>

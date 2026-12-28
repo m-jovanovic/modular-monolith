@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { parse } from "yaml";
 import { describe, it } from "node:test";
 import { OIDC_PROVIDERS, RUNTIMES } from "../src/banner.mjs";
 import {
@@ -61,21 +62,28 @@ describe("templates module", () => {
   });
 
   it("buildSkeletonTraefikRoutes exposes users and system routers only", () => {
-    const routes = buildSkeletonTraefikRoutes();
-    assert.ok(routes.includes("users-router:"));
-    assert.ok(routes.includes("system-router:"));
-    assert.equal(routes.includes("catalog-router:"), false);
+    const { routers } = parse(buildSkeletonTraefikRoutes()).http;
+    assert.deepEqual(Object.keys(routers).sort(), ["system-router", "users-router"]);
   });
 
   it("buildCiWorkflow generates valid workflows for all 7 runtimes with and without UI", () => {
     for (const rt of RUNTIMES) {
-      const ciWithUi = buildCiWorkflow({ runtime: rt.id, includeUi: true });
-      assert.ok(ciWithUi.includes(`Verify Modular Monolith (${rt.id})`));
-      assert.ok(ciWithUi.includes("verify-web:"));
-      assert.ok(ciWithUi.includes("npm --prefix web"));
-
-      const ciNoUi = buildCiWorkflow({ runtime: rt.id, includeUi: false });
-      assert.equal(ciNoUi.includes("verify-web:"), false);
+      for (const includeUi of [true, false]) {
+        for (const eventBus of ["in-memory", "rabbitmq"]) {
+          const { jobs } = parse(buildCiWorkflow({ runtime: rt.id, includeUi, eventBus }));
+          const verify = jobs["verify-monolith"];
+          assert.equal(verify.name, "Verify Modular Monolith (" + rt.id + ")");
+          assert.ok(verify.steps.some(step => step.run?.includes("./verify.sh")));
+          assert.equal(!!verify.services.rabbitmq, eventBus === "rabbitmq");
+          assert.equal(!!jobs["verify-web"], includeUi);
+          if (includeUi) {
+            const commands = jobs["verify-web"].steps.map(step => step.run).join("\n");
+            assert.match(commands, /npm --prefix web run test:coverage/);
+            assert.match(commands, /npm --prefix web run build/);
+            assert.match(commands, /node infra\/gateway\/verify\.mjs/);
+          }
+        }
+      }
     }
   });
 

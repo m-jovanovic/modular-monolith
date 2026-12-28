@@ -96,11 +96,13 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
     }
 
     Regex literalRegex = new("\"\"\"[\\s\\S]*?\"\"\"|`[\\s\\S]*?`|r#*\"[\\s\\S]*?\"#*|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"|'(?:\\\\.|[^'\\\\\\r\\n])*'", RegexOptions.Compiled, TimeSpan.FromSeconds(2));
-    Regex sqlClauseRegex = new(@"\b(?:FROM|JOIN|INTO)\s+(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromSeconds(2));
+    const string TableReference = @"(?:""?(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)""?\s*\.\s*)?""?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b""?";
+    Regex sqlClauseRegex = new(@"\b(?:FROM|JOIN|INTO)\s+" + TableReference, RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromSeconds(2));
     // UPDATE [schema.]table [[AS] alias] SET, but not FOR UPDATE or ON CONFLICT DO UPDATE SET.
-    Regex sqlUpdateRegex = new(@"(?<!\b(?:FOR|KEY|DO)\s+)\bUPDATE\s+(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b(?:\s+(?:AS\s+)?[a-zA-Z_][a-zA-Z0-9_]*)?\s+SET\b", RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromSeconds(2));
+    Regex sqlUpdateRegex = new(@"(?<!\b(?:FOR|KEY|DO)\s+)\bUPDATE\s+" + TableReference + @"(?:\s+(?:AS\s+)?[a-zA-Z_][a-zA-Z0-9_]*)?\s+SET\b", RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromSeconds(2));
     // The second and later tables of "FROM a, b".
-    Regex sqlCommaTableRegex = new(@"(?<=\bFROM\s+[\w.]+(?:\s+(?:AS\s+)?\w+)?(?:\s*,\s*[\w.]+(?:\s+(?:AS\s+)?\w+)?)*\s*,\s*)(?!LATERAL\b)(?:(?<schema>[a-zA-Z_][a-zA-Z0-9_]*)\.)?(?<table>[a-zA-Z_][a-zA-Z0-9_]*)\b(?!\s*\()", RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromSeconds(2));
+    const string FromSource = @"""?\w+""?(?:\s*\.\s*""?\w+""?)?(?:\s+(?:AS\s+)?""?\w+""?)?";
+    Regex sqlCommaTableRegex = new(@"(?<=\bFROM\s+" + FromSource + @"(?:\s*,\s*" + FromSource + @")*\s*,\s*)(?!LATERAL\b)" + TableReference + @"(?!\s*\()", RegexOptions.IgnoreCase | RegexOptions.Compiled, TimeSpan.FromSeconds(2));
     HashSet<string> ignoredTokens = new(StringComparer.OrdinalIgnoreCase)
     {
         "UNNEST", "VALUES", "LATERAL", "JSONB_ARRAY_ELEMENTS", "GENERATE_SERIES", "STDIN"
@@ -138,7 +140,7 @@ static int AuditSqlAcrossRuntimes(string root, string runtimeFilter)
                 scannedFiles++;
                 foreach (Match lit in literalRegex.Matches(content))
                 {
-                    string val = lit.Value;
+                    string val = lit.Value.Replace("\\\"", "\"", StringComparison.Ordinal);
                     IEnumerable<Match> clauses = sqlUpdateRegex.Matches(val);
                     if (LooksLikeSql(val))
                     {

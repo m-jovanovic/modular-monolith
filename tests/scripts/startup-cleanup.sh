@@ -10,7 +10,10 @@ unset APP_TEST_DATABASE_URL APP_TEST_RABBITMQ_URL
 # Isolate both runners from installed tools and real services.
 export PATH="$tmp:$PATH"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/npm"
-cp "$tmp/npm" "$tmp/go"
+cat > "$tmp/go" <<'GO'
+#!/usr/bin/env bash
+if [[ "$*" == "env CGO_ENABLED" ]]; then echo 1; fi
+GO
 cat > "$tmp/docker" <<'DOCKER'
 #!/usr/bin/env bash
 set -eu

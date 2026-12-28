@@ -276,7 +276,7 @@ func (w *faultWorkload) placeOrderTwice(productID string) string {
 	w.headers = map[string]string{"Idempotency-Key": "fault-" + short()}
 	defer func() { w.headers = nil }()
 	first := w.placeOrder(productID)
-	if retried := w.placeOrder(productID); first != "" && retried != "" && retried != first {
+	if retried := w.placeOrder(productID); (w.strict || (first != "" && retried != "")) && retried != first {
 		w.t.Fatalf("[%s] a retried order with the same Idempotency-Key created %s after %s", w.step, retried, first)
 	}
 	return first
@@ -329,6 +329,7 @@ func (w *faultWorkload) run(step string) {
 	if cancelledOrderID != "" {
 		w.call(http.MethodPost, "/api/orders/"+cancelledOrderID+"/cancel", w.buyer, nil)
 	}
+	delivered := false
 	if shippedOrderID != "" {
 		var shipments struct {
 			Items []struct {
@@ -346,7 +347,9 @@ func (w *faultWorkload) run(step string) {
 			w.call(http.MethodPost, base+"/pack", w.warehouse, nil)
 			w.call(http.MethodPost, base+"/dispatch", w.warehouse, map[string]any{"carrier": "DHL", "trackingCode": "FLT-1"})
 			w.call(http.MethodPost, base+"/deliver", w.warehouse, nil)
-			w.call(http.MethodGet, base, w.warehouse, nil)
+			body := w.call(http.MethodGet, base, w.warehouse, nil)
+			var detail struct{ Status string }
+			delivered = json.Unmarshal(body, &detail) == nil && detail.Status == "Delivered"
 		}
 	}
 	if productID != "" {
@@ -374,7 +377,7 @@ func (w *faultWorkload) run(step string) {
 		w.call(http.MethodGet, "/api/orders/"+shippedOrderID, w.buyer, nil)
 	}
 
-	if w.strict && (userID == "" || productID == "" || shippedOrderID == "" || purchaseOrderID == "") {
+	if w.strict && (userID == "" || productID == "" || shippedOrderID == "" || cancelledOrderID == "" || !delivered || purchaseOrderID == "") {
 		w.t.Fatalf("[%s] the workload did not complete on a healthy database", step)
 	}
 }

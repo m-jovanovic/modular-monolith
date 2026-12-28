@@ -703,6 +703,10 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
 
         await factory.WaitForAsyncProcessingAsync();
 
+        PagedList<StockItemResponse> afterShrinkage = (await warehouseClient.GetFromJsonAsync<PagedList<StockItemResponse>>(
+            "/api/inventory/stock?lowStockOnly=true&pageSize=100"))!;
+        Assert.Contains(afterShrinkage.Items, item => item.ProductId == product.ProductId && item.IsLowStock);
+
         StockMovementResponse[] movements = (await warehouseClient.GetFromJsonAsync<StockMovementResponse[]>(
             $"/api/inventory/movements?productId={product.ProductId}&limit=20"))!;
         Assert.True(movements.Length >= 3);
@@ -764,6 +768,11 @@ public sealed class FullApiAndWorkflowCoverageTests(ModularMonolithWebAppFactory
         await using NpgsqlConnection connection = new(factory.ConnectionString);
         Assert.Equal("Rejected", await connection.QuerySingleAsync<string>(
             "SELECT status FROM inventory.stock_reservations WHERE order_id = @unprovisionedOrderId", new { unprovisionedOrderId }));
+        Assert.Equal(1, await connection.ExecuteScalarAsync<int>(
+            """
+            SELECT COUNT(*)::int FROM inventory.outbox_messages
+            WHERE type = 'OrderStockRejectedDomainEvent.v1' AND content->>'orderId' = @id
+            """, new { id = unprovisionedOrderId.ToString() }));
     }
 
     [Fact]

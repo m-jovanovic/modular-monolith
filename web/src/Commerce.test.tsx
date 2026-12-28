@@ -197,7 +197,8 @@ describe('Sales orders', () => {
     clickButton('Add line');
     fireEvent.click(screen.getAllByRole('button', { name: 'Remove line' })[1]);
     await pick('prod-4', 1);
-    expect(screen.getByText('Order total').parentElement).toHaveTextContent('$11,200.00');
+    const total = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD' }).format(11200);
+    expect(screen.getByText('Order total').parentElement?.textContent).toContain(total);
     clickButton('Place order');
     await screen.findByText('ORD-NEW-1 · Confirmed.');
     expectWrite(requests, '/api/orders', 'POST', {
