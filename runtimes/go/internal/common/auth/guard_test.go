@@ -208,8 +208,9 @@ func TestGuardIdentifyKeepsAPublicEndpointPublic(t *testing.T) {
 		"valid token":   {"Bearer x", stubVerifier{claims: TokenClaims{IdentityID: "id"}}, &stubPermSvc{getRes: known}, http.StatusOK, true},
 		"failed lookup": {"Bearer x", stubVerifier{claims: TokenClaims{IdentityID: "id"}}, &stubPermSvc{getErr: errors.New("db down")}, http.StatusInternalServerError, false},
 	} {
-		identified := false
+		called, identified := false, false
 		handler := newStubGuard(c.verifier, c.service, NewCache(), false).Identify(func(_ http.ResponseWriter, r *http.Request) {
+			called = true
 			principal, _ := PrincipalFromContext(r.Context())
 			identified = principal.HasPermission("inventory:modify")
 		})
@@ -217,6 +218,9 @@ func TestGuardIdentifyKeepsAPublicEndpointPublic(t *testing.T) {
 		req.Header.Set("Authorization", c.header)
 		rec := httptest.NewRecorder()
 		handler(rec, req)
+		if called != (c.wantCode == http.StatusOK) {
+			t.Fatalf("%s: unexpected public handler invocation: called=%v", name, called)
+		}
 		if rec.Code != c.wantCode || identified != c.identified {
 			t.Fatalf("%s: expected %d and identified=%v, got %d and %v", name, c.wantCode, c.identified, rec.Code, identified)
 		}

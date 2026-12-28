@@ -96,7 +96,8 @@ wait_for_rabbitmq() {
 # The RabbitMQ transport tests run against an ephemeral broker unless APP_TEST_RABBITMQ_URL is set.
 RMQ_IMAGE="rabbitmq:4.4-alpine"
 
-if command -v go >/dev/null 2>&1; then
+# Full verification uses the race detector, which requires cgo.
+if command -v go >/dev/null 2>&1 && [[ "$(go env CGO_ENABLED)" == 1 ]]; then
     if [[ -z "${APP_TEST_RABBITMQ_URL:-}" ]]; then
         RMQ_CONTAINER="modular-monolith-go-rmq-${RUN_ID}"
         echo "==> Starting ephemeral ${RMQ_IMAGE} container '${RMQ_CONTAINER}' in background..."
@@ -146,7 +147,7 @@ if command -v go >/dev/null 2>&1; then
         exit 1
     }
 else
-    echo "==> Local 'go' toolchain not found; running full verification with coverage inside golang:1.27-alpine..."
+    echo "==> Local Go with cgo unavailable; running full verification with coverage inside golang:1.27-bookworm..."
     # A database or broker on this machine is reached as host.docker.internal; the ephemeral ones share a network.
     DOCKER_NET_ARGS=(--add-host=host.docker.internal:host-gateway)
     CONTAINER_DB_URL="$(echo "${APP_TEST_DATABASE_URL:-}" | sed -E 's/(127\.0\.0\.1|localhost)/host.docker.internal/g')"
@@ -190,11 +191,11 @@ else
         -v "${GO_ROOT}:/workspace/runtimes/go" \
         -v modular-monolith-go-cache:/go/pkg/mod \
         -w /workspace/runtimes/go \
-        golang:1.27-alpine \
+        golang:1.27-bookworm \
         sh -c '
 set -eu
 go vet ./...
-go test -count=1 -parallel 12 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
+go test -race -count=1 -parallel 12 -coverprofile=/tmp/coverage.out -coverpkg=./internal/... ./...
 REPORT=$(go tool cover -func=/tmp/coverage.out)
 printf "%s\n" "$REPORT"
 TOTAL=$(printf "%s\n" "$REPORT" | awk "/^total:/ { gsub(/%/, \"\", \$NF); print \$NF }")
