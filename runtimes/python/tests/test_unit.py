@@ -428,6 +428,18 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_quoted_database_settings_keep_semicolons_and_escaped_quotes(self) -> None:
+        from psycopg.conninfo import conninfo_to_dict
+
+        raw = """Host=db;User Id='alice''s;owner';Pwd= " a;Host=other;""secret"" " ;Database=app"""
+        self.assertEqual(
+            {"host": "db", "user": "alice's;owner", "password": ' a;Host=other;"secret" ', "dbname": "app"},
+            conninfo_to_dict(parse_database_dsn(None, raw)),
+        )
+        for bad in ("'secret;Host=other", "'secret'junk", '  "secret'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "^Malformed quoted database setting[.]$"):
+                parse_database_dsn(None, f"Host=db;Pwd={bad}")
+
     def test_parse_helpers_dsn_and_settings_from_env(self) -> None:
         for raw, flag, number in ((None, True, 42), ("   ", True, 42), ("NO", False, None), ("1", True, 1)):
             with self.subTest(raw=raw), patch.dict(os.environ, {} if raw is None else {"Setting": raw}, clear=True):

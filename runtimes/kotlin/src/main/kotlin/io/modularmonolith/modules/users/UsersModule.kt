@@ -56,7 +56,7 @@ class UsersModule(services: ModuleServices, private val security: UsersSecurity)
 
     override fun mapEndpoints(routes: ApiRoutes) = with(routes) {
         registerUser(registerUser, isOidc)
-        loginUser(LoginUser(db, permissions, security.passwords, security.tokens), isOidc)
+        loginUser(LoginUser(queries, security.tokens, security.passwords::verifyForLogin), isOidc)
         getCurrentUser(queries)
         getUsers(queries)
         updateUserProfile(UpdateUserProfile(db, clock))

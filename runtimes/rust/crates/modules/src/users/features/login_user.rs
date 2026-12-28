@@ -1,6 +1,4 @@
-use crate::users::database::UsersDb;
-use crate::users::domain::UserErrors;
-use crate::users::features::get_user_permissions::query_get_permissions_by_identity_id;
+use crate::users::domain::{Role, UserErrors};
 use crate::users::UsersModule;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -10,14 +8,14 @@ use axum::Json;
 use modular_monolith_common::auth::issue_hs512_jwt;
 use modular_monolith_common::auth::verify_password_async;
 use modular_monolith_common::auth::AuthConfig;
-use modular_monolith_common::domain::AppResult;
+use modular_monolith_common::domain::{AppError, AppResult};
 use modular_monolith_common::kernel::Validator;
 use modular_monolith_common::web::api_problem;
 use modular_monolith_common::web::null_as_empty;
 use modular_monolith_common::web::ApiJson;
 use serde::Deserialize;
 use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -43,7 +41,6 @@ pub struct LoginUserHandler;
 
 impl LoginUserHandler {
     pub async fn handle(
-        db: &UsersDb,
         pool: &PgPool,
         auth_config: &AuthConfig,
         cmd: LoginUserCommand,
@@ -58,41 +55,56 @@ impl LoginUserHandler {
             "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY";
 
         let normalized_email = cmd.email.trim().to_ascii_lowercase();
-        let Some(user) = db.get_by_email(&normalized_email).await? else {
+        let credentials: Option<(Uuid, String, Option<String>)> = sqlx::query_as(
+            "SELECT id, identity_id, password_hash FROM users.users WHERE email = $1",
+        )
+        .bind(normalized_email)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| AppError::failure("Users.QueryError", e.to_string()))?;
+        let Some((user_id, identity_id, Some(stored_hash))) = credentials else {
             let _ = verify_password_async(cmd.password, DUMMY_ARGON2ID_HASH.to_string()).await;
             return Err(UserErrors::invalid_credentials());
         };
-        let Some(ref stored_hash) = user.password_hash else {
-            let _ = verify_password_async(cmd.password, DUMMY_ARGON2ID_HASH.to_string()).await;
-            return Err(UserErrors::invalid_credentials());
-        };
-        if stored_hash.trim().is_empty()
-            || !verify_password_async(cmd.password, stored_hash.clone()).await
+        if stored_hash.trim().is_empty() || !verify_password_async(cmd.password, stored_hash).await
         {
             return Err(UserErrors::invalid_credentials());
         }
-        if !user.is_active {
-            return Err(UserErrors::deactivated());
-        }
 
-        let mut roles: Vec<String> = user.roles.iter().map(|r| r.as_str().to_string()).collect();
-        roles.sort();
-
-        let token = issue_hs512_jwt(auth_config, user.id, &user.identity_id, &user.email, &roles)?;
-
-        let permissions = query_get_permissions_by_identity_id(pool, &user.identity_id)
-            .await?
-            .map(|p| p.permissions)
-            .unwrap_or_default();
-
+        // Access may change during password verification. Read the active profile and its grants
+        // in one snapshot, including accounts without any grants.
+        let profile = sqlx::query(
+            r#"SELECT u.email, u.first_name, u.last_name,
+                      ARRAY(SELECT r.role_name FROM users.user_roles r
+                            WHERE r.user_id = u.id ORDER BY r.role_name) AS roles,
+                      ARRAY(SELECT DISTINCT p.permission_code FROM users.user_roles r
+                            JOIN users.role_permissions p ON p.role_name = r.role_name
+                            WHERE r.user_id = u.id ORDER BY p.permission_code) AS permissions
+               FROM users.users u
+               WHERE u.id = $1 AND u.identity_id = $2 AND u.is_active"#,
+        )
+        .bind(user_id)
+        .bind(&identity_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| AppError::failure("Users.QueryError", e.to_string()))?
+        .ok_or_else(UserErrors::deactivated)?;
+        let email: String = profile.get("email");
+        let roles: Vec<String> = profile
+            .get::<Vec<String>, _>("roles")
+            .iter()
+            .filter_map(|name| Role::from_name(name))
+            .map(|role| role.as_str().to_owned())
+            .collect();
+        let access_token = issue_hs512_jwt(auth_config, user_id, &identity_id, &email, &roles)?;
         Ok(AuthTokenResponse {
-            access_token: token,
-            user_id: user.id,
-            email: user.email,
-            first_name: user.first_name,
-            last_name: user.last_name,
+            access_token,
+            user_id,
+            email,
+            first_name: profile.get("first_name"),
+            last_name: profile.get("last_name"),
             roles,
-            permissions,
+            permissions: profile.get("permissions"),
         })
     }
 }
@@ -114,7 +126,6 @@ pub(crate) async fn login_user(
         return Err(api_problem(UserErrors::local_auth_disabled_login()));
     }
     let resp = LoginUserHandler::handle(
-        &module.db,
         &module.pool,
         &module.auth_config,
         LoginUserCommand {

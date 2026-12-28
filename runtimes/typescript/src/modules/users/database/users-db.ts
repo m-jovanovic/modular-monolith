@@ -60,7 +60,6 @@ export class UsersDb {
     return runInSchemaTransaction(this.pool, USERS_SCHEMA, (tx) => work(new UsersTransaction(tx, this.wakeupSignal)));
   }
 
-  /** The account signing in. One read, so it runs without a transaction. */
   public async findUserByEmail(email: string): Promise<User | null> {
     const res = await this.pool.query<UserDbRow>(USER_BY_EMAIL_SQL, [email]);
     return hydrateUserFromRows(res.rows);

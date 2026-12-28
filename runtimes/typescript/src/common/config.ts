@@ -163,18 +163,17 @@ export function parseDatabaseConnection(rawInput: string): PgConnectionOptions {
   }
 
   const kv = new Map<string, string>();
-  for (const segment of trimmed.split(";")) {
-    const part = segment.trim();
-    if (!part) {
-      continue;
+  // ADO.NET allows semicolons inside quotes and doubles a matching quote to escape it.
+  // A sticky match rejects malformed quoting instead of resuming in the middle of a value.
+  const setting = /([^;=]*)(?:=\s*(?:"((?:[^"]|"")*)"|'((?:[^']|'')*)'|((?![\s"'])[^;]*))\s*)?(?:;|$)/y;
+  while (setting.lastIndex < trimmed.length) {
+    const match = setting.exec(trimmed);
+    if (!match) {
+      throw new Error("Malformed quoted database setting.");
     }
-    const eqIdx = part.indexOf("=");
-    if (eqIdx <= 0) {
-      continue;
-    }
-    const key = part.slice(0, eqIdx).trim().toLowerCase();
-    const val = part.slice(eqIdx + 1).trim();
-    kv.set(key, val);
+    const [, key, double, single, plain] = match;
+    const value = double?.replaceAll('""', '"') ?? single?.replaceAll("''", "'") ?? plain?.trimEnd();
+    if (value !== undefined) kv.set(key!.trim().toLowerCase(), value);
   }
 
   const host = kv.get("host") ?? kv.get("server") ?? "localhost";

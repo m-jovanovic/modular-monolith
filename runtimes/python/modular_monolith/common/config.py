@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 
 from modular_monolith.common.trusted_proxies import TrustedProxies
@@ -45,6 +46,13 @@ _SSL_MODES = {
 }
 
 
+# ADO.NET quotes the entire value. Doubled matching quotes escape one, and only an
+# unquoted semicolon ends a setting. Match at the current position so malformed quotes fail.
+_DATABASE_SETTING = re.compile(
+    r"""([^;=]*)(?:=\s*(?:"((?:[^"]|"")*)"|'((?:[^']|'')*)'|((?![\s"'])[^;]*))\s*)?(?:;|$)"""
+)
+
+
 def parse_database_dsn(database_url: str | None, ado_connection_string: str | None) -> str:
     if database_url and database_url.strip():
         return database_url.strip()
@@ -55,13 +63,22 @@ def parse_database_dsn(database_url: str | None, ado_connection_string: str | No
             return raw
 
         kv_map: dict[str, str] = {}
-        for part in raw.split(";"):
-            segment = part.strip()
-            if not segment or "=" not in segment:
+        pos = 0
+        while pos < len(raw):
+            match = _DATABASE_SETTING.match(raw, pos)
+            if match is None:
+                raise ValueError("Malformed quoted database setting.")
+            pos = match.end()
+            key, double, single, plain = match.groups()
+            key = key.strip().lower()
+            if double is not None:
+                val = double.replace('""', '"')
+            elif single is not None:
+                val = single.replace("''", "'")
+            elif plain is not None:
+                val = plain.rstrip()
+            else:
                 continue
-            k, v = segment.split("=", 1)
-            key = k.strip().lower()
-            val = v.strip()
             if key in ("host", "server", "data source"):
                 kv_map["host"] = val
             elif key == "port":

@@ -196,6 +196,46 @@ public sealed class RabbitMqEventBusTests(RabbitMqBroker broker) : IClassFixture
     }
 
     [Fact]
+    public async Task CancelledConsumer_RebindsItsQueueOnceAndStopsWithTheHost()
+    {
+        const string queue = "tests.pong";
+        Probe probe = new();
+        using IHost host = BuildHost(probe);
+        await host.StartAsync();
+        try
+        {
+            IEventBus bus = host.Services.GetRequiredService<IEventBus>();
+            PongIntegrationEvent first = new(Guid.NewGuid(), DateTime.UtcNow);
+            await bus.PublishAsync(first);
+            Assert.True(await WaitUntilAsync(() => probe.Pongs.Contains(first.Id)));
+            await WithChannelAsync(async channel =>
+            {
+                await channel.QueueDeleteAsync(queue);
+                await channel.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false,
+                    arguments: new Dictionary<string, object?>
+                    {
+                        ["x-dead-letter-exchange"] = "tests.dead-letter",
+                        ["x-dead-letter-routing-key"] = queue
+                    });
+                Assert.True(await WaitUntilAsync(async () => await channel.ConsumerCountAsync(queue) == 1));
+                Assert.Equal(1u, await channel.ConsumerCountAsync("tests.ping"));
+                return true;
+            });
+
+            PongIntegrationEvent second = new(Guid.NewGuid(), DateTime.UtcNow);
+            await bus.PublishAsync(second);
+            Assert.True(await WaitUntilAsync(() => probe.Pongs.Contains(second.Id)));
+            Assert.Equal(2, probe.Pongs.Count);
+        }
+        finally
+        {
+            await host.StopAsync();
+        }
+
+        Assert.Equal(0u, await WithChannelAsync(channel => channel.ConsumerCountAsync(queue)));
+    }
+
+    [Fact]
     public async Task Publish_RequiresARouteOnlyForEventsWithSubscribers()
     {
         Probe probe = new();

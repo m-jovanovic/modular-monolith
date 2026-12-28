@@ -13,6 +13,7 @@ using ModularMonolith.Modules.Inventory.Features.Stock;
 using ModularMonolith.Modules.Orders.Database;
 using ModularMonolith.Modules.Orders.Features.Orders;
 using ModularMonolith.Modules.Shipments.Features.Shipments;
+using ModularMonolith.Modules.Users.Features.Users;
 using Npgsql;
 using Xunit;
 
@@ -20,6 +21,43 @@ namespace ModularMonolith.IntegrationTests;
 
 public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClassFixture<ModularMonolithWebAppFactory>
 {
+    [Fact]
+    public async Task UserPageAndCount_SeeTheSameCommittedRows()
+    {
+        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+        GetUsersQueryHandler users = scope.ServiceProvider.GetRequiredService<GetUsersQueryHandler>();
+        string term = Guid.CreateVersion7().ToString("N");
+        const string insert = """
+            INSERT INTO users.users (id, email, first_name, last_name, identity_id, is_active, created_at_utc)
+            VALUES (gen_random_uuid(), @email, 'Page', 'Test', gen_random_uuid()::text, true, now())
+            """;
+        await using NpgsqlConnection writer = new(factory.ConnectionString);
+        await writer.OpenAsync();
+        await writer.ExecuteAsync(insert, new { email = $"{term}1@example.com" });
+
+        // Only the page joins user_roles. Hold it until the count has run and another user commits.
+        await using NpgsqlTransaction transaction = await writer.BeginTransactionAsync();
+        await writer.ExecuteAsync("LOCK TABLE users.user_roles IN ACCESS EXCLUSIVE MODE", transaction: transaction);
+        Task<Result<PagedList<UserResponse>>> pending = users.Handle(new GetUsersQuery(SearchTerm: term));
+        await using NpgsqlConnection observer = new(factory.ConnectionString);
+        const string blocked = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE @pid = ANY(pg_blocking_pids(pid)))";
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        while (!await observer.ExecuteScalarAsync<bool>(blocked, new { pid = writer.ProcessID }))
+        {
+            await Task.Delay(20, timeout.Token);
+        }
+
+        await writer.ExecuteAsync(insert, new { email = $"{term}2@example.com" }, transaction);
+        await transaction.CommitAsync();
+        PagedList<UserResponse> page = (await pending).ValueOrThrow;
+        Assert.Equal(1, page.TotalCount);
+        Assert.Single(page.Items);
+
+        PagedList<UserResponse> pastEnd = (await users.Handle(new GetUsersQuery(Page: 3, PageSize: 1, SearchTerm: term))).ValueOrThrow;
+        Assert.Equal(2, pastEnd.TotalCount);
+        Assert.Empty(pastEnd.Items);
+    }
+
     [Fact]
     public async Task ConcurrentFirstSignIns_ResolveOneAccountWithoutLinkingByEmail()
     {
@@ -295,6 +333,44 @@ public sealed class HardeningTests(ModularMonolithWebAppFactory factory) : IClas
         Assert.Equal("Rejected", rejection.Status);
         Assert.InRange(rejection.Reason.Length, 1, ReserveOrderStockCommandHandler.MaxRejectionReasonLength);
         Assert.EndsWith("more lines cannot be reserved.", rejection.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MissingReservedStock_RollsBackReleaseAndDispatch()
+    {
+        await using AsyncServiceScope scope = factory.Services.CreateAsyncScope();
+        IServiceProvider services = scope.ServiceProvider;
+        Guid orderId = Guid.CreateVersion7();
+        Guid productId = Guid.CreateVersion7();
+        Assert.True((await services.GetRequiredService<ProvisionStockItemCommandHandler>().Handle(
+            new ProvisionStockItemCommand(productId, $"MISS-{productId:N}", "Widget"))).IsSuccess);
+        await using NpgsqlConnection connection = new(factory.ConnectionString);
+        await connection.ExecuteAsync("UPDATE inventory.stock_items SET quantity_on_hand = 10 WHERE product_id = @productId", new { productId });
+        Assert.True((await services.GetRequiredService<ReserveOrderStockCommandHandler>().Handle(
+            new ReserveOrderStockCommand(orderId, "ORD-MISS", "Dock", "1 Street", "Austin", "USA", "78701",
+                [new ReserveOrderStockLine(productId, "MISS", "Widget", 2)]))).IsSuccess);
+        await factory.WaitForAsyncProcessingAsync();
+        await connection.ExecuteAsync(
+            """
+            INSERT INTO inventory.stock_reservation_lines (id, stock_reservation_id, product_id, sku, product_name, quantity)
+            SELECT gen_random_uuid(), id, gen_random_uuid(), 'MISSING', 'Missing', 1
+            FROM inventory.stock_reservations WHERE order_id = @orderId
+            """, new { orderId });
+        const string count = "SELECT COUNT(*)::int FROM inventory.stock_movements WHERE product_id = @productId";
+        int before = await connection.ExecuteScalarAsync<int>(count, new { productId });
+
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => services.GetRequiredService<ReleaseOrderStockCommandHandler>()
+            .Handle(new ReleaseOrderStockCommand(orderId, "ORD-MISS")));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => services.GetRequiredService<CommitDispatchedStockCommandHandler>()
+            .Handle(new CommitDispatchedStockCommand(orderId, "SHP-MISS")));
+
+        Assert.Equal("Reserved", await connection.ExecuteScalarAsync<string>(
+            "SELECT status FROM inventory.stock_reservations WHERE order_id = @orderId", new { orderId }));
+        Assert.False(await connection.ExecuteScalarAsync<bool>(
+            "SELECT EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id = @orderId)", new { orderId }));
+        Assert.Equal(before, await connection.ExecuteScalarAsync<int>(count, new { productId }));
+        Assert.Equal((10, 2), await connection.QuerySingleAsync<(int, int)>(
+            "SELECT quantity_on_hand, quantity_reserved FROM inventory.stock_items WHERE product_id = @productId", new { productId }));
     }
 
     [Fact]

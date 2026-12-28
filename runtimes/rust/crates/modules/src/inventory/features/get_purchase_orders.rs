@@ -70,35 +70,35 @@ impl GetPurchaseOrdersHandler {
             ""
         };
         let filter = where_clause(&filters);
-        let total_count: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
-            "SELECT COUNT(*) FROM inventory.purchase_orders p {count_join} {filter}"
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            r#"SELECT t.total_count, page.*
+               FROM (
+                   SELECT COUNT(*) AS total_count
+                   FROM inventory.purchase_orders p {count_join} {filter}
+               ) t
+               LEFT JOIN (
+                   SELECT p.id, p.product_id, s.sku, s.product_name, p.supplier, p.ordered_quantity,
+                          p.received_quantity, p.status, p.created_at_utc, p.updated_at_utc
+                   FROM inventory.purchase_orders p
+                   JOIN inventory.stock_items s ON s.product_id = p.product_id
+                   {filter}
+                   ORDER BY p.created_at_utc DESC, p.id DESC
+                   LIMIT $2 OFFSET $3
+               ) page ON true
+               ORDER BY page.created_at_utc DESC, page.id DESC"#
         )))
         .bind(&search)
         .bind(i64::from(page_size))
         .bind(offset)
         .bind(status)
-        .fetch_one(pool)
+        .fetch_all(pool)
         .await
         .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
-        let rows = sqlx::query(AssertSqlSafe(format!(
-        r#"SELECT p.id, p.product_id, s.sku, s.product_name, p.supplier, p.ordered_quantity, p.received_quantity,
-                  p.status, p.created_at_utc, p.updated_at_utc
-           FROM inventory.purchase_orders p
-           JOIN inventory.stock_items s ON s.product_id = p.product_id
-           {filter}
-           ORDER BY p.created_at_utc DESC, p.id DESC
-           LIMIT $2 OFFSET $3"#
-    )))
-    .bind(&search)
-    .bind(i64::from(page_size))
-    .bind(offset)
-    .bind(status)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| AppError::failure("Inventory.QueryError", e.to_string()))?;
 
+        let total_count: i64 = rows[0].get("total_count");
         let items = rows
             .iter()
+            .filter(|r| r.get::<Option<Uuid>, _>("id").is_some())
             .map(|r| PurchaseOrderResponse {
                 id: r.get("id"),
                 product_id: r.get("product_id"),

@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using Dapper;
 using Microsoft.AspNetCore.Builder;
@@ -51,13 +52,16 @@ internal sealed class GetPurchaseOrdersQueryHandler(NpgsqlDataSource db)
             searchPattern is null ? null : SearchFilter);
 
         await using DbConnection connection = await db.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(
             new CommandDefinition(
                 Sql(where, searching: searchPattern is not null),
                 new { Status = status, SearchPattern = searchPattern, PageSize = pageSize, Offset = offset },
+                transaction,
                 cancellationToken: cancellationToken));
         int totalCount = await multi.ReadSingleAsync<int>();
         PurchaseOrderResponse[] rows = (await multi.ReadAsync<PurchaseOrderResponse>()).ToArray();
+        await transaction.CommitAsync(cancellationToken);
         return new PagedList<PurchaseOrderResponse>(rows, page, pageSize, totalCount);
     }
 

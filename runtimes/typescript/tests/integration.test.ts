@@ -9,6 +9,7 @@ import { type AppRuntimeInstance, bootstrapModularMonolithApp } from "../src/api
 import { type IIntegrationEvent } from "../src/common/event-bus/events.js";
 import { getSpanExporter, setSpanExporter } from "../src/common/telemetry.js";
 import { Money, newUuid } from "../src/common/domain/index.js";
+import { Argon2idPasswordHasher } from "../src/common/auth/crypto.js";
 import { HmacJwtProvider } from "../src/common/auth/jwt.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
 import { DbQueryExecutor, createPgPool, type PgPool, type PgPoolClient, runInSchemaTransaction, setSilenceLimit, verifyZeroPublicSchemaTables } from "../src/common/database.js";
@@ -41,6 +42,7 @@ import { ShipmentsDb } from "../src/modules/shipments/database/shipments-db.js";
 import { CancelShipmentByOrderCommandHandler } from "../src/modules/shipments/features/cancel-shipment-by-order.js";
 import { CreateShipmentForOrderCommandHandler } from "../src/modules/shipments/features/create-shipment-for-order.js";
 import { createUserProfileUpdatedIntegrationEvent, createUserRegisteredIntegrationEvent } from "../src/modules/users/contracts/index.js";
+import { LoginUserCommandHandler } from "../src/modules/users/features/login-user.js";
 import { UsersDb } from "../src/modules/users/database/users-db.js";
 import { UpdateUserProfileCommandHandler } from "../src/modules/users/features/update-user-profile.js";
 import { ChangeUserRoleCommandHandler } from "../src/modules/users/features/change-user-role.js";
@@ -910,6 +912,38 @@ describe(
       assert.equal((await stockOf(productId))?.on_hand, 1);
     });
 
+    it("missing stock rolls back the entire release and dispatch", async () => {
+      const deps = { db: new InventoryDb(runtime.pool, new OutboxWakeupSignal()), clock: () => new Date() };
+      const orderId = newUuid();
+      const orderNumber = "ORD-INCOMPLETE";
+      const productId = await stockedProduct(10);
+      const missing = newUuid();
+      const result = await new ReserveOrderStockCommandHandler(deps).handle({
+        orderId, orderNumber, recipientName: "Ada", shippingStreet: "1 Main",
+        shippingCity: "London", shippingCountry: "UK", shippingPostalCode: "N1",
+        lines: [{ productId, sku: "REAL", productName: "Real", quantity: 3 }],
+      });
+      assert.ok(result.isSuccess);
+      await runtime.pool.query(
+        `INSERT INTO inventory.stock_reservation_lines (id, stock_reservation_id, product_id, sku, product_name, quantity)
+         SELECT $1, id, $2, 'MISSING', 'Missing', 1 FROM inventory.stock_reservations WHERE order_id = $3`,
+        [newUuid(), missing, orderId],
+      );
+
+      for (const transition of [
+        () => new ReleaseOrderStockCommandHandler(deps).handle({ orderId, orderNumber }),
+        () => new CommitDispatchedStockCommandHandler(deps).handle({ orderId, shipmentNumber: "SHP-1" }),
+      ]) {
+        await assert.rejects(transition, new RegExp(missing));
+        assert.deepEqual(await stockOf(productId), { on_hand: 10, reserved: 3, movements: 2 });
+        const { rows } = await runtime.pool.query(
+          `SELECT status, EXISTS(SELECT 1 FROM inventory.cancelled_orders WHERE order_id = $1) AS cancelled
+           FROM inventory.stock_reservations WHERE order_id = $1`, [orderId],
+        );
+        assert.deepEqual(rows, [{ status: "Reserved", cancelled: false }]);
+      }
+    });
+
     it("saga events delivered twice, or for an order that is not there, change nothing the second time", async () => {
       const clock = () => new Date();
       const inventory = new InventoryDb(runtime.pool, new OutboxWakeupSignal());
@@ -1491,6 +1525,40 @@ describe(
         "SELECT first_name FROM orders.customers WHERE id = $1::uuid", [userId],
       );
       assert.deepEqual(projected.rows, [{ first_name: "Admiral" }]);
+    });
+
+    it("login rechecks status, roles and grants after password verification", async () => {
+      const command = { email: "snapshot-" + newUuid() + "@example.com", password: "Demo!User123" };
+      const registration = await reqJson<{ userId: string }>(runtime, "POST", "/api/users/register", {
+        body: { ...command, firstName: "Ada", lastName: "Byron" },
+      });
+      assert.equal(registration.status, 201);
+      const passwordHasher = new Argon2idPasswordHasher();
+      const jwtProvider = new HmacJwtProvider(config.jwt);
+      const handler = new LoginUserCommandHandler({ db: new DbQueryExecutor(runtime.pool), passwordHasher, jwtProvider });
+      const verify = passwordHasher.verify.bind(passwordHasher);
+      const changedWhileHashing = (sql: string) => {
+        passwordHasher.verify = async (password, hash) => {
+          const valid = await verify(password, hash);
+          await runtime.pool.query(sql, [registration.data.userId]);
+          return valid;
+        };
+        return handler.handle(command);
+      };
+
+      const changed = await changedWhileHashing("UPDATE users.user_roles SET role_name = 'CatalogManager' WHERE user_id = $1");
+      assert.ok(changed.isSuccess);
+      assert.deepEqual(changed.value.roles, ["CatalogManager"]);
+      assert.equal((await jwtProvider.verifyToken(changed.value.accessToken))?.["role"], "CatalogManager");
+      assert.ok(changed.value.permissions.includes("catalog:modify"));
+
+      const empty = await changedWhileHashing("DELETE FROM users.user_roles WHERE user_id = $1");
+      assert.ok(empty.isSuccess);
+      assert.deepEqual(empty.value.roles, []);
+      assert.deepEqual(empty.value.permissions, []);
+      const disabled = await changedWhileHashing("UPDATE users.users SET is_active = FALSE WHERE id = $1");
+      assert.ok(disabled.isFailure);
+      assert.equal(disabled.error.code, "Users.Deactivated");
     });
 
     it("a profile update and a role change of one user never overwrite each other's columns", async () => {

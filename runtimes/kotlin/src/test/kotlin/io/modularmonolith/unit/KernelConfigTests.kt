@@ -116,6 +116,20 @@ class KernelConfigTests {
     }
 
     @Test
+    fun readsQuotedDatabaseSettingsWithoutSplittingCredentials() {
+        val database = AppConfig.parseDatabase(
+            """Host=db;User Id='alice;owner';Pwd=" a;Host=other;""secret"" " ;Database=app""",
+        )
+        assertEquals("jdbc:postgresql://db:5432/app", database.jdbcUrl)
+        assertEquals("alice;owner", database.username)
+        assertEquals(" a;Host=other;\"secret\" ", database.password)
+        for (bad in listOf("Pwd='secret;Host=other", "Pwd='secret'junk")) {
+            val error = assertFailsWith<IllegalStateException> { AppConfig.parseDatabase(bad) }
+            assertFalse(error.message.orEmpty().contains("secret"))
+        }
+    }
+
+    @Test
     fun `fails fast on an unsafe token secret`() {
         refuses("must be explicitly configured", emptyMap())
         refuses("at least 64", mapOf("JWT_SECRET_KEY" to "short"))
@@ -133,7 +147,11 @@ class KernelConfigTests {
         refuses("Authority must be configured", oidc + ("AUTH_OIDC_AUDIENCE" to "api"))
         val insecure = oidc + mapOf("AUTH_OIDC_AUDIENCE" to "api", "AUTH_OIDC_AUTHORITY" to "http://id")
         refuses("https://", insecure)
-        assertEquals("http://id", AppConfig(insecure + ("AUTH_OIDC_REQUIRE_HTTPS" to "false")).oidc.authority)
+        for (key in listOf("Authentication__Oidc__RequireHttpsMetadata", "AUTH_OIDC_REQUIRE_HTTPS")) {
+            refuses("must be true or false", insecure + (key to "tru"))
+            refuses("https://", insecure + (key to "True"))
+            assertFalse(AppConfig(insecure + (key to " false ")).oidc.requireHttpsMetadata)
+        }
     }
 
     @Test

@@ -67,6 +67,43 @@ func TestCatalogEndpointsAgainstAnEmptyDatabase(t *testing.T) {
 	})
 }
 
+func TestSeedDemoCatalogSkipsExistingCatalog(t *testing.T) {
+	ctx := t.Context()
+	pool := moduletest.IsolatedDatabase(t, "catalog_existing")
+	if err := catalog.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	mod := catalog.New(pool, common.Clock(common.SystemClock), moduletest.NewBus(), nil, moduletest.Outbox)
+	// Unrelated and mixed catalogs, a custom SKU, a missing earlier product,
+	// two empty demo categories, and the right SKUs assigned to the wrong categories.
+	for _, step := range []struct {
+		sql                  string
+		categories, products int
+	}{
+		{`INSERT INTO catalog.categories (id, slug, name, description, created_at_utc) VALUES (gen_random_uuid(), 'equipment', 'Equipment', '', now())`, 1, 0},
+		{`INSERT INTO catalog.categories (id, slug, name, description, created_at_utc) VALUES (gen_random_uuid(), 'compute-nodes', 'Compute', '', now())`, 2, 0},
+		{`DELETE FROM catalog.categories WHERE slug = 'equipment';
+		  INSERT INTO catalog.products (id, category_id, sku, name, description, unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc)
+		  SELECT gen_random_uuid(), id, 'CUSTOM', 'Custom', '', 1, 'USD', 1, 'Draft', now(), now() FROM catalog.categories`, 1, 1},
+		{`UPDATE catalog.products SET sku = 'GPU-MOD-H200'`, 1, 1},
+		{`DELETE FROM catalog.products;
+		  INSERT INTO catalog.categories (id, slug, name, description, created_at_utc) VALUES (gen_random_uuid(), 'optical-networking', 'Optical', '', now())`, 2, 0},
+		{`INSERT INTO catalog.products (id, category_id, sku, name, description, unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc)
+		  SELECT gen_random_uuid(), id, CASE slug WHEN 'compute-nodes' THEN 'SRV-BLADE-X2' ELSE 'GPU-MOD-H200' END, 'Custom', '', 1, 'USD', 1, 'Draft', now(), now() FROM catalog.categories`, 2, 2},
+	} {
+		if _, err := pool.Exec(ctx, step.sql); err != nil {
+			t.Fatal(err)
+		}
+		if err := mod.SeedDemoCatalog(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var categories, products int
+		if err := pool.QueryRow(ctx, "SELECT (SELECT COUNT(*) FROM catalog.categories), (SELECT COUNT(*) FROM catalog.products)").Scan(&categories, &products); err != nil || categories != step.categories || products != step.products {
+			t.Fatalf("after %s got %d categories and %d products (%v)", step.sql, categories, products, err)
+		}
+	}
+}
+
 func TestInterruptedDemoCatalogSeedResumesWithoutRewritingData(t *testing.T) {
 	ctx := t.Context()
 	pool := moduletest.IsolatedDatabase(t, "catalog_seed")

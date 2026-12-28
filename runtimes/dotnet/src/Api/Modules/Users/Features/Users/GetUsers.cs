@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using Dapper;
 using Microsoft.AspNetCore.Builder;
@@ -35,14 +36,17 @@ internal sealed class GetUsersQueryHandler(NpgsqlDataSource dataSource)
             role is null ? null : "id IN (SELECT r.user_id FROM users.user_roles r WHERE r.role_name = @Role)",
             status is null ? null : "(CASE WHEN is_active THEN 'Active' ELSE 'Deactivated' END) = @Status");
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
 
         await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(
             new CommandDefinition(
                 Sql(where),
                 new { SearchPattern = searchPattern, Role = role, Status = status, PageSize = pageSize, Offset = offset },
+                transaction,
                 cancellationToken: cancellationToken));
         int totalCount = await multi.ReadSingleAsync<int>();
         IEnumerable<UserRow> rows = await multi.ReadAsync<UserRow>();
+        await transaction.CommitAsync(cancellationToken);
 
         UserResponse[] users = rows
             .GroupBy(r => r.Id)

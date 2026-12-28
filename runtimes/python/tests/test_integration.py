@@ -2955,6 +2955,38 @@ class CommandRowLockAndUniqueRaceTests(unittest.IsolatedAsyncioTestCase):
             await conn.execute("INSERT INTO users.user_roles (user_id, role_name) VALUES (%s, 'Customer')", (user_id,))
         return user_id, email
 
+    async def test_page_and_count_share_a_snapshot_when_a_user_commits_during_the_count(self) -> None:
+        from modular_monolith.common.database import PostgresQueryExecutor
+        from modular_monolith.modules.users.features.get_users import GetUsersQuery, GetUsersQueryHandler
+
+        executor = PostgresQueryExecutor(self.pool)
+        first, email = await self._user()
+        second = uuid4()
+        lock = first.int >> 65
+        async with self.pool.connection() as writer, writer.transaction():
+            await writer.execute("SELECT pg_advisory_xact_lock(%s)", (lock,))
+            # The count takes its snapshot before waiting for the writer to commit.
+            read = asyncio.create_task(
+                executor.fetch_page(
+                    (
+                        "SELECT count(*) FROM users.users CROSS JOIN (SELECT pg_advisory_xact_lock(%s)) gate "
+                        "WHERE id IN (%s, %s)",
+                        (lock, first, second),
+                    ),
+                    ("SELECT id FROM users.users WHERE id IN (%s, %s)", (first, second)),
+                )
+            )
+            await asyncio.wait_for(_wait_until_blocked_on(self, self.pool, "pg_advisory_xact_lock", read), 5)
+            await writer.execute(
+                "INSERT INTO users.users (id, email, first_name, last_name, identity_id, is_active, created_at_utc) "
+                "VALUES (%s, %s, 'Ada', 'Byron', %s, TRUE, now())",
+                (second, f"next-{email}", str(second)),
+            )
+
+        self.assertEqual((1, [{"id": first}]), await read)
+        page = await GetUsersQueryHandler(executor).handle(GetUsersQuery(search_term=email, page=3, page_size=1))
+        self.assertEqual((2, []), (page.value.total_count, page.value.items))
+
     async def test_price_update_waiting_on_a_discontinue_does_not_write_the_product_back_as_active(self) -> None:
         from modular_monolith.common.kernel import system_clock
         from modular_monolith.modules.catalog.database.catalog_db import CatalogDb
@@ -3020,6 +3052,48 @@ class CommandRowLockAndUniqueRaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([["WarehouseOperator"]], roles_seen_at_eviction)
         self.assertTrue((await handler.handle(ChangeUserRoleCommand(uuid4(), "Admin"))).is_failure)
 
+    async def test_login_rechecks_status_roles_and_grants_after_password_verification(self) -> None:
+        import psycopg
+
+        from modular_monolith.common.auth import Argon2idPasswordHasher, Hs512JwtProvider
+        from modular_monolith.common.database import PostgresQueryExecutor
+        from modular_monolith.modules.users.features.login_user import LoginUserCommand, LoginUserCommandHandler
+
+        user_id, email = await self._user()
+        command = LoginUserCommand(email, "Demo!User123")
+        hasher = Argon2idPasswordHasher()
+        jwt = Hs512JwtProvider("iss", "aud", "x" * 64)
+        login = LoginUserCommandHandler(hasher, jwt, PostgresQueryExecutor(self.pool))
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                "UPDATE users.users SET password_hash = %s WHERE id = %s",
+                (hasher.hash_password(command.password), user_id),
+            )
+
+        verify = hasher.verify_password
+
+        async def changed_while_hashing(sql: str) -> Any:
+            def change(password: str, password_hash: str) -> bool:
+                valid = verify(password, password_hash)
+                with psycopg.connect(TEST_DB_URL) as writer:
+                    writer.execute(sql, (user_id,))
+                return valid
+
+            with patch.object(hasher, "verify_password", change):
+                return await login.handle(command)
+
+        changed = await changed_while_hashing(
+            "UPDATE users.user_roles SET role_name = 'CatalogManager' WHERE user_id = %s"
+        )
+        self.assertEqual(["CatalogManager"], changed.value.roles)
+        self.assertEqual(["CatalogManager"], jwt.verify_token(changed.value.access_token)["roles"])
+        self.assertIn("catalog:modify", changed.value.permissions)
+
+        empty = await changed_while_hashing("DELETE FROM users.user_roles WHERE user_id = %s")
+        self.assertEqual(([], []), (empty.value.roles, empty.value.permissions))
+        disabled = await changed_while_hashing("UPDATE users.users SET is_active = FALSE WHERE id = %s")
+        self.assertEqual("Users.Deactivated", disabled.error.code)
+
     async def test_registration_and_login_hash_with_no_pooled_connection_and_a_lost_email_race_is_a_conflict(
         self,
     ) -> None:
@@ -3028,7 +3102,6 @@ class CommandRowLockAndUniqueRaceTests(unittest.IsolatedAsyncioTestCase):
         from modular_monolith.common.kernel import system_clock
         from modular_monolith.modules.users.database.users_db import UsersDb
         from modular_monolith.modules.users.domain import UserRegisteredDomainEvent
-        from modular_monolith.modules.users.features.get_user_permissions import GetUserPermissionsQueryHandler
         from modular_monolith.modules.users.features.login_user import LoginUserCommand, LoginUserCommandHandler
         from modular_monolith.modules.users.features.register_user import (
             RegisterUserCommand,
@@ -3056,7 +3129,7 @@ class CommandRowLockAndUniqueRaceTests(unittest.IsolatedAsyncioTestCase):
         db.on(UserRegisteredDomainEvent, "Test", _published)
         register = RegisterUserCommandHandler(_Hasher(), system_clock, db)
         jwt = Hs512JwtProvider("iss", "aud", "x" * 64)
-        login = LoginUserCommandHandler(_Hasher(), jwt, GetUserPermissionsQueryHandler(PostgresQueryExecutor(pool)), db)
+        login = LoginUserCommandHandler(_Hasher(), jwt, PostgresQueryExecutor(pool))
 
         email = f"{uuid4().hex}@example.com"
         registered = await register.handle(RegisterUserCommand(email, "Demo!User123", "Ada", "Byron"))
@@ -3337,6 +3410,45 @@ class InventoryRepeatedEventTests(unittest.IsolatedAsyncioTestCase):
             ).fetchone()
         return row["quantity_on_hand"], row["quantity_reserved"], row["movements"]
 
+    async def test_purchase_orders_keep_the_filtered_total_past_the_last_page(self) -> None:
+        from modular_monolith.common.database import PostgresQueryExecutor
+        from modular_monolith.modules.inventory.features.get_purchase_orders import ListPurchaseOrdersHandler
+
+        supplier = f"Supplier-{uuid4().hex}"
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO inventory.purchase_orders (id, product_id, supplier, ordered_quantity, received_quantity, "
+                "status, created_at_utc, updated_at_utc) VALUES (%s, %s, %s, 5, 0, 'Open', now(), now())",
+                (uuid4(), self.product_id, supplier),
+            )
+        orders = ListPurchaseOrdersHandler(PostgresQueryExecutor(self.pool))
+        page = await orders.handle(page=2, page_size=1, search_term=supplier)
+        self.assertEqual((1, []), (page.total_count, page.items))
+
+    async def test_missing_stock_rolls_back_the_entire_release_and_dispatch(self) -> None:
+        missing = uuid4()
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO inventory.stock_reservation_lines "
+                "(id, stock_reservation_id, product_id, sku, product_name, quantity) "
+                "SELECT %s, id, %s, 'MISSING', 'Missing', 1 FROM inventory.stock_reservations WHERE order_id = %s",
+                (uuid4(), missing, self.order_id),
+            )
+
+        for transition in (self.release, self.commit):
+            with self.assertRaisesRegex(RuntimeError, str(missing)):
+                await transition()
+            self.assertEqual((10, 3, 2), await self._stock())
+            async with self.pool.connection() as conn:
+                row = await (
+                    await conn.execute(
+                        "SELECT status, EXISTS(SELECT 1 FROM inventory.cancelled_orders WHERE order_id = %s) "
+                        "AS cancelled FROM inventory.stock_reservations WHERE order_id = %s",
+                        (self.order_id, self.order_id),
+                    )
+                ).fetchone()
+            self.assertEqual({"status": "Reserved", "cancelled": False}, row)
+
     async def test_a_dispatch_delivered_twice_takes_the_goods_once_and_a_late_release_returns_nothing(self) -> None:
         self.assertEqual((10, 3, 2), await self._stock())
         for repeated in (self.commit, self.commit, self.release):
@@ -3421,7 +3533,6 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
         from modular_monolith.modules.users.database.migrations import apply_users_migrations
         from modular_monolith.modules.users.domain import UserProfileUpdatedDomainEvent
         from modular_monolith.modules.users.features.get_user import GetUserQueryHandler
-        from modular_monolith.modules.users.features.get_user_permissions import GetUserPermissionsQueryHandler
         from modular_monolith.modules.users.features.login_user import LoginUserCommand, LoginUserCommandHandler
         from modular_monolith.modules.users.features.provision_external_user import (
             ProvisionExternalUserCommand,
@@ -3655,8 +3766,7 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(2, failures)
 
             # Users edge cases: deactivated user login, external user provisioning/linking
-            get_perms_q = GetUserPermissionsQueryHandler(qe)
-            login = LoginUserCommandHandler(Argon2idPasswordHasher(), jwt, get_perms_q, users_db).handle
+            login = LoginUserCommandHandler(Argon2idPasswordHasher(), jwt, qe).handle
             provision = ProvisionExternalUserCommandHandler(clock, users_db).handle
             register = users_app.register_user.handle
             self.assertTrue((await GetUserQueryHandler(qe).handle(uuid4())).is_failure)

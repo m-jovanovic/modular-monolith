@@ -36,10 +36,11 @@ class ReleaseOrderStockCommandHandler:
         self._db.update_reservation(reservation)
         for line in reservation.lines:
             stock_item = locked_items.get(line.product_id)
-            if stock_item is not None:
-                movement = stock_item.release_reservation(line.quantity, command.order_number, now)
-                self._db.update_stock_item(stock_item)
-                self._db.insert_movement(movement)
+            if stock_item is None:
+                raise RuntimeError(f"Reservation {reservation.id} references missing stock for {line.product_id}")
+            movement = stock_item.release_reservation(line.quantity, command.order_number, now)
+            self._db.update_stock_item(stock_item)
+            self._db.insert_movement(movement)
 
         await self._db.save_changes()
         return Result.success()

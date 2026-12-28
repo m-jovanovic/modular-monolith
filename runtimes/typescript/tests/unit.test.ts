@@ -423,6 +423,17 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     });
   });
 
+  it("keeps semicolons and escaped quotes inside database settings without exposing malformed values", () => {
+    const cfg = parseDatabaseConnection('Host=db;User Id=\'alice\'\'s;owner\';Pwd= " a;Host=other;""secret"" " ;Database=app');
+    assert.equal(cfg.host, "db");
+    assert.equal(cfg.user, "alice's;owner");
+    assert.equal(cfg.password, ' a;Host=other;"secret" ');
+    assert.equal(cfg.database, "app");
+    for (const bad of ["'secret;Host=other", "'secret'junk", '  "secret']) {
+      assert.throws(() => parseDatabaseConnection("Host=db;Pwd=" + bad), { message: "Malformed quoted database setting." });
+    }
+  });
+
   it("Parses database connections and loads AppConfig with all env overrides", () => {
     assert.throws(() => parseDatabaseConnection("   "), /empty/);
 

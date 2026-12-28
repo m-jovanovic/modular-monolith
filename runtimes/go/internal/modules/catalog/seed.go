@@ -97,8 +97,20 @@ var demoCatalog = []demoCategory{
 	},
 }
 
-// SeedDemoCatalog resumes an interrupted seed without replacing an existing product or category.
+// Each category is committed before its products. Only the first N writes, with the
+// original category/SKU pairings, can be the result of an interrupted seed.
 func (m *Module) SeedDemoCatalog(ctx context.Context) error {
+	var plan []features.SeedEntry
+	for _, demo := range demoCatalog {
+		plan = append(plan, features.SeedEntry{Slug: demo.category.Slug})
+		for _, product := range demo.products {
+			plan = append(plan, features.SeedEntry{Slug: demo.category.Slug, SKU: product.SKU})
+		}
+	}
+	seed, err := m.getCategories.CanSeed(ctx, plan)
+	if err != nil || !seed {
+		return err
+	}
 	for _, demo := range demoCatalog {
 		id, err := m.ensureDemoCategory(ctx, demo.category)
 		if err != nil {

@@ -76,7 +76,7 @@ func New(
 		authMode:          authMode,
 		registerUser:      registerUser,
 		createFirstAdmin:  features.NewCreateFirstAdminHandler(db, registerUser, hasher),
-		loginUser:         features.NewLoginUserHandler(db, pool, hasher, jwtMgr),
+		loginUser:         features.NewLoginUserHandler(pool, hasher, jwtMgr),
 		getUser:           getUser,
 		getUsers:          features.NewGetUsersHandler(pool),
 		updateUserProfile: features.NewUpdateUserProfileHandler(db, clock),

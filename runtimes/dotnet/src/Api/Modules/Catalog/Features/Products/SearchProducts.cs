@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using Dapper;
 using ModularMonolith.Common;
@@ -34,10 +35,7 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
             searchPattern is null ? null : "(p.name ILIKE @SearchPattern OR p.sku ILIKE @SearchPattern)");
 
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
-
-        await using DbTransaction? transaction = searchPattern is null
-            ? null
-            : await connection.BeginTransactionAsync(cancellationToken);
+        await using DbTransaction transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
 
         await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(new CommandDefinition(
             Sql(where, planPerCall: searchPattern is not null),
@@ -55,10 +53,7 @@ internal sealed class SearchProductsQueryHandler(NpgsqlDataSource dataSource)
         int totalCount = await multi.ReadSingleAsync<int>();
         ProductResponse[] items = (await multi.ReadAsync<ProductResponse>()).ToArray();
 
-        if (transaction is not null)
-        {
-            await transaction.CommitAsync(cancellationToken);
-        }
+        await transaction.CommitAsync(cancellationToken);
 
         return new PagedList<ProductResponse>(items, page, pageSize, totalCount);
     }

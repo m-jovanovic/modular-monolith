@@ -109,7 +109,7 @@ def build_users_module(
 
     register_h = RegisterUserCommandHandler(hasher, clock, db)
     provision_h = ProvisionExternalUserCommandHandler(clock, db)
-    login_h = LoginUserCommandHandler(hasher, jwt_provider, get_perms_q, db)
+    login_h = LoginUserCommandHandler(hasher, jwt_provider, query_executor)
     update_profile_h = UpdateUserProfileCommandHandler(db)
     change_role_h = ChangeUserRoleCommandHandler(cache, db)
     change_status_h = ChangeUserStatusCommandHandler(cache, db)

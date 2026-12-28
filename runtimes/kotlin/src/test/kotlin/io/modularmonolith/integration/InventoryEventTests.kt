@@ -11,12 +11,17 @@ import io.modularmonolith.common.eventbus.SubscriptionDispatcher
 import io.modularmonolith.common.eventbus.Subscriptions
 import io.modularmonolith.common.inbox.Inbox
 import io.modularmonolith.common.modules.ModuleServices
+import io.modularmonolith.common.outbox.Outbox
+import io.modularmonolith.common.outbox.WakeupSignal
 import io.modularmonolith.modules.catalog.contracts.ProductDiscontinuedIntegrationEvent
 import io.modularmonolith.modules.catalog.contracts.ProductPublishedIntegrationEvent
 import io.modularmonolith.modules.inventory.InventoryModule
 import io.modularmonolith.modules.inventory.contracts.LowStockDetectedIntegrationEvent
 import io.modularmonolith.modules.inventory.contracts.OrderStockRejectedIntegrationEvent
 import io.modularmonolith.modules.inventory.contracts.OrderStockReservedIntegrationEvent
+import io.modularmonolith.modules.inventory.database.InventoryDb
+import io.modularmonolith.modules.inventory.features.CommitDispatchedStock
+import io.modularmonolith.modules.inventory.features.ReleaseOrderStock
 import io.modularmonolith.modules.orders.contracts.OrderLineItemContract
 import io.modularmonolith.modules.orders.contracts.OrderPlacedIntegrationEvent
 import io.modularmonolith.modules.shipments.contracts.OrderCancellationAcceptedIntegrationEvent
@@ -29,6 +34,7 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
@@ -113,6 +119,32 @@ class InventoryEventTests {
         "SELECT movement_type, quantity_delta FROM inventory.stock_movements WHERE product_id = ? ORDER BY id",
         productId,
     ) { it.string("movement_type") to it.int("quantity_delta") }
+
+    @Test
+    fun missingReservedStockRollsBackReleaseAndDispatch() = runBlocking {
+        val db = InventoryDb(database, Outbox("inventory", database, WakeupSignal()))
+        val product = publishProduct()
+        stock(product, 10)
+        val placed = order(product to 2)
+        bus.publish(placed)
+        val before = movements(product)
+        database.execute(
+            """
+            INSERT INTO inventory.stock_reservation_lines (id, stock_reservation_id, product_id, sku, product_name, quantity)
+            SELECT gen_random_uuid(), id, gen_random_uuid(), 'MISSING', 'Missing', 1
+            FROM inventory.stock_reservations WHERE order_id = ?
+            """,
+            placed.orderId,
+        )
+
+        assertFailsWith<NoSuchElementException> { ReleaseOrderStock(db, Clock.System).handle(placed.orderId, "ORD-1") }
+        assertFailsWith<NoSuchElementException> { CommitDispatchedStock(db, Clock.System).handle(placed.orderId, "SHP-1") }
+
+        assertEquals(listOf("Reserved"), statuses())
+        assertEquals(false, database.isTrue("SELECT EXISTS (SELECT 1 FROM inventory.cancelled_orders)"))
+        assertEquals(before, movements(product))
+        assertEquals(Level(10, 2, false), level(product))
+    }
 
     @Test
     fun `a published product is provisioned once, and demo products get opening stock when seeding`() = runBlocking {
