@@ -19,17 +19,21 @@ builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
 
 // The schema generator cannot see through the converter that reads request text, so it leaves strings untyped.
-builder.Services.AddOpenApi(options => options.AddSchemaTransformer((schema, context, _) =>
+builder.Services.AddOpenApi(options =>
 {
-    if (context.JsonTypeInfo.Type == typeof(string))
+    options.OpenApiVersion = OpenApiSpecVersion.OpenApi3_1;
+    options.AddSchemaTransformer((schema, context, _) =>
     {
-        schema.Type = context.JsonPropertyInfo is { IsSetNullable: true } or { IsGetNullable: true }
-            ? JsonSchemaType.String | JsonSchemaType.Null
-            : JsonSchemaType.String;
-    }
+        if (context.JsonTypeInfo.Type == typeof(string))
+        {
+            schema.Type = context.JsonPropertyInfo is { IsSetNullable: true } or { IsGetNullable: true }
+                ? JsonSchemaType.String | JsonSchemaType.Null
+                : JsonSchemaType.String;
+        }
 
-    return Task.CompletedTask;
-}));
+        return Task.CompletedTask;
+    });
+});
 
 string[] allowedOrigins = builder.Configuration
     .GetSection("Cors:AllowedOrigins")
