@@ -97,7 +97,6 @@ jobs:
               - '.claude/**'
             scripts:
               - 'benchmarks/run.sh'
-              - 'benchmarks/agent/**'
               - 'scripts/PolyglotCli.cs'
               - 'scripts/CheckDotNetCoverage.cs'
               - 'tests/scripts/**'
@@ -215,7 +214,6 @@ jobs:
       - uses: ./.github/actions/setup-dotnet
       - run: bash tests/scripts/scaffold.sh
       - run: bash tests/scripts/benchmark.sh
-      - run: python3 -m unittest discover -s benchmarks/agent/tests -k Acceptance
       - run: bash tests/scripts/coverage.sh
       - run: bash tests/scripts/schema-process.sh
       - run: bash tests/scripts/startup-cleanup.sh

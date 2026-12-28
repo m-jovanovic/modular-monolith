@@ -14,8 +14,9 @@ case "$runtime" in
   rust)
     # Reuse the dependencies already compiled by the generated coverage gate.
     eval "$(cargo llvm-cov show-env --export-prefix)"
-    cargo build --bin modular-monolith-api
-    api=("$CARGO_TARGET_DIR/debug/modular-monolith-api") ;;
+    binary="$(cargo build --bin modular-monolith-api --message-format=json-render-diagnostics |
+      jq -er 'select(.reason == "compiler-artifact" and .target.name == "modular-monolith-api" and .executable) | .executable')"
+    api=("$binary") ;;
   python)
     python -m pip install --quiet .
     api=(python -m modular_monolith.api.server) ;;
