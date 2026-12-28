@@ -162,14 +162,15 @@ async fn faults_become_opaque_server_errors(schema: &str, fault: Fault, name: &s
         w.expected_failure = match name.as_str() {
             "users.users" | "users.user_roles" | "users.outbox_messages" => "/api/users/register",
             "catalog.categories" => "/api/catalog/categories",
-            "catalog.products" => "/api/catalog/products",
+            "catalog.products" | "catalog.outbox_messages" => "/api/catalog/products",
             "inventory.stock_items" | "inventory.stock_movements" => "/restock",
             "inventory.purchase_orders" => "/api/inventory/purchase-orders",
+            "inventory.purchase_order_receipts" => "/receive",
             "orders.orders" | "orders.order_items" | "orders.outbox_messages" => "/api/orders",
-            "shipments.shipments" => "/start-picking",
+            "shipments.shipments" | "shipments.outbox_messages" => "/start-picking",
             _ => "",
         };
-        if name == "shipments.shipments" {
+        if w.expected_failure == "/start-picking" {
             w.step.clone_from(&step);
             w.call(Method::POST, &picking, &w.warehouse.clone(), None)
                 .await;
