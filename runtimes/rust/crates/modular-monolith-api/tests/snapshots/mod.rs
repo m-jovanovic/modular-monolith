@@ -23,6 +23,14 @@ async fn while_holding<T>(
     for statement in [lock, change] {
         sqlx::query(statement).execute(&mut *tx).await.unwrap();
     }
+    commit_when_blocked(pool, tx, request).await
+}
+
+pub(super) async fn commit_when_blocked<T>(
+    pool: &PgPool,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    request: impl Future<Output = T>,
+) -> T {
     let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut *tx)
         .await

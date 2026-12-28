@@ -503,7 +503,12 @@ mod tests {
         let start = Instant::now();
         wakeup.wait_or_timeout(Duration::from_secs(1)).await;
         assert!(start.elapsed() < Duration::from_millis(500));
-        wakeup.wait_or_timeout(Duration::from_millis(5)).await;
+        let second = Instant::now();
+        wakeup.wait_or_timeout(Duration::from_millis(20)).await;
+        assert!(
+            second.elapsed() >= Duration::from_millis(19),
+            "two pulses must coalesce"
+        );
     }
 
     #[tokio::test]

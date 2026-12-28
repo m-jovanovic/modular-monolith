@@ -245,7 +245,7 @@ async fn wait_for_async_drain(app: &ModularMonolithApp) {
                 let cnt: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
                     .fetch_one(&app.pool)
                     .await
-                    .unwrap_or(0);
+                    .expect("count pending outbox messages");
                 pending_total += cnt;
             }
             if pending_total == 0
@@ -260,6 +260,7 @@ async fn wait_for_async_drain(app: &ModularMonolithApp) {
         }
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
+    panic!("outboxes and subscribers did not drain");
 }
 
 #[track_caller]
@@ -544,17 +545,26 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .await
         .unwrap();
     assert_eq!(me_resp.status(), StatusCode::OK);
+    // Force a DB miss to fail: /me reads user details, but only auth needs role_permissions.
+    let mut lock = app.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE users.role_permissions IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
     // A mixed-case scheme must still authenticate on a permission cache hit.
     assert_eq!(
         client
             .get(format!("{base}/api/users/me"))
             .header("Authorization", format!("bEaReR {buyer_token}"))
+            .timeout(Duration::from_secs(5))
             .send()
             .await
             .unwrap()
             .status(),
         StatusCode::OK
     );
+
+    lock.rollback().await.unwrap();
 
     // Register user + duplicate conflict + validation error
     let reg_resp = client
@@ -2413,6 +2423,14 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .await
     .expect("reject unprovisioned");
 
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM inventory.stock_reservations WHERE order_id = $1")
+            .bind(unprov_order_id)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "Rejected");
+
     let direct_order_id = Uuid::now_v7();
     let reserve_cmd = ReserveOrderStockCommand {
         customer_id: None,
@@ -2504,6 +2522,14 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         )
         .await
         .expect(attempt);
+        let released: (String, i32, i32, i64, i64) = sqlx::query_as(
+            "SELECT r.status, s.quantity_on_hand, s.quantity_reserved,
+             (SELECT COUNT(*) FROM inventory.stock_movements WHERE product_id = $2 AND movement_type = 'Reserved'),
+             (SELECT COUNT(*) FROM inventory.stock_movements WHERE product_id = $2 AND movement_type = 'Released')
+             FROM inventory.stock_reservations r CROSS JOIN inventory.stock_items s
+             WHERE r.order_id = $1 AND s.product_id = $2",
+        ).bind(direct_order_id).bind(direct_prod_id).fetch_one(&app.pool).await.unwrap();
+        assert_eq!(released, ("Released".into(), 4, 0, 1, 1));
     }
     CommitDispatchedStockHandler::handle(
         &app.inventory.db,
