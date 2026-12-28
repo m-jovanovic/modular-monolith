@@ -504,7 +504,7 @@ class FullStackIntegrationTests {
                         "currency", "US",
                         "weightGrams", 0)), JsonNode.class).getStatusCode());
 
-        for (String currency : List.of(" U ", " USD ", "ÃƒÆ’Ã…Â¸D", "UÃƒÆ’Ã…Â¸D")) {
+        for (String currency : List.of(" U ", " USD ", "ßD", "UßD")) {
             assertEquals(HttpStatus.BAD_REQUEST, exchange("/api/catalog/products", HttpMethod.POST,
                     authEntity(catalogToken, Map.of("categoryId", categoryId, "sku", sku, "name", "Smart PDU",
                             "unitPrice", 450, "currency", currency, "weightGrams", 2500)), JsonNode.class).getStatusCode());
@@ -717,7 +717,7 @@ class FullStackIntegrationTests {
         assertTrue(ordersFacade.placeOrder(new PlaceOrderCommand(
                 ghostCustId, "", "Ghost", "1 St", "NYC", "USA", "10001",
                 List.of(new PlaceOrderLineRequest(usdProdId, 1)), null)).isFailure());
-        String temporaryName = "A".repeat(99) + "ÃƒÂ°Ã‚Â Ã‚Â®Ã‚Â·";
+        String temporaryName = "A".repeat(99) + "𠮷";
         String recipient = temporaryName + "B".repeat(100);
         Result<UUID> fallbackOrder = ordersFacade.placeOrder(new PlaceOrderCommand(
                 ghostCustId, "ghost@example.com", recipient, "1 St", "NYC", "USA", "10001",
