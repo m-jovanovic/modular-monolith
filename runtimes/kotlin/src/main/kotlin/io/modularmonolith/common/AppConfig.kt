@@ -210,7 +210,13 @@ class AppConfig(variables: Map<String, String>) {
                 else -> error("${names.first()} must be true or false.")
             }
 
-        fun int(vararg names: String, default: Int): Int = first(*names)?.toIntOrNull() ?: default
+        fun int(vararg names: String, default: Int): Int {
+            for (name in names) {
+                val value = first(name) ?: continue
+                return value.toIntOrNull() ?: error("$name must be a whole number.")
+            }
+            return default
+        }
     }
 
     companion object {
@@ -232,14 +238,20 @@ class AppConfig(variables: Map<String, String>) {
 
         private fun parseUrl(url: String): DatabaseSettings {
             val uri = URI(url)
+            // URI loses host, port and user info for Docker service names containing underscores.
+            val authority = uri.rawAuthority.orEmpty()
+            val address = authority.substringAfterLast('@')
+            val (host, rawPort) = Regex("""(\[[^]]+]|[\w.-]+)(?::(\d+))?""").matchEntire(address)?.destructured
+                ?: error("Invalid PostgreSQL host or port.")
+            val port = rawPort.ifEmpty { "5432" }.toIntOrNull()?.takeIf { it in 1..65535 }
+                ?: error("Invalid PostgreSQL port.")
             // User info may hold a literal plus sign, which URLDecoder would read as a space.
-            val credentials = uri.rawUserInfo?.replace("+", "%2B")?.split(':', limit = 2)
-                ?.map { URLDecoder.decode(it, Charsets.UTF_8) }
-            val port = if (uri.port > 0) uri.port else 5432
+            val credentials = authority.substringBeforeLast('@', "").takeIf { it.isNotEmpty() }
+                ?.replace("+", "%2B")?.split(':', limit = 2)?.map { URLDecoder.decode(it, Charsets.UTF_8) }
             val database = uri.path.orEmpty().removePrefix("/").ifEmpty { "modular_monolith" }
             val query = uri.rawQuery?.let { "?$it" }.orEmpty()
             return DatabaseSettings(
-                "jdbc:postgresql://${uri.host ?: "localhost"}:$port/$database$query",
+                "jdbc:postgresql://$host:$port/$database$query",
                 credentials?.getOrNull(0),
                 credentials?.getOrNull(1),
             )
