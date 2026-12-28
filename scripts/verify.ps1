@@ -121,6 +121,7 @@ try {
         Write-Host "==> [CLI] Verifying create-modular-monolith Tests (>= 98% Line Coverage)..." -ForegroundColor Cyan
         Push-Location (Join-Path $RepoRoot "cli/create-modular-monolith")
         try {
+            if (-not (Test-Path "node_modules/yaml")) { npm ci }
             if ($Fast -and -not $Coverage) {
                 npm test
             } else {

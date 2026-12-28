@@ -290,11 +290,9 @@ export function resolveModuleDirs(manifest, report) {
 
 function isSourceFolder(dir) {
   const stack = [dir];
-  let seen = 0;
-  while (stack.length > 0 && seen < 2000) {
+  while (stack.length > 0) {
     const current = stack.pop();
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      seen += 1;
       const p = path.join(current, entry.name);
       if (entry.isDirectory()) {
         if (!DEFAULT_EXCLUDE_DIRS.has(entry.name)) stack.push(p);

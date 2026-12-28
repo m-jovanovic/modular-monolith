@@ -78,7 +78,9 @@ jobs:
 
       - name: Verify CLI Test Suite
         working-directory: cli/create-modular-monolith
-        run: npm test
+        run: |
+          npm ci
+          npm test
 
       - name: Commit Version Bump & Push Tag
         id: git
@@ -90,7 +92,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add cli/create-modular-monolith/package.json
+          git add cli/create-modular-monolith/package.json cli/create-modular-monolith/package-lock.json
           if ! git diff --cached --quiet; then
             git commit -m "chore(cli): bump create-modular-monolith to ${TAG}"
             git push origin HEAD:main

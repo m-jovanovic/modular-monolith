@@ -5,7 +5,13 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const frontmatter = (file) => fs.readFileSync(file, "utf8").split(/^---\r?$/m)[1];
+function frontmatter(file) {
+  const header = /^---\r?\n([\s\S]+?)\r?\n---\r?$/m.exec(fs.readFileSync(file, "utf8"))?.[1];
+  assert.ok(header, file);
+  assert.match(header, /^name:[ \t]+\S/m, file);
+  assert.match(header, /^description:[ \t]+\S/m, file);
+  return header;
+}
 
 describe("Agent instruction files", () => {
   it("gives Claude Code an entry with the same name and description for every skill", () => {

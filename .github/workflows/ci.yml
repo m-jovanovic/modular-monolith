@@ -90,13 +90,16 @@ jobs:
               - 'infra/gateway/**'
             cli:
               - 'cli/**'
+              - 'tests/scripts/generated-admin.sh'
               - 'infra/**'
               - '.env.example'
               - '.agents/**'
               - '.claude/**'
             scripts:
               - 'benchmarks/run.sh'
+              - 'benchmarks/agent/**'
               - 'scripts/PolyglotCli.cs'
+              - 'scripts/CheckDotNetCoverage.cs'
               - 'tests/scripts/**'
               - '.github/workflows/ci.yml'
             shared_conformance:
@@ -212,6 +215,8 @@ jobs:
       - uses: ./.github/actions/setup-dotnet
       - run: bash tests/scripts/scaffold.sh
       - run: bash tests/scripts/benchmark.sh
+      - run: python3 -m unittest discover -s benchmarks/agent/tests -k Acceptance
+      - run: bash tests/scripts/coverage.sh
       - run: bash tests/scripts/schema-process.sh
       - run: bash tests/scripts/startup-cleanup.sh
 
@@ -358,22 +363,7 @@ jobs:
 
           wait "$PID_PULL"
 
-          (
-            TCID=$(docker run -d --rm \
-              -v "$PWD/infra/gateway/traefik.yml:/etc/traefik/traefik.yml:ro" \
-              -v "$PWD/infra/gateway/dynamic:/etc/traefik/dynamic:ro" \
-              traefik:v3.8)
-            trap "docker stop $TCID >/dev/null 2>&1 || true" EXIT
-            for _ in $(seq 1 50); do
-              if docker exec "$TCID" traefik healthcheck --ping >/dev/null 2>&1; then
-                echo "Traefik v3.8 config & healthcheck PASSED."
-                exit 0
-              fi
-              sleep 0.2
-            done
-            echo "Traefik v3.8 healthcheck timed out." >&2
-            exit 1
-          ) > "$LOG_DIR/traefik.log" 2>&1 &
+          node infra/gateway/verify.mjs > "$LOG_DIR/traefik.log" 2>&1 &
           PID_TRAEFIK=$!
 
           FAIL=0
@@ -409,6 +399,7 @@ jobs:
         env:
           SKIP_SKELETON_BUILDS: "true"
         run: |
+          npm ci
           npm run test:coverage
           npm pack --dry-run
 
@@ -540,6 +531,9 @@ jobs:
           test -n "$COMMAND"
           echo "$COMMAND"
           bash -c "$COMMAND"
+
+      - name: Verify first administrator on a fresh skeleton database
+        run: bash tests/scripts/generated-admin.sh "${{ matrix.runtime }}" "$PROJECT" "${{ job.services.postgres.id }}"
 
       - name: Check the Generated Go or Rust Code Is Formatted
         if: matrix.runtime == 'go' || matrix.runtime == 'rust'
