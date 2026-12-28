@@ -1,6 +1,8 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useLayoutEffect } from 'react';
 import App from './App';
+import { useList } from './workspace';
 import {
   ADMIN_SESSION,
   installFetchMock,
@@ -231,9 +233,27 @@ describe('long lists', () => {
     await slow.open();
   });
 
+  it('can reconnect in the same commit that displays the failure', async () => {
+    const read = vi.fn()
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce({
+        items: [{ id: 'restored' }], page: 1, pageSize: 1, totalCount: 1,
+        hasNextPage: false, hasPreviousPage: false
+      });
+    const { result } = renderHook(() => {
+      const list = useList('reconnect', 0, read);
+      useLayoutEffect(() => {
+        if (list.failed) window.dispatchEvent(new Event('online'));
+      }, [list.failed]);
+      return list;
+    });
+    await waitFor(() => expect(result.current.loaded?.rows).toEqual([{ id: 'restored' }]));
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it('reads a failed list again when the connection returns', async () => {
     let down = false;
-    await open('orders', (url) =>
+    const requests = await open('orders', (url) =>
       down && url.startsWith('/api/shipments?') ? Promise.reject(new TypeError('offline')) : undefined
     );
     down = true;
@@ -242,6 +262,7 @@ describe('long lists', () => {
     down = false;
     act(() => void window.dispatchEvent(new Event('online')));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    expect(requests.mock.calls.filter(([url]) => String(url).startsWith('/api/shipments?'))).toHaveLength(2);
     expect(await screen.findByRole('table')).toBeVisible();
   });
 
