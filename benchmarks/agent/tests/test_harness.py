@@ -30,12 +30,19 @@ class Acceptance(unittest.TestCase):
         item = {"productId": "p", "sku": "X", "categoryId": "c", "categoryName": "Tools"}
         for change in ({}, {"productId": "missing"}, {"categoryName": "Other"}, {"categoryId": "other"}):
             responses = [(200, products), (200, categories), (200, {"items": [item | change]})]
+            if "productId" in change:
+                responses.append((404, {}))
             with self.subTest(change=change), patch.object(score.checks, "call", side_effect=responses):
                 if change:
                     with self.assertRaises(score.checks.CheckFailed):
                         score.checks.seed_items_carry_their_category()
                 else:
                     score.checks.seed_items_carry_their_category()
+
+        responses = [(200, {"items": []}), (200, categories), (200, {"items": [item]}), (200, products["items"][0])]
+        with patch.object(score.checks, "call", side_effect=responses) as call:
+            score.checks.seed_items_carry_their_category()
+            call.assert_called_with("GET", "/api/catalog/products/p")
 
     def test_error_codes_require_an_array_of_objects_with_string_codes(self):
         error = {"code": "CategoryId.InvalidFormat"}

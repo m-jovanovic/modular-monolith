@@ -133,11 +133,14 @@ def seed_items_carry_their_category():
     cat_names = {c["id"]: c["name"] for c in cats}
     by_pid = {p["id"]: p for p in products["items"]}
     items = stock_page("pageSize=100")["items"]
-    expect(any(it["productId"] in by_pid for it in items), "no stock items matched a catalog product")
+    expect(items, "no stock items")
     for it in items:
-        p = by_pid.get(it["productId"])
+        pid = it["productId"]
+        p = by_pid.get(pid)
         if p is None:
-            continue
+            # Catalog and stock use different sort orders, so their first pages can differ.
+            status, p = call("GET", f"/api/catalog/products/{pid}")
+            expect(status == 200 and p["id"] == pid, f"no catalog product for {pid}")
         expect(it.get("categoryId") == p["categoryId"], f"{it['sku']}: categoryId {it.get('categoryId')} != {p['categoryId']}")
         expect(it.get("categoryName") == cat_names[p["categoryId"]], f"{it['sku']}: categoryName {it.get('categoryName')!r}")
 

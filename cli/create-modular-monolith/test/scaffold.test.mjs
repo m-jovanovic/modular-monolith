@@ -10,6 +10,7 @@ import { parseCliArgs, runCli } from "../src/cli.mjs";
 import { scaffoldProject } from "../src/scaffold.mjs";
 import { commerceReferences, createEditor } from "../src/skeleton-edits.mjs";
 import { applySkeletonMode, SkeletonRewriteError } from "../src/skeletons.mjs";
+import { extractTarGzBuffer } from "../src/tarball.mjs";
 import { buildTarGz, mockGet } from "./helpers.mjs";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -491,7 +492,7 @@ describe("bin/create-modular-monolith.mjs entrypoint", () => {
 
   it("includes bin/create-modular-monolith.mjs and excludes test/ in npm pack tarball", () => {
     const npmCacheDir = path.join(TMP_ROOT, "npm-pack-cache");
-    const packArgs = ["pack", "--dry-run", "--json", "--cache", npmCacheDir];
+    const packArgs = ["pack", "--pack-destination", TMP_ROOT, "--json", "--cache", npmCacheDir];
     const res = process.env.npm_execpath
       ? spawnSync(process.execPath, [process.env.npm_execpath, ...packArgs], {
           cwd: CLI_ROOT,
@@ -521,7 +522,9 @@ describe("bin/create-modular-monolith.mjs entrypoint", () => {
     assert.equal(paths.has("LICENSE"), true);
     assert.equal(paths.has("src/cli.mjs"), true);
     assert.ok(paths.has("src/template-revision.txt"), "published CLI must pin the template revision");
-    assert.equal(fs.readFileSync(path.join(CLI_ROOT, "src/template-revision.txt"), "utf8").trim(),
+    const unpacked = path.join(TMP_ROOT, "unpacked");
+    extractTarGzBuffer(fs.readFileSync(path.join(TMP_ROOT, pkgInfo.filename)), unpacked);
+    assert.equal(fs.readFileSync(path.join(unpacked, "src/template-revision.txt"), "utf8").trim(),
       execFileSync("git", ["rev-parse", "HEAD"], { cwd: CLI_ROOT, encoding: "utf8" }).trim());
     for (const filePath of paths) {
       assert.equal(filePath.startsWith("test/"), false, `Unexpected test file packed: ${filePath}`);

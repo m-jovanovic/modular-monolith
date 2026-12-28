@@ -8,6 +8,8 @@ The benchmark compares the same three feature requests across .NET, Go, Rust, Ty
 | [Discontinue guard](tasks/discontinue-guard.md) | Open purchase orders immediately block discontinuation | Query Inventory from Catalog |
 | [Customer returns](tasks/customer-returns.md) | Returning a delivered shipment restores stock once and updates the order | Write to Orders and Inventory from Shipments |
 
+When comparing historical scores, rescore saved patches with the same harness revision. Earlier versions accepted error maps and mixed arrays, skipped unmatched stock items and missed some multiline SQL and internal imports.
+
 ## Run
 
 Use Bash on Linux with Docker, Python 3.11+, Git and tar. No host language SDKs are required. The image uses official SDK images, npm and PyPI. Allow several GB of disk space and network access for package restores.
