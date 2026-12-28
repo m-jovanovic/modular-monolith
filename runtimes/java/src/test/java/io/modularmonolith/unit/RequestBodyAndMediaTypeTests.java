@@ -72,8 +72,10 @@ class RequestBodyAndMediaTypeTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.attempts").value(0));
 
-        String padding = "a".repeat(MissingFieldDefaults.MAX_BODY_BYTES);
-        mvc.perform(post("/echo").contentType(MediaType.APPLICATION_JSON).content("{\"email\":\"" + padding + "\"}"))
+        String exact = "{}" + " ".repeat(1_048_576 - 2);
+        mvc.perform(post("/echo").contentType(MediaType.APPLICATION_JSON).content(exact))
+                .andExpect(status().isOk());
+        mvc.perform(post("/echo").contentType(MediaType.APPLICATION_JSON).content(exact + " "))
                 .andExpect(status().is(413))
                 .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.status").value(413));
@@ -81,8 +83,7 @@ class RequestBodyAndMediaTypeTests {
 
     @Test
     void aBodyWithoutContentLengthIsReadOnlyUpToTheCap() {
-        byte[] oversized = ("{\"email\":\"" + "a".repeat(MissingFieldDefaults.MAX_BODY_BYTES) + "\"}")
-                .getBytes(StandardCharsets.UTF_8);
+        byte[] oversized = ("{}" + " ".repeat(1_048_576 - 1)).getBytes(StandardCharsets.UTF_8);
         HttpInputMessage chunked = new MockHttpInputMessage(oversized);
         assertThrows(MissingFieldDefaults.RequestBodyTooLargeException.class,
                 () -> new MissingFieldDefaults(MAPPER).beforeBodyRead(chunked, null, EchoBody.class, null));

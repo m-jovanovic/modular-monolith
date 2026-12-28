@@ -52,6 +52,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import static io.modularmonolith.unit.TestHandlers.handler;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -710,37 +711,50 @@ class RabbitMqEventBusTests {
     }
 
     @Test
-    void unreachableBrokerKeepsRetryingInTheBackgroundUntilClosed() {
+    void unreachableBrokerKeepsRetryingInTheBackgroundUntilClosed() throws IOException {
         EventBusSubscriptions subscriptions = new EventBusSubscriptions();
         subscriptions.subscribe(RabbitProbeIntegrationEvent.class, "offline.probe", "OfflineHandler",
                 handler(RabbitProbeIntegrationEvent.class, event -> { }));
         SubscriptionDispatcher dispatcher = new SubscriptionDispatcher(new EventBusOptions(64, 2, 10));
-        RabbitMqEventBus bus = new RabbitMqEventBus(
-                new RabbitMqOptions("amqp://guest:guest@127.0.0.1:1", "offline-events", 1), subscriptions, dispatcher,
-                OutboxSerializer.createObjectMapper());
-        quietly(RabbitMqEventBus.class, () -> {
-            bus.start();
-            SystemEndpoints system = new SystemEndpoints(
-                    new AppEnvironmentConfig(Map.of("ASPNETCORE_ENVIRONMENT", "Development")), mock(JdbcTemplate.class),
-                    List.of(), new EventBusDiagnostics(bus, subscriptions, dispatcher),
-                    new OutboxDiagnostics(List.of()), mock(RequestMappingHandlerMapping.class));
-            quietly(SystemEndpoints.class, () -> {
-                ResponseEntity<Object> response = system.redrive("offline.probe");
-                assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
-                assertEquals(Map.of(
-                        "type", "https://tools.ietf.org/html/rfc7231#section-6.6.4",
-                        "title", "General.ServiceUnavailable",
-                        "status", 503,
-                        "detail", "The message broker is unavailable."
-                                + " Messages that were not moved are still in the dead-letter queue."),
-                        response.getBody());
-            });
-            assertEquals(0, bus.pendingCount("offline.probe"));
-            assertEquals(0, bus.deadLetterCount("offline.probe"));
-            bus.close();
-        });
-        assertThrows(IllegalStateException.class,
-                () -> bus.publish(new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "late")));
+        try (ServerSocket offline = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))) {
+            offline.setSoTimeout(10_000);
+            RabbitMqEventBus bus = new RabbitMqEventBus(
+                    new RabbitMqOptions("amqp://guest:guest@127.0.0.1:" + offline.getLocalPort(), "offline-events", 1), subscriptions, dispatcher,
+                    OutboxSerializer.createObjectMapper());
+            try (bus) {
+                quietly(RabbitMqEventBus.class, () -> {
+                    bus.start();
+                    assertDoesNotThrow(() -> {
+                        // Refuse the initial handshake and require a fresh connection from the retry loop.
+                        for (int attempt = 0; attempt < 2; attempt++) {
+                            try (Socket client = offline.accept()) {
+                                client.setSoTimeout(5_000);
+                                assertEquals("AMQP", new String(client.getInputStream().readNBytes(4), StandardCharsets.US_ASCII));
+                            }
+                        }
+                    });
+                    SystemEndpoints system = new SystemEndpoints(
+                            new AppEnvironmentConfig(Map.of("ASPNETCORE_ENVIRONMENT", "Development")), mock(JdbcTemplate.class),
+                            List.of(), new EventBusDiagnostics(bus, subscriptions, dispatcher),
+                            new OutboxDiagnostics(List.of()), mock(RequestMappingHandlerMapping.class));
+                    quietly(SystemEndpoints.class, () -> {
+                        ResponseEntity<Object> response = system.redrive("offline.probe");
+                        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
+                        assertEquals(Map.of(
+                                "type", "https://tools.ietf.org/html/rfc7231#section-6.6.4",
+                                "title", "General.ServiceUnavailable",
+                                "status", 503,
+                                "detail", "The message broker is unavailable."
+                                        + " Messages that were not moved are still in the dead-letter queue."),
+                                response.getBody());
+                    });
+                    assertEquals(0, bus.pendingCount("offline.probe"));
+                    assertEquals(0, bus.deadLetterCount("offline.probe"));
+                });
+            }
+            assertThrows(IllegalStateException.class,
+                    () -> bus.publish(new RabbitProbeIntegrationEvent(UUID.randomUUID(), Instant.now(), "late")));
+        }
     }
 
     private static void awaitMessageCount(Channel channel, String queue, long expected) throws Exception {
