@@ -7,7 +7,7 @@ import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { assertMigrationOrder, type SchemaMigration } from "../src/common/migration.js";
 import * as ts from "typescript/ast";
-import { API } from "typescript/sync";
+import { API, ModuleKind, SymbolFlags } from "typescript/sync";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(THIS_DIR, "..");
@@ -46,12 +46,14 @@ interface ModuleDescriptor {
  * (`ORDERS_SCHEMA = "orders"` or `SCHEMA_NAME = "orders"`). Nothing registers a module here, so a new
  * folder is under every rule at once.
  */
+const TS_SOURCE = /\.[cm]?tsx?$/;
+
 function discoverModules(root: string): readonly ModuleDescriptor[] {
   const modules: ModuleDescriptor[] = [];
   for (const entry of fs.readdirSync(path.join(root, "src/modules"), { withFileTypes: true })) {
     const folder = entry.name;
     if (!entry.isDirectory()) {
-      assert.ok(!folder.endsWith(".ts"), `src/modules/${folder} is outside every module: move it into a module folder.`);
+      assert.ok(!TS_SOURCE.test(folder), `src/modules/${folder} is outside every module: move it into a module folder.`);
       continue;
     }
     const schemaFile = path.join(root, "src/modules", folder, "database/schema.ts");
@@ -74,24 +76,12 @@ const MODULES = discoverModules(PROJECT_ROOT);
 
 // Schema SQL (the baseline and the numbered migrations) is scanned as text, with comments, string literals and the uses
 // of FROM and UPDATE that name no table removed first.
-const SCHEMA_SQL_NOISE = /--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'/g;
-const SCHEMA_SQL_NO_REFERENCE =
-  /\b(?:(?:ON|DO|FOR|KEY|BEFORE|AFTER|OR)\s+UPDATE|DISTINCT\s+FROM|EXTRACT\s*\(\s*\w+\s+FROM)\b/gi;
-const SCHEMA_SQL_CTE = /\b(\w+)\s+AS\s+(?:(?:NOT\s+)?MATERIALIZED\s+)?\(/gi;
-const SCHEMA_SQL_TABLE =
-  /\b(FROM|JOIN|(?:INSERT|MERGE)\s+INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:TABLE|VIEW|SEQUENCE|(?:DROP|ALTER)\s+INDEX)(?:\s+IF\s+(?:NOT\s+)?EXISTS)?|INDEX\b[^;()]*?\sON)(?:\s+ONLY)?\s+([a-z_]\w*(?:\.\w+)?)(\s*\()?/gi;
+function identifier(name: string): string {
+  return name.startsWith('"') ? name.slice(1, -1).replaceAll('""', '"') : name.toLowerCase();
+}
 
-/** Every table, view, sequence and index the schema SQL names, in lowercase and as written (`schema.table`). */
 function schemaSqlReferences(rawSql: string): string[] {
-  const sql = rawSql.replace(SCHEMA_SQL_NOISE, " ").replaceAll('"', "").replace(SCHEMA_SQL_NO_REFERENCE, " ");
-  const ctes = new Set([...sql.matchAll(SCHEMA_SQL_CTE)].map((m) => m[1]!.toLowerCase()));
-  return [...sql.matchAll(SCHEMA_SQL_TABLE)]
-    .map((m) => ({ clause: m[1]!.toUpperCase(), reference: m[2]!.toLowerCase(), isCall: m[3] !== undefined }))
-    .filter(({ clause, reference, isCall }) =>
-      // FROM and JOIN can also name a common table expression or call a function.
-      !((clause === "FROM" || clause === "JOIN") && (isCall || ctes.has(reference))),
-    )
-    .map(({ reference }) => reference);
+  return referencedTables(rawSql).map(({ schema, table }) => schema !== null ? schema + "." + table : table.includes(".") ? `"${table}"` : table);
 }
 
 function normalizeRelPath(root: string, absPath: string): string {
@@ -101,7 +91,7 @@ function normalizeRelPath(root: string, absPath: string): string {
 function collectTsFiles(dir: string): string[] {
   return fs
     .readdirSync(dir, { recursive: true, encoding: "utf8" })
-    .filter((name) => /\.[cm]?tsx?$/.test(name))
+    .filter((name) => TS_SOURCE.test(name))
     .map((name) => path.join(dir, name))
     .sort();
 }
@@ -112,6 +102,7 @@ interface ParsedSource {
   readonly rawImports: readonly string[];
   readonly resolvedInternalImports: readonly string[];
   readonly stringLiterals: readonly string[];
+  readonly routes: boolean;
 }
 
 function resolveInternalImport(root: string, importerAbsPath: string, specifier: string): string | null {
@@ -145,10 +136,12 @@ function resolveInternalImport(root: string, importerAbsPath: string, specifier:
 function scanTypeScriptSource(api: API, fileName: string, content: string): {
   readonly rawImports: readonly string[];
   readonly stringLiterals: readonly string[];
+  readonly routes: boolean;
 } {
   using parsed = api.createSourceFile(fileName, content);
   const rawImports: string[] = [];
   const stringLiterals: string[] = [];
+  let routes = false;
 
   // Keep the text around interpolations together.
   const templateText = (node: ts.TemplateExpression): string =>
@@ -171,6 +164,10 @@ function scanTypeScriptSource(api: API, fileName: string, content: string): {
       addImport(node.expression);
     } else if (ts.isCallExpression(node)) {
       const target = node.expression;
+      if (ts.isPropertyAccessExpression(target) && /^(get|post|put|patch|delete|all|on|route)$/.test(target.name.text)) {
+        const arg = node.arguments[target.name.text === "on" ? 1 : 0];
+        if (arg && node.arguments.length >= 2 && (!ts.isStringLiteral(arg) || arg.text.startsWith("/"))) routes = true;
+      }
       if (target.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(target) && target.text === "require")) {
         addImport(node.arguments[0]);
       }
@@ -186,7 +183,7 @@ function scanTypeScriptSource(api: API, fileName: string, content: string): {
   }
 
   visit(parsed.sourceFile);
-  return { rawImports, stringLiterals };
+  return { rawImports, stringLiterals, routes };
 }
 
 function parseAllSrcFiles(root: string): readonly ParsedSource[] {
@@ -194,7 +191,7 @@ function parseAllSrcFiles(root: string): readonly ParsedSource[] {
   const tsFiles = collectTsFiles(path.join(root, "src"));
   return tsFiles.map((absPath) => {
     const content = fs.readFileSync(absPath, "utf8");
-    const { rawImports, stringLiterals } = scanTypeScriptSource(api, absPath, content);
+    const { rawImports, stringLiterals, routes } = scanTypeScriptSource(api, absPath, content);
 
     const resolvedInternalImports = rawImports
       .map((spec) => resolveInternalImport(root, absPath, spec))
@@ -206,18 +203,20 @@ function parseAllSrcFiles(root: string): readonly ParsedSource[] {
       rawImports,
       resolvedInternalImports,
       stringLiterals,
+      routes,
     };
   });
 }
 
 const ALL_PARSED = parseAllSrcFiles(PROJECT_ROOT);
+const QUERY_FILES = ALL_PARSED.filter((f) => !f.relPath.endsWith("/database/migrations.ts"));
 
 function moduleOf(relPath: string): { module: string; area: string } | null {
   const parts = relPath.split("/");
   if (parts[0] !== "src" || parts[1] !== "modules" || parts.length < 4) {
     return null;
   }
-  return { module: parts[2]!, area: parts.length === 4 ? "root" : parts[3]! };
+  return { module: parts[2]!, area: parts.length > 4 ? parts[3]! : parts[3] === "index.ts" ? "root" : "unexpected" };
 }
 
 function layoutViolations(root: string, files: readonly ParsedSource[], mod: ModuleDescriptor): readonly string[] {
@@ -283,7 +282,7 @@ const SOURCE = sqlRegex(
   String.raw`(?:,|\b(?:FROM|JOIN|USING)\b)\s*(?:(?:ONLY|LATERAL)\s+)?(IDENT)(?:\s*\.\s*(IDENT))?(\s*\[\])?`,
 );
 const TARGET = sqlRegex(
-  String.raw`(\b(?:FOR|KEY|DO|ON)\s+)?\b(?:INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:CREATE|ALTER|DROP|LOCK)\s+TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?|INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?IDENT\s+ON)\s+(?:ONLY\s+)?(IDENT)(?:\s*\.\s*(IDENT))?`,
+  String.raw`(\b(?:FOR|KEY|DO|ON)\s+)?\b(?:INTO|UPDATE|REFERENCES|TRUNCATE(?:\s+TABLE)?|(?:(?:CREATE|ALTER|DROP|LOCK)\s+(?:TABLE|VIEW|SEQUENCE)|(?:ALTER|DROP)\s+INDEX)(?:\s+IF(?:\s+NOT)?\s+EXISTS)?(?:\s+ONLY)?|INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?IDENT\s+ON)\s+(?:ONLY\s+)?(IDENT)(?:\s*\.\s*(IDENT))?`,
 );
 const NOT_A_TABLE = /^(?:SET|ON|OR|OF|ONLY|LATERAL)$/i;
 
@@ -299,19 +298,22 @@ interface TableReference {
  * function calls are not tables.
  */
 function referencedTables(sql: string): readonly TableReference[] {
+  return sql.replace(SQL_NOISE, (noise) => noise.startsWith("'") ? "''" : " ").split(";").flatMap(statementTables);
+}
+
+function statementTables(sql: string): readonly TableReference[] {
   const refs: TableReference[] = [];
   const ctes = new Set<string>();
-  const unquote = (identifier: string): string => identifier.replaceAll('"', "");
   const add = (first: string, table: string | undefined): void => {
     if (table !== undefined) {
-      refs.push({ schema: unquote(first), table: unquote(table) });
+      refs.push({ schema: identifier(first), table: identifier(table) });
     } else if (!NOT_A_TABLE.test(first)) {
-      refs.push({ schema: null, table: unquote(first) });
+      refs.push({ schema: null, table: identifier(first) });
     }
   };
   const readClauses = (text: string): void => {
     for (const match of text.matchAll(CTE)) {
-      ctes.add(unquote(match[1]!).toLowerCase());
+      ctes.add(identifier(match[1]!));
     }
     for (const clause of text.split(CLAUSE_END)) {
       const start = clause.search(CLAUSE_START);
@@ -332,7 +334,6 @@ function referencedTables(sql: string): readonly TableReference[] {
   };
 
   let text = sql
-    .replace(SQL_NOISE, (noise) => (noise.startsWith("'") ? "''" : " "))
     .replace(DISTINCT_FROM, "=")
     .replaceAll("[", "(")
     .replaceAll("]", ")");
@@ -350,7 +351,7 @@ function referencedTables(sql: string): readonly TableReference[] {
   // A parenthesis without its pair comes from SQL split over several strings.
   readClauses(text.replaceAll("(", " [] ;").replaceAll(")", ";"));
 
-  return refs.filter((ref) => ref.schema !== null || !ctes.has(ref.table.toLowerCase()));
+  return refs.filter((ref) => ref.schema !== null || !ctes.has(ref.table));
 }
 
 function scanSql(
@@ -374,9 +375,9 @@ function scanSql(
       for (const { schema, table } of referencedTables(literal)) {
         if (schema === null) {
           violations.push(`Unqualified SQL table '${table}' in ${file.relPath}. Every table must be prefixed with '${mod.schema}.'.`);
-        } else if (schema.toLowerCase() === "public") {
+        } else if (schema === "public") {
           violations.push(`Forbidden 'public.${table}' SQL table reference in ${file.relPath}.`);
-        } else if (schema.toLowerCase() !== mod.schema) {
+        } else if (schema !== mod.schema) {
           violations.push(
             `Cross-schema SQL violation in ${file.relPath}: referenced '${schema}.${table}', but module '${mod.folder}' owns only '${mod.schema}'.`,
           );
@@ -385,6 +386,38 @@ function scanSql(
     }
   }
   return { statements, violations };
+}
+
+function serviceInterfaces(root: string, files: readonly ParsedSource[]): string[] {
+  using api = new API();
+  using snapshot = api.createSnapshot({
+    createPrograms: [{ rootFiles: files.map((f) => f.absPath), compilerOptions: { module: ModuleKind.NodeNext } }],
+  });
+  const program = snapshot.operation.createdPrograms[0];
+  const checker = snapshot.getProject(program.id)!.checker;
+  const violations: string[] = [];
+  for (const file of files) {
+    const owner = moduleOf(file.relPath);
+    if (owner?.area !== "features" && owner?.area !== "database") continue;
+    const visit = (node: ts.Node): void => {
+      if (ts.isHeritageClause(node) && node.token === ts.SyntaxKind.ImplementsKeyword) {
+        for (const type of node.types) {
+          const symbol = checker.getSymbolAtLocation(ts.isTypeReferenceNode(type) ? type.typeName : type.expression);
+          if (!symbol) continue;
+          const binding = symbol.flags & SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+          for (const handle of binding.declarations) {
+            const declaration = handle.resolve();
+            if (!declaration || !ts.isInterfaceDeclaration(declaration)) continue;
+            const area = moduleOf(normalizeRelPath(root, declaration.getSourceFile().fileName))?.area;
+            if (area === "features" || area === "database") violations.push(file.relPath + " implements " + binding.name);
+          }
+        }
+      }
+      node.forEachChild(visit);
+    };
+    visit(program.getSourceFile(file.absPath)!);
+  }
+  return violations;
 }
 
 describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
@@ -521,38 +554,16 @@ describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
   }
 
   it("No Service Interfaces: features/ and database/ declare no interfaces that their own classes implement", () => {
-    for (const file of ALL_PARSED) {
-      const area = moduleOf(file.relPath)?.area;
-      if (area !== "features" && area !== "database") {
-        continue;
-      }
-      const content = fs.readFileSync(file.absPath, "utf8");
-      for (const match of content.matchAll(/\bimplements\s+(\w+)/g)) {
-        const name = match[1]!;
-        const declaredLocally = ALL_PARSED.some((other) => {
-          const otherArea = moduleOf(other.relPath)?.area;
-          return (
-            (otherArea === "features" || otherArea === "database") &&
-            new RegExp(`\\binterface\\s+${name}\\b`).test(fs.readFileSync(other.absPath, "utf8"))
-          );
-        });
-        assert.ok(
-          !declaredLocally,
-          `${file.relPath} implements '${name}', an interface declared in features/ or database/. Use the concrete class instead.`,
-        );
-      }
-    }
+    assert.deepEqual(serviceInterfaces(PROJECT_ROOT, ALL_PARSED), []);
   });
 
   it("Endpoints live next to their handlers: only features/ registers HTTP routes", () => {
-    const routeRegistration = /\brouter\.(?:get|post|put|patch|delete)\(/;
     for (const file of ALL_PARSED) {
       const owner = moduleOf(file.relPath);
       if (!owner || owner.area === "features") {
         continue;
       }
-      const content = fs.readFileSync(file.absPath, "utf8");
-      assert.ok(!routeRegistration.test(content), `${file.relPath} registers HTTP routes. Endpoints belong in features/.`);
+      assert.ok(!file.routes, `${file.relPath} registers HTTP routes. Endpoints belong in features/.`);
     }
   });
 
@@ -607,8 +618,7 @@ describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
   for (const mod of MODULES) {
     it(`SQL Schema-per-Module Guardrail: '${mod.folder}' SQL queries only target '${mod.schema}.<table>'`, () => {
       // The "Migrations" test below scans database/migrations.ts, whose SQL has comments and more kinds of statements.
-      const files = ALL_PARSED.filter((f) => !f.relPath.endsWith("/database/migrations.ts"));
-      assert.deepEqual(scanSql(files, mod, MODULES).violations, []);
+      assert.deepEqual(scanSql(QUERY_FILES, mod, MODULES).violations, []);
     });
 
     it(`Migrations: '${mod.folder}' lists them in order and they only name tables in '${mod.schema}'`, async () => {
@@ -639,7 +649,7 @@ describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
 
   it("the SQL scanner saw the modules' statements", () => {
     // A new module may have no SQL yet, but a scan that finds next to none is broken.
-    assert.ok(MODULES.reduce((total, mod) => total + scanSql(ALL_PARSED, mod, MODULES).statements, 0) >= 3);
+    assert.ok(MODULES.reduce((total, mod) => total + scanSql(QUERY_FILES, mod, MODULES).statements, 0) >= 3);
   });
 
   it("Migrations: the schema SQL scanner finds foreign and unqualified tables", () => {
@@ -654,6 +664,8 @@ describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
 
     const cases: readonly (readonly [string, readonly string[]])[] = [
       ["ALTER TABLE accounts ADD COLUMN note text;", ["accounts"]],
+      ['SELECT * FROM USERS.a u, "Orders".orders o', ["users.a", "Orders.orders"]],
+      ["WITH recent AS (SELECT id FROM users.users) SELECT * FROM recent; SELECT * FROM recent", ["users.users", "recent"]],
       ["ALTER TABLE IF EXISTS ONLY billing.accounts DROP COLUMN note;", ["billing.accounts"]],
       ['CREATE TABLE public."notes" (id uuid);', ["public.notes"]],
       ["CREATE TABLE users.notes (id uuid REFERENCES accounts (id));", ["users.notes", "accounts"]],
@@ -664,7 +676,7 @@ describe("TypeScript Architecture & Schema-per-Module Guardrails", () => {
       ["TRUNCATE billing.accounts;", ["billing.accounts"]],
     ];
     for (const [sql, expected] of cases) {
-      assert.deepEqual(schemaSqlReferences(sql), expected, sql);
+      assert.deepEqual(schemaSqlReferences(sql).sort(), [...expected].sort(), sql);
     }
   });
 });
@@ -701,6 +713,32 @@ describe("Unregistered modules are under every rule", () => {
       ...scanSql(files, mod, modules).violations,
     ]);
   };
+
+  it("rejects additional root files and case-sensitive foreign SQL", () => {
+    const root = newRoot();
+    writeModule(root, "billing", "billing", "", 'SELECT 1 FROM "Billing".invoices');
+    write(root, "billing/helper.ts", "export {};");
+    assert.notEqual(moduleOf("src/modules/billing/helper.ts")?.area, "root");
+    assert.equal(violationsIn(root).length, 2);
+  });
+
+  it("uses each implemented interface binding, even behind an import alias", () => {
+    const root = newRoot();
+    write(root, "purchase_orders/features/service.ts", "export interface Service<T> {}");
+    write(root, "purchase_orders/contracts/service.ts", "export interface Service {}");
+    write(root, "purchase_orders/features/use.ts", [
+      'import type { Service as Local } from "./service.js";',
+      'import type { Service } from "../contracts/service.js";',
+      'class Example implements Service, Local<number> {}',
+    ].join("\n"));
+    assert.deepEqual(serviceInterfaces(root, parseAllSrcFiles(root)), ["src/modules/purchase_orders/features/use.ts implements Service"]);
+  });
+
+  it("detects actual route registrations independently of the receiver name", () => {
+    using api = new API();
+    assert.ok(scanTypeScriptSource(api, "route.ts", 'http.post("/route", fn)').routes);
+    assert.ok(!scanTypeScriptSource(api, "map.ts", '// router.post("/ignored", fn)\nlookup.get(key)').routes);
+  });
 
   it("passes a clean module", () => {
     const root = newRoot();
@@ -836,7 +874,10 @@ describe("Unregistered modules are under every rule", () => {
     fs.mkdirSync(path.join(root, "src/modules"));
     assert.throws(() => discoverModules(root), /No modules found/);
 
-    write(root, "billing.ts", "export {};\n");
-    assert.throws(() => discoverModules(root), /outside every module/);
+    for (const name of ["billing.ts", "billing.mts", "billing.cts", "billing.tsx"]) {
+      write(root, name, "export {};\n");
+      assert.throws(() => discoverModules(root), /outside every module/);
+      fs.unlinkSync(path.join(root, "src/modules", name));
+    }
   });
 });

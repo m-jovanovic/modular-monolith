@@ -1,5 +1,6 @@
 import { gate, within } from "./async.js";
 import assert from "node:assert/strict";
+import { SignJWT } from "jose";
 import http from "node:http";
 import { EventEmitter } from "node:events";
 import { fixedWindowRateLimit } from "../src/common/web/rate-limit.js";
@@ -92,7 +93,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(await hasher.verify("OtherPassword", randomHashed), false);
   });
 
-  it("a burst of password hashes does not hold up JWT verification and finishes in order", async () => {
+  it("a burst of password hashes does not hold up JWT verification and admits waiters in order", async () => {
     const hasher = new Argon2idPasswordHasher();
     const jwt = new HmacJwtProvider({
       issuer: "test-issuer",
@@ -102,9 +103,13 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     });
     const token = await jwt.createToken("user", "identity", "user@example.com", ["Customer"]);
 
+    const admitted: number[] = [];
     const finished: number[] = [];
     const hashes = Array.from({ length: 16 }, async (_, i) => {
-      await hasher.hash("SuperSecret#99");
+      const signal = new AbortController().signal;
+      // This cancellation check runs after acquiring a slot and before submitting work to libuv.
+      signal.throwIfAborted = () => { admitted.push(i); };
+      await hasher.hash("SuperSecret#99", signal);
       finished.push(i);
     });
     assert.ok(await jwt.verifyToken(token));
@@ -113,7 +118,7 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
 
     await Promise.all(hashes);
     assert.equal(finished.length, 16);
-    assert.ok(finished.indexOf(15) >= 12, "the last hash to arrive does not overtake the ones that wait");
+    assert.deepEqual(admitted, Array.from({ length: 16 }, (_, i) => i));
   });
 
   it("skips a waiting password hash whose client went away and still serves the ones behind it", async () => {
@@ -173,12 +178,14 @@ describe("Cryptography, JWT, OIDC, and Configuration", () => {
     assert.equal(await jwt.verifyToken("a..c"), null);
     assert.equal(await jwt.verifyToken("!!!.!!!.!!!"), null);
 
-    // Wrong alg
-    const wrongAlgHeader = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString(
-      "base64url",
-    );
-    const parts = singleRoleToken.split(".");
-    assert.equal(await jwt.verifyToken(`${wrongAlgHeader}.${parts[1]}.${parts[2]}`), null);
+    // Sign each variant independently so that only the claim or algorithm under test changes.
+    const now = Math.floor(Date.now() / 1000);
+    const sign = (alg: string, exp: number | undefined, nbf: number) =>
+      new SignJWT({ ...claims, nbf, exp }).setProtectedHeader({ alg, typ: "JWT" }).sign(Buffer.from(testSecret));
+    assert.ok(await jwt.verifyToken(await sign("HS512", now + 600, now)));
+    assert.equal(await jwt.verifyToken(await sign("HS256", now + 600, now)), null);
+    assert.equal(await jwt.verifyToken(await sign("HS512", now + 600, now + 300)), null);
+    assert.equal(await jwt.verifyToken(await sign("HS512", undefined, now)), null);
 
     for (const [reason, overrides] of [
       ["expired", { expirationInMinutes: -5 }],
@@ -2641,6 +2648,9 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
 
     const malformed = await app.request("/echo", { method: "POST", body: "x", headers: { "Content-Length": "abc" } });
     assert.equal(malformed.status, 200);
+    const oversized = await app.request("/echo", { method: "POST", body: "x".repeat(17), headers: { "Content-Length": "abc" } });
+    assert.equal(oversized.status, 413);
+    assert.equal(((await oversized.json()) as { title: string }).title, "Request.TooLarge");
 
     const declared = await app.request("/echo", { method: "POST", body: "x".repeat(17), headers: { "Content-Length": "17" } });
     assert.equal(declared.status, 413);
@@ -2763,7 +2773,8 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
 
     const many = Array.from({ length: 100 }, (_, i) => `SKU 'SKU-${String(i).padStart(8, "0")}' requested 10000 but only 0 available.`);
     const reason = describeShortages(many);
-    assert.ok(reason.length <= MAX_REJECTION_REASON_LENGTH);
+    assert.equal(MAX_REJECTION_REASON_LENGTH, 1_000);
+    assert.ok(reason.length <= 1_000);
     assert.ok(reason.startsWith(many[0]!));
     const listed = reason.split("requested").length - 1;
     assert.ok(listed > 1);
@@ -2777,7 +2788,8 @@ describe("Edge hardening: email scan, connection pool, SSL modes, body limit, OI
       customerId: newUuid(), fallbackEmail: null, fallbackCustomerName: null,
       shippingStreet: "1 Main St", shippingCity: "Springfield", shippingCountry: "US", shippingPostalCode: "12345",
     };
-    assert.deepEqual(validatePlaceOrder({ ...order, items: Array.from({ length: MAX_ORDER_LINES }, () => line) }), []);
+    assert.equal(MAX_ORDER_LINES, 100);
+    assert.deepEqual(validatePlaceOrder({ ...order, items: Array.from({ length: 100 }, () => line) }), []);
     const invalidLine = { productId: "", quantity: 0 };
     assert.deepEqual(
       validatePlaceOrder({ ...order, items: Array.from({ length: MAX_ORDER_LINES + 1 }, () => invalidLine) }).map((e) => e.code),
@@ -2801,7 +2813,7 @@ describe("Review fixes: exact money, limits and cancellation decided by Shipment
   const T0 = new Date("2026-03-01T10:00:00.000Z");
   const T1 = new Date("2026-03-01T11:00:00.000Z");
 
-  function order(unitPrice: Money, quantity = 1): Result<Order> {
+  function order(unitPrice: Money, quantity = 1, lines = 1): Result<Order> {
     return Order.create({
       customerId: newUuid(),
       customerName: "Ada",
@@ -2811,7 +2823,9 @@ describe("Review fixes: exact money, limits and cancellation decided by Shipment
       shippingCountry: "UK",
       shippingPostalCode: "N1",
       currency: "GBP",
-      lineSnapshots: [{ productId: newUuid(), sku: "SKU-1", productName: "Item", quantity, unitPrice }],
+      lineSnapshots: Array.from({ length: lines }, (_, i) => ({
+        productId: newUuid(), sku: "SKU-" + (i + 1), productName: "Item", quantity, unitPrice,
+      })),
       utcNow: T0,
     });
   }
@@ -2889,6 +2903,9 @@ describe("Review fixes: exact money, limits and cancellation decided by Shipment
   it("a line total or order total beyond the column is Orders.AmountTooLarge", () => {
     const line = order(Money.of("5e15"), 2);
     assert.equal(line.isFailure ? line.error.code : "", "Orders.AmountTooLarge");
+    assert.ok(order(Money.of("5e15")).isSuccess);
+    const sum = order(Money.of("5e15"), 1, 2);
+    assert.equal(sum.isFailure ? sum.error.code : "", "Orders.AmountTooLarge");
     const fits = order(Money.of("9999999999999999.99"));
     assert.equal(fits.isSuccess, true);
   });
@@ -2909,20 +2926,19 @@ describe("Review fixes: exact money, limits and cancellation decided by Shipment
     accepted.confirmCancellation(T1);
     assert.equal(accepted.status, "Cancelled");
 
-    for (const refuse of [
-      (o: Order) => o.markFulfilmentStarted(T1),
-      (o: Order) => o.markShipped("DHL", "TRK-1", T1),
-      (o: Order) => o.markDelivered(T1),
-    ]) {
+    for (const [expected, refuse] of [
+      ["Confirmed", (o: Order) => o.markFulfilmentStarted(T1)],
+      ["Shipped", (o: Order) => o.markShipped("DHL", "TRK-1", T1)],
+      ["Delivered", (o: Order) => o.markDelivered(T1)],
+    ] as const) {
       const refused = order(Money.of(10));
       assert.ok(refused.isSuccess);
       refused.value.cancel("changed my mind", T1);
       refuse(refused.value);
-      assert.notEqual(refused.value.status, "CancellationPending");
-      assert.notEqual(refused.value.status, "Cancelled");
+      assert.equal(refused.value.status, expected);
       assert.equal(refused.value.cancellationReason, null);
       refused.value.confirmCancellation(T1);
-      assert.notEqual(refused.value.status, "Cancelled");
+      assert.equal(refused.value.status, expected);
     }
   });
 

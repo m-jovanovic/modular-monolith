@@ -247,7 +247,12 @@ export function requestBodyLimit(maxBytes: number = MAX_REQUEST_BODY_BYTES): Mid
     // Hono's limit looks at `raw.body`, which makes @hono/node-server build a full Request even for a GET. The
     // declared length answers for almost every request; only a body without one has to be counted as it is read.
     const declared = c.req.header("content-length");
-    if (c.req.header("transfer-encoding") !== undefined || (declared !== undefined && !/^\d+$/.test(declared))) {
+    if (declared !== undefined && !/^\d+$/.test(declared)) {
+      // Hono trusts any Content-Length it can see and skips the byte count.
+      c.req.raw.headers.delete("content-length");
+      return limitUndeclaredBody(c, next);
+    }
+    if (c.req.header("transfer-encoding") !== undefined) {
       return limitUndeclaredBody(c, next);
     }
     if (declared !== undefined && Number(declared) > maxBytes) {
