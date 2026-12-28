@@ -17,8 +17,8 @@
     "test:coverage": "node --enable-source-maps --import tsx --test --experimental-test-coverage --test-coverage-lines=98 --test-coverage-include=\"src/**/*.ts\" --test-coverage-exclude=\"src/api/main.ts\" --test-coverage-exclude=\"src/modules/*/database/schema-sql.ts\" tests/architecture.test.ts tests/unit.test.ts tests/migrations.test.ts tests/rabbitmq.test.ts tests/integration.test.ts"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.13",
-    "amqplib": "^2.4.4",
+    "@hono/node-server": "^2.2.0",
+    "amqplib": "^2.4.5",
     "hono": "^5.0.5",
     "jose": "^6.3.1",
     "pg": "^8.23.1"
