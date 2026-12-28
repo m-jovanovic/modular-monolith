@@ -97,6 +97,15 @@ func invalidJSON() domain.Error {
 	return domain.NewValidation(domain.NewValidationFieldError("Request.InvalidJson", "The request body is not valid JSON for this endpoint."))
 }
 
+// StringOr applies the default when an optional JSON string is missing or null. Use *string
+// in request structs so a final null clears any earlier value, including case variants of the key.
+func StringOr(value *string, fallback string) string {
+	if value == nil {
+		return fallback
+	}
+	return *value
+}
+
 // DecodeJSON decodes a required JSON request body into dst. A missing body, malformed JSON, a value of the
 // wrong type, null for a number, boolean or UUID field, or text PostgreSQL cannot store is a 400 Request.InvalidJson (spec §5.1). A body over
 // MaxRequestBodyBytes is a 413 Request.TooLarge.

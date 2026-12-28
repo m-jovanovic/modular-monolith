@@ -208,6 +208,49 @@ func startTestApp(t *testing.T, database string, configure func(*common.Config))
 	return ctx, cancel, app, cfg
 }
 
+func TestOptionalStringsUseTheLastJSONValue(t *testing.T) {
+	t.Parallel()
+	ctx, _, app, _ := startTestApp(t, "optional_strings", func(cfg *common.Config) { cfg.EventBusTransport = "InMemory" })
+	admin := loginAs(t, app.Handler, "admin@example.com", "Demo!Admin123").AccessToken
+	for _, tc := range []struct{ name, description, currency, reference string }{
+		{"duplicate", "description", "currency", "reference"},
+		{"mixed case", "Description", "Currency", "Reference"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			description := `"description":"old","` + tc.description + `":null`
+			category := expectStatus(t, app.Handler, http.MethodPost, "/api/catalog/categories", admin,
+				`{"slug":"dup-`+short()+`","name":"Category",`+description+`}`, http.StatusCreated)
+			categoryID := idFrom(t, category, "categoryId")
+			var desc, currency string
+			if err := app.Pool.QueryRow(ctx, "SELECT description FROM catalog.categories WHERE id=$1", categoryID).Scan(&desc); err != nil || desc != "" {
+				t.Errorf("category description = %q, want empty: %v", desc, err)
+			}
+
+			product := expectStatus(t, app.Handler, http.MethodPost, "/api/catalog/products", admin,
+				`{"categoryId":"`+categoryID+`","sku":"DUP-`+short()+`","name":"Product","unitPrice":3,"weightGrams":10,`+
+					description+`,"currency":"EUR","`+tc.currency+`":null}`, http.StatusCreated)
+			productID := idFrom(t, product, "productId")
+			if err := app.Pool.QueryRow(ctx, "SELECT description,currency FROM catalog.products WHERE id=$1", productID).Scan(&desc, &currency); err != nil || desc != "" || currency != "USD" {
+				t.Errorf("product description/currency = %q/%q, want empty/USD: %v", desc, currency, err)
+			}
+
+			expectStatus(t, app.Handler, http.MethodPut, "/api/catalog/products/"+productID, admin,
+				`{"name":"Updated","weightGrams":11,`+description+`}`, http.StatusNoContent)
+			if err := app.Pool.QueryRow(ctx, "SELECT description FROM catalog.products WHERE id=$1 AND name='Updated'", productID).Scan(&desc); err != nil || desc != "" {
+				t.Errorf("updated description = %q, want empty: %v", desc, err)
+			}
+
+			flushAllOutboxesAndBus(t, ctx, app)
+			expectStatus(t, app.Handler, http.MethodPost, "/api/inventory/stock/"+productID+"/restock", admin,
+				`{"quantity":3,"reference":"old","`+tc.reference+`":null}`, http.StatusNoContent)
+			var reference string
+			if err := app.Pool.QueryRow(ctx, "SELECT reference FROM inventory.stock_movements WHERE product_id=$1 AND movement_type='Restock'", productID).Scan(&reference); err != nil || reference != "Manual warehouse restock" {
+				t.Errorf("restock reference = %q, want default: %v", reference, err)
+			}
+		})
+	}
+}
+
 func TestLoginSeesAccessChangesDuringVerification(t *testing.T) {
 	t.Parallel()
 	ctx, _, app, cfg := startTestApp(t, "login_snapshot", func(*common.Config) {})

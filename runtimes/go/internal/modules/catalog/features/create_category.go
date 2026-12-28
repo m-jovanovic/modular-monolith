@@ -52,9 +52,9 @@ func (h *CreateCategoryHandler) Handle(ctx context.Context, cmd CreateCategoryCo
 }
 
 type createCategoryRequest struct {
-	Slug        string `json:"slug"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Slug        string  `json:"slug"`
+	Name        string  `json:"name"`
+	Description *string `json:"description"`
 }
 
 func CreateCategoryEndpoint(h *CreateCategoryHandler) http.HandlerFunc {
@@ -68,7 +68,7 @@ func CreateCategoryEndpoint(h *CreateCategoryHandler) http.HandlerFunc {
 		res, err := h.Handle(r.Context(), CreateCategoryCommand{
 			Slug:        req.Slug,
 			Name:        req.Name,
-			Description: req.Description,
+			Description: web.StringOr(req.Description, ""),
 		})
 		if web.WriteFailure(w, res, err) {
 			return
