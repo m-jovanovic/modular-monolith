@@ -21,9 +21,6 @@ public final class GetShipments {
 
     public static record GetShipmentsQuery(
             String status, UUID customerId, String search, Integer page, Integer pageSize) {
-        public GetShipmentsQuery(String status, UUID customerId) {
-            this(status, customerId, null, null, null);
-        }
     }
 
     public static final class GetShipmentsQueryHandler {
