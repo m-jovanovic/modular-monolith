@@ -2,6 +2,8 @@
 
 import json
 import os
+import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -19,6 +21,57 @@ import score
 from runtimes import RUNTIME
 from sandbox import sandbox
 from workspace import ARCH_DIR, GUARDS, MANIFEST, git, prepare
+
+
+class Acceptance(unittest.TestCase):
+    def test_seed_requires_a_matching_product_and_category(self):
+        products = {"items": [{"id": "p", "categoryId": "c"}]}
+        categories = [{"id": "c", "name": "Tools"}]
+        item = {"productId": "p", "sku": "X", "categoryId": "c", "categoryName": "Tools"}
+        for change in ({}, {"productId": "missing"}, {"categoryName": "Other"}, {"categoryId": "other"}):
+            responses = [(200, products), (200, categories), (200, {"items": [item | change]})]
+            with self.subTest(change=change), patch.object(score.checks, "call", side_effect=responses):
+                if change:
+                    with self.assertRaises(score.checks.CheckFailed):
+                        score.checks.seed_items_carry_their_category()
+                else:
+                    score.checks.seed_items_carry_their_category()
+
+    def test_error_codes_require_an_array_of_objects_with_string_codes(self):
+        error = {"code": "CategoryId.InvalidFormat"}
+        self.assertEqual(score.checks.error_codes({"errors": [error]}), [error["code"]])
+        for errors in ({error["code"]: []}, [error, 1], [error, {}], [error, {"code": 1}]):
+            with self.subTest(errors=errors):
+                self.assertEqual(score.checks.error_codes({"errors": errors}), [])
+
+    def test_only_changed_cross_schema_queries_and_internal_imports_count(self):
+        with tempfile.TemporaryDirectory() as ws:
+            file = Path(ws) / "runtimes/python/modular_monolith/modules/orders/query.py"
+            file.parent.mkdir(parents=True)
+            file.write_text("SELECT * FROM inventory.stock\nSELECT * FROM\ncatalog.products\n"
+                            "from modular_monolith.modules.catalog.contracts import Product\n"
+                            "from modular_monolith.modules.catalog.contracts_internal import Product\n"
+                            "SELECT * FROM\norders.orders\n")
+            lines = file.read_text().splitlines()
+            changes = [(file.relative_to(ws).as_posix(), i, lines[i - 1]) for i in range(3, 8)]
+            with patch.object(boundaries, "added_lines", return_value=changes):
+                findings = boundaries.scan(ws, "python", "HEAD")
+            self.assertEqual([(f["line"], f["target"]) for f in findings],
+                             [(3, "catalog"), (5, "catalog.contracts_internal")])
+
+    def test_parked_outbox_messages_prevent_drain(self):
+        runner = (Path(__file__).resolve().parents[2] / "run.sh").read_text()
+        query = re.search(r'BACKLOG_SQL="([^"]+)"', runner).group(1)
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        for name in boundaries.MODULES:
+            db.execute(f"ATTACH ':memory:' AS {name}")
+            db.execute(f"CREATE TABLE {name}.outbox_messages(processed_on_utc, attempt_count)")
+        db.execute("CREATE TABLE orders.orders(status)")
+        self.assertEqual(db.execute(query).fetchone(), (0,))
+        for name in boundaries.MODULES:
+            db.execute(f"INSERT INTO {name}.outbox_messages VALUES (NULL, 10), ('done', 1)")
+        self.assertEqual(db.execute(query).fetchone(), (len(boundaries.MODULES),))
 
 
 class Workspaces(unittest.TestCase):

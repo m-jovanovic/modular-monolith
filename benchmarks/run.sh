@@ -282,11 +282,11 @@ DB_STATS_SQL="SELECT json_build_object(
   FROM pg_stat_database d WHERE datname = current_database()"
 
 BACKLOG_SQL="SELECT (SELECT count(*) FROM orders.orders WHERE status = 'PendingStock')
-  + (SELECT count(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < 10)
-  + (SELECT count(*) FROM catalog.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < 10)
-  + (SELECT count(*) FROM inventory.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < 10)
-  + (SELECT count(*) FROM orders.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < 10)
-  + (SELECT count(*) FROM shipments.outbox_messages WHERE processed_on_utc IS NULL AND attempt_count < 10)"
+  + (SELECT count(*) FROM users.outbox_messages WHERE processed_on_utc IS NULL)
+  + (SELECT count(*) FROM catalog.outbox_messages WHERE processed_on_utc IS NULL)
+  + (SELECT count(*) FROM inventory.outbox_messages WHERE processed_on_utc IS NULL)
+  + (SELECT count(*) FROM orders.outbox_messages WHERE processed_on_utc IS NULL)
+  + (SELECT count(*) FROM shipments.outbox_messages WHERE processed_on_utc IS NULL)"
 
 # Seconds until every placed order has left PendingStock and every outbox is empty; null when that takes
 # longer than the limit (first argument, 300 seconds by default). Callers capture stdout, so the log goes to stderr.

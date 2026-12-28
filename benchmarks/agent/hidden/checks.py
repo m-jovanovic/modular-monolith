@@ -82,11 +82,11 @@ def poll(fn, timeout=20.0, interval=0.25):
 
 def error_codes(body):
     errs = (body or {}).get("errors") if isinstance(body, dict) else None
-    if isinstance(errs, list):
-        return sorted(e.get("code") for e in errs if isinstance(e, dict))
-    if isinstance(errs, dict):
-        return sorted(errs.keys())
-    return []
+    if not isinstance(errs, list) or not all(
+        isinstance(e, dict) and isinstance(e.get("code"), str) and e["code"] for e in errs
+    ):
+        return []
+    return sorted(e["code"] for e in errs)
 
 
 def new_category():
@@ -133,7 +133,7 @@ def seed_items_carry_their_category():
     cat_names = {c["id"]: c["name"] for c in cats}
     by_pid = {p["id"]: p for p in products["items"]}
     items = stock_page("pageSize=100")["items"]
-    expect(items, "no stock items")
+    expect(any(it["productId"] in by_pid for it in items), "no stock items matched a catalog product")
     for it in items:
         p = by_pid.get(it["productId"])
         if p is None:
