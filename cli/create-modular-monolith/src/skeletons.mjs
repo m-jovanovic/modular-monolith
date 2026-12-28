@@ -25,11 +25,8 @@ export { SkeletonRewriteError } from "./skeleton-edits.mjs";
  * Line coverage gate of a generated skeleton, in percent: what its remaining tests reach, rounded down to a
  * multiple of 5. The template's own gate (95% or more) relies on the commerce end-to-end suites that skeleton mode removes.
  * Raise the gate in the generated project as your own modules bring their tests. .NET has no gate in verify.sh.
- * Rust has a gate per script, and its verify.ps1 skips the RabbitMQ tests (it starts no broker), so that one gets
- * RABBITMQ_SHARE less.
  */
 export const SKELETON_COVERAGE = { rust: 60, go: 75, typescript: 75, python: 70, java: 55, kotlin: 45 };
-const RABBITMQ_SHARE = 5;
 
 const PASCAL = ["Catalog", "Inventory", "Orders", "Shipments"];
 const MOD_ALT = COMMERCE_MODULES.join("|");
@@ -78,7 +75,7 @@ function lowerCoverageGate(e, runtime) {
   switch (runtime) {
     case "rust":
       gate("verify.sh", /^(MIN_LINE_COVERAGE=)\d+$/m, min);
-      return gate("verify.ps1", /^(\$MinLineCoverage = )\d+$/m, min - RABBITMQ_SHARE);
+      return gate("verify.ps1", /^(\$MinLineCoverage = )\d+$/m, min);
     case "go":
       gate("verify.sh", /^(MIN_COVERAGE=)"[\d.]+"$/m, `"${min}.0"`);
       return gate("verify.ps1", /^(\$MinCoverage = )[\d.]+$/m, `${min}.0`);

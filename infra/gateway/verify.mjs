@@ -1,10 +1,9 @@
 // Give each route a distinct destination so a correct response header cannot hide a wrong service.
-import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { checkRoute, waitForRoutes } from "./probes.mjs";
 
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 const gateway = fileURLToPath(new URL(".", import.meta.url));
@@ -25,23 +24,19 @@ try {
     "--add-host=host.docker.internal:host-gateway", ...env,
     "-v", gateway + ":/etc/traefik:ro", "traefik:v3.8");
   const url = "http://" + docker("port", container, "8080/tcp");
-  const get = path => fetch(url + path, { signal: AbortSignal.timeout(5000) });
-  for (let attempt = 0; attempt < 50; attempt++) {
-    if (await get("/ping").then(r => r.ok, () => false)) break;
-    await delay(200);
-  }
-  assert.equal((await get("/ping")).status, 200);
+  const get = (path, signal = AbortSignal.timeout(5000)) => fetch(url + path, { signal });
+  await waitForRoutes(get);
   for (const name of modules) {
     const base = "/api/" + name.toLowerCase();
     for (const path of [base, base + "/probe", base + "-other"]) {
       const expected = path.endsWith("-other") ? "System" : name;
-      const response = await get(path);
-      assert.equal(response.status, 200, path);
-      assert.equal(response.headers.get("X-ModularMonolith-Module"), expected, path);
-      assert.equal(await response.text(), expected + path, path);
+      await checkRoute(await get(path), path, expected);
     }
   }
   console.log("Traefik routed every module and fallback to its expected upstream.");
+} catch (error) {
+  if (container) execFileSync("docker", ["logs", container], { stdio: "inherit" });
+  throw error;
 } finally {
   for (const server of servers) server.close();
   if (container) docker("stop", container);
