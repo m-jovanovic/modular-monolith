@@ -203,7 +203,12 @@ class AppConfig(variables: Map<String, String>) {
             names.firstNotNullOfOrNull { name -> values[name]?.trim()?.takeIf { it.isNotEmpty() } }
 
         fun boolean(vararg names: String, default: Boolean): Boolean =
-            first(*names)?.let { it.equals("true", ignoreCase = true) || it == "1" } ?: default
+            when (first(*names)?.lowercase()) {
+                null -> default
+                "true", "1", "yes", "on" -> true
+                "false", "0", "no", "off" -> false
+                else -> error("${names.first()} must be true or false.")
+            }
 
         fun int(vararg names: String, default: Int): Int = first(*names)?.toIntOrNull() ?: default
     }
@@ -241,8 +246,42 @@ class AppConfig(variables: Map<String, String>) {
         }
 
         private fun parseKeyValues(connection: String): DatabaseSettings {
-            val values = connection.split(';').filter { '=' in it }
-                .associate { it.substringBefore('=').trim().lowercase() to it.substringAfter('=').trim() }
+            val values = mutableMapOf<String, String>()
+            var pos = 0
+            while (pos < connection.length) {
+                val start = pos
+                while (pos < connection.length && connection[pos] !in "=;") pos++
+                if (connection.getOrNull(pos) != '=') {
+                    pos++
+                    continue
+                }
+                val key = connection.substring(start, pos).trim().lowercase()
+                pos++
+                while (pos < connection.length && connection[pos].isWhitespace()) pos++
+                val quote = connection.getOrNull(pos)
+                if (quote == '"' || quote == '\'') {
+                    // ADO.NET escapes a quote inside a quoted value by doubling it.
+                    val value = StringBuilder()
+                    pos++
+                    while (true) {
+                        val end = connection.indexOf(quote, pos)
+                        check(end >= 0) { "Unterminated quoted database setting." }
+                        value.append(connection, pos, end)
+                        pos = end + 1
+                        if (connection.getOrNull(pos) != quote) break
+                        value.append(quote)
+                        pos++
+                    }
+                    while (pos < connection.length && connection[pos].isWhitespace()) pos++
+                    check(pos == connection.length || connection[pos] == ';') { "Unexpected text after quoted database setting." }
+                    values[key] = value.toString()
+                } else {
+                    val end = connection.indexOf(';', pos).let { if (it < 0) connection.length else it }
+                    values[key] = connection.substring(pos, end).trimEnd()
+                    pos = end
+                }
+                pos++
+            }
             fun value(vararg names: String) = names.firstNotNullOfOrNull(values::get)
             // Npgsql writes VerifyFull where the JDBC driver expects verify-full.
             val sslMode = value("ssl mode", "sslmode")?.lowercase()?.replace("-", "")?.let { mode ->

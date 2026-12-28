@@ -471,10 +471,13 @@ ${setupStepsByRuntime[runtime]}
           node-version: "26"
           cache: "npm"
           cache-dependency-path: web/package-lock.json
-      - name: Build Production Web Bundle
+      - name: Test and build the operations UI
         run: |
           npm --prefix web ci
+          npm --prefix web run test:coverage
           npm --prefix web run build
+      - name: Check gateway routing
+        run: node infra/gateway/verify.mjs
 `
     : "";
 

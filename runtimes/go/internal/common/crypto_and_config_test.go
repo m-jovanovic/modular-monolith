@@ -10,12 +10,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -323,17 +321,6 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 	// OIDC mode with real JWKS asymmetric verification (ES256)
 	idp, privKey, kid := startMockOidcProvider(t, "")
 
-	// RequireHttpsMetadata=true rejects http:// authority
-	strictHttpsMgr := auth.NewJWTManager(common.Config{
-		AuthMode:                 "Oidc",
-		OidcAuthority:            idp.URL,
-		OidcAudience:             "modular-monolith-api-oidc",
-		OidcRequireHttpsMetadata: true,
-	})
-	if _, err := strictHttpsMgr.VerifyToken("a.b.c"); err == nil {
-		t.Fatal("expected RequireHttpsMetadata=true to reject http:// authority")
-	}
-
 	oidcMgr := auth.NewJWTManager(common.Config{
 		AuthMode:                 "Oidc",
 		JwtSecretKey:             secret,
@@ -373,6 +360,17 @@ func TestJWTRoundTripOIDCAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OIDC VerifyToken failed: %v", err)
 	}
+	// RequireHttpsMetadata=true rejects http:// authority
+	strictHttpsMgr := auth.NewJWTManager(common.Config{
+		AuthMode:                 "Oidc",
+		OidcAuthority:            idp.URL,
+		OidcAudience:             "modular-monolith-api-oidc",
+		OidcRequireHttpsMetadata: true,
+	})
+	if _, err := strictHttpsMgr.VerifyToken(oidcSigned); err == nil || err.Error() != "oidc authority must use https when RequireHttpsMetadata is enabled" {
+		t.Fatalf("expected HTTPS metadata rejection for a valid token, got %v", err)
+	}
+
 	expectedDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(idp.URL+"\x00ext-sub-42")))
 	if !oidcClaims.IsOIDC || oidcClaims.IdentityID != "oidc:"+expectedDigest || oidcClaims.Email != "ext@example.com" || oidcClaims.FirstName != "Grace" || oidcClaims.LastName != "Hopper" {
 		t.Fatalf("unexpected OIDC claims: %+v", oidcClaims)
@@ -519,12 +517,8 @@ func TestClockCacheSignalAndTelemetry(t *testing.T) {
 	}
 
 	// HTTP OTLP export against httptest server (both /v1/traces suffix and batch flush + cancel flush)
-	var received atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.ReadAll(r.Body)
-		received.Add(1)
-		w.WriteHeader(http.StatusOK)
-	}))
+	sink := &otlpSink{bodies: map[string][]map[string]any{}}
+	srv := httptest.NewServer(http.HandlerFunc(sink.handler))
 	defer srv.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -546,7 +540,7 @@ func TestClockCacheSignalAndTelemetry(t *testing.T) {
 			errMsg = "simulated span error"
 			end = now.Add(-time.Second)
 		}
-		tracer.RecordSpan("test.span", common.SpanKindInternal, incoming, now, end, map[string]string{"k": "v"}, errMsg)
+		tracer.RecordSpan(fmt.Sprintf("test.span.%d", i), common.SpanKindInternal, incoming, now, end, map[string]string{"k": "v"}, errMsg)
 	}
 	// Also verify explicit /v1/traces suffix config
 	tracerSuffix := common.NewTelemetry(common.Config{
@@ -557,11 +551,26 @@ func TestClockCacheSignalAndTelemetry(t *testing.T) {
 		t.Fatal("expected suffix OTLP tracer enabled")
 	}
 
-	time.Sleep(50 * time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && len(sink.get("/v1/traces")) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
 	cancel()
-	time.Sleep(50 * time.Millisecond)
-	if received.Load() < 1 {
-		t.Fatalf("expected OTLP server to receive at least 1 batch, got %d", received.Load())
+	tracer.Wait(5 * time.Second)
+	batches := sink.get("/v1/traces")
+	if len(batches) != 2 {
+		t.Fatalf("expected a full batch and a final span, got %d trace batches", len(batches))
+	}
+	for batch, want := range []int{64, 1} {
+		spans, _ := dig(batches[batch], "resourceSpans", 0, "scopeSpans", 0, "spans").([]any)
+		if len(spans) != want {
+			t.Fatalf("batch %d: expected %d spans, got %d", batch, want, len(spans))
+		}
+		for i, span := range spans {
+			if got, name := dig(span, "name"), fmt.Sprintf("test.span.%d", batch*64+i); got != name {
+				t.Fatalf("expected %s, got %v", name, got)
+			}
+		}
 	}
 }
 

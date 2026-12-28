@@ -92,6 +92,7 @@ jobs:
               - 'infra/gateway/**'
             cli:
               - 'cli/**'
+              - 'tests/scripts/generated-admin.sh'
               - 'infra/**'
               - '.env.example'
               - '.agents/**'
@@ -99,6 +100,7 @@ jobs:
             scripts:
               - 'benchmarks/run.sh'
               - 'scripts/PolyglotCli.cs'
+              - 'scripts/CheckDotNetCoverage.cs'
               - 'tests/scripts/**'
               - '.github/workflows/ci.yml'
             shared_conformance:
@@ -354,6 +356,7 @@ jobs:
         env:
           SKIP_SKELETON_BUILDS: "true"
         run: |
+          npm ci
           npm run test:coverage
           npm pack --dry-run
 
@@ -377,22 +380,7 @@ jobs:
 
           wait "$PID_PULL"
 
-          (
-            TCID=$(docker run -d --rm \
-              -v "$PWD/infra/gateway/traefik.yml:/etc/traefik/traefik.yml:ro" \
-              -v "$PWD/infra/gateway/dynamic:/etc/traefik/dynamic:ro" \
-              traefik:v3.8)
-            trap 'docker stop "$TCID" >/dev/null 2>&1 || true' EXIT
-            for _ in $(seq 1 50); do
-              if docker exec "$TCID" traefik healthcheck --ping >/dev/null 2>&1; then
-                echo "Traefik v3.8 config & healthcheck PASSED."
-                exit 0
-              fi
-              sleep 0.2
-            done
-            echo "Traefik v3.8 healthcheck timed out." >&2
-            exit 1
-          ) > "$LOG_DIR/traefik.log" 2>&1 &
+          node infra/gateway/verify.mjs > "$LOG_DIR/traefik.log" 2>&1 &
           PID_TRAEFIK=$!
 
           FAIL=0
@@ -436,6 +424,7 @@ jobs:
         run: |
           bash tests/scripts/scaffold.sh
           bash tests/scripts/benchmark.sh
+          bash tests/scripts/coverage.sh
           bash tests/scripts/schema-process.sh
           bash tests/scripts/startup-cleanup.sh
 
@@ -540,7 +529,7 @@ jobs:
       - uses: ./.github/actions/setup-kotlin
         if: matrix.runtime == 'kotlin'
 
-      - name: Run each generated workflow's verify command with its own database
+      - name: Verify each generated workflow and first administrator with separate databases
         run: |
           set -euo pipefail
           verify() {
@@ -551,12 +540,13 @@ jobs:
             test -n "$command"
             echo "$1: $command"
             bash -c "$command"
+            bash "$GITHUB_WORKSPACE/tests/scripts/generated-admin.sh" "$1" "$PWD" "${{ job.services.postgres.id }}" "$3"
           }
 
-          verify "$PRIMARY" modular_monolith_test > "$RUNNER_TEMP/$PRIMARY.log" 2>&1 &
+          verify "$PRIMARY" modular_monolith_test 8080 > "$RUNNER_TEMP/$PRIMARY.log" 2>&1 &
           primary_pid=$!
           if [ -n "$COMPANION" ]; then
-            verify "$COMPANION" companion_test > "$RUNNER_TEMP/$COMPANION.log" 2>&1 &
+            verify "$COMPANION" companion_test 8081 > "$RUNNER_TEMP/$COMPANION.log" 2>&1 &
             companion_pid=$!
           fi
 

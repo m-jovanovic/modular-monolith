@@ -52,11 +52,12 @@ public final class CommitDispatchedStock {
                 List<StockMovement> movements = new ArrayList<>(resv.lines().size());
                 for (StockReservation.ReservationLine line : resv.lines()) {
                     StockItem item = locked.get(line.productId());
-                    if (item != null) {
-                        movements.add(wasReleased
-                                ? item.dispatchReleased(line.quantity(), cmd.shipmentNumber(), now)
-                                : item.commitDispatch(line.quantity(), cmd.shipmentNumber(), now));
+                    if (item == null) {
+                        throw new IllegalStateException("Missing stock for reserved product " + line.productId());
                     }
+                    movements.add(wasReleased
+                            ? item.dispatchReleased(line.quantity(), cmd.shipmentNumber(), now)
+                            : item.commitDispatch(line.quantity(), cmd.shipmentNumber(), now));
                 }
                 uow.saveStock(locked.values(), movements);
                 uow.updateReservation(resv);

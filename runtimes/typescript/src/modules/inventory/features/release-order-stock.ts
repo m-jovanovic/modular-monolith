@@ -35,9 +35,10 @@ export class ReleaseOrderStockCommandHandler {
       const movements: StockMovement[] = [];
       for (const line of reservation.lines) {
         const stockItem = lockedItems.get(line.productId.toLowerCase());
-        if (stockItem) {
-          movements.push(stockItem.releaseReservation(line.quantity, command.orderNumber, utcNow));
+        if (!stockItem) {
+          throw new Error(`Reservation ${reservation.id} references missing stock for product ${line.productId}`);
         }
+        movements.push(stockItem.releaseReservation(line.quantity, command.orderNumber, utcNow));
       }
       await tx.saveStock([...lockedItems.values()], movements);
 

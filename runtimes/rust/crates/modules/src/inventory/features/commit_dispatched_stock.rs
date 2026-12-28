@@ -1,5 +1,6 @@
 use crate::inventory::database::InventoryDb;
 use crate::inventory::domain::ReservationStatus;
+use crate::inventory::features::release_order_stock::apply_to_reserved_lines;
 use crate::shipments::contracts::ShipmentDispatchedIntegrationEvent;
 use modular_monolith_common::domain::AppResult;
 use modular_monolith_common::kernel::Clock;
@@ -34,29 +35,15 @@ impl CommitDispatchedStockHandler {
         };
 
         let utc_now = clock.utc_now();
-        let product_ids: Vec<Uuid> = reservation.lines.iter().map(|l| l.product_id).collect();
-        let mut locked_items = db.get_by_product_ids_for_update(&product_ids).await?;
         reservation.mark_committed(utc_now);
-
-        let mut movements = Vec::new();
-        let mut events = Vec::new();
-        for line in &reservation.lines {
-            if let Some(stock_item) = locked_items.get_mut(&line.product_id) {
-                let mov = if was_released {
-                    stock_item.dispatch_released(line.quantity, shipment_number, utc_now)
-                } else {
-                    stock_item.commit_dispatch(line.quantity, shipment_number, utc_now)
-                };
-                movements.push(mov);
-                events.extend(stock_item.take_domain_events());
+        apply_to_reserved_lines(db, reservation, |item, quantity| {
+            if was_released {
+                item.dispatch_released(quantity, shipment_number, utc_now)
+            } else {
+                item.commit_dispatch(quantity, shipment_number, utc_now)
             }
-        }
-        events.extend(reservation.take_domain_events());
-
-        let updated_items: Vec<_> = locked_items.into_values().collect();
-
-        db.update_existing_reservation_atomic(&updated_items, &movements, &reservation, &events)
-            .await
+        })
+        .await
     }
 }
 

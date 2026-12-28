@@ -71,7 +71,7 @@ class UsersUseCaseTests {
     private val cache = PermissionCache()
 
     private val register = RegisterUser(db, passwords, Clock.System)
-    private val login = LoginUser(db, permissions, passwords, tokens)
+    private val login = LoginUser(queries, tokens, passwords::verifyForLogin)
     private val profile = UpdateUserProfile(db, Clock.System)
     private val changeRole = ChangeUserRole(db, cache)
     private val changeStatus = ChangeUserStatus(db, cache)
@@ -200,6 +200,36 @@ class UsersUseCaseTests {
         assertEquals(UserErrors.deactivated, login.handle(LoginUser.Command("a@example.com", PASSWORD)))
         // A wrong password must not reveal that the account exists and is deactivated.
         assertEquals(UserErrors.invalidCredentials, login.handle(LoginUser.Command("a@example.com", "Wrong!Pass")))
+    }
+
+    @Test
+    fun loginUsesTheProfileCommittedDuringPasswordVerification() = runBlocking {
+        val id = registered("change@example.com")
+        val command = LoginUser.Command("change@example.com", PASSWORD)
+        suspend fun duringVerification(change: suspend () -> Unit) = LoginUser(queries, tokens) { password, hash ->
+            assertTrue(passwords.verifyForLogin(password, hash))
+            change()
+            true
+        }.handle(command)
+
+        val changed = value(duringVerification {
+            assertEquals(Done, changeRole.handle(id, ChangeUserRole.Command("CatalogManager")))
+        })
+        assertEquals(listOf("CatalogManager"), changed.roles)
+        assertEquals(changed.roles, com.nimbusds.jwt.SignedJWT.parse(changed.accessToken).jwtClaimsSet.getStringListClaim("roles"))
+        assertContains(changed.permissions, "catalog:modify")
+
+        val noGrants = value(duringVerification {
+            // A custom role is a single name, even if one part happens to match a built-in role.
+            database.execute("INSERT INTO users.roles (name) VALUES ('Auditor,Admin')")
+            database.execute("UPDATE users.user_roles SET role_name = 'Auditor,Admin' WHERE user_id = ?", id)
+        })
+        assertTrue(noGrants.roles.isEmpty())
+        assertTrue(noGrants.permissions.isEmpty())
+        val deactivated = duringVerification {
+            assertEquals(Done, changeStatus.handle(id, ChangeUserStatus.Command(false)))
+        }
+        assertEquals(UserErrors.deactivated, deactivated)
     }
 
     @Test

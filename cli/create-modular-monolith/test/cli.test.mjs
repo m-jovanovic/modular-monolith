@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -56,15 +56,16 @@ function checkProjectInstructions(targetDir) {
 }
 
 function toolMajorVersion(cmd, args, pattern) {
-  try {
-    const out = execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-    const match = pattern.exec(out);
-    return match ? Number(match[1]) : 0;
-  } catch (error) {
-    const match = pattern.exec(`${error.stdout ?? ""}${error.stderr ?? ""}`);
-    return match ? Number(match[1]) : 0;
-  }
+  const { stdout, stderr, status } = spawnSync(cmd, args, { encoding: "utf8" });
+  if (status !== 0) return 0;
+  const match = pattern.exec(stdout + stderr);
+  return match ? Number(match[1]) : 0;
 }
+
+it("reads the version a successful JDK probe writes to stderr", () => {
+  const args = ["-e", "console.error('openjdk version \"27\"')"];
+  assert.equal(toolMajorVersion(process.execPath, args, /version "(\d+)/), 27);
+});
 
 const HAS_CARGO = toolMajorVersion("cargo", ["--version"], /cargo (\d+)/) > 0;
 // The Java runtime compiles with --release 25, so only a JDK 25+ with Maven can build it.
@@ -279,9 +280,7 @@ describe("create-modular-monolith CLI", () => {
       const sourceRoots = { dotnet: "src", rust: "crates", go: "internal", typescript: "src", python: "modular_monolith", java: "src/main", kotlin: "src/main" };
       const routes = collectText(path.join(targetDir, sourceRoots[runtime]), /\.(cs|rs|go|ts|py|java|kt)$/);
       assert.ok(routes.includes("api/users/login"), `${runtime} lost the login route`);
-      for (const commerceRoute of ["/api/inventory", "/api/orders", "/api/catalog", "/api/shipments"]) {
-        assert.equal(routes.includes(commerceRoute), false, `${runtime} skeleton still routes ${commerceRoute}`);
-      }
+      assert.doesNotMatch(routes, /\bapi\/(?:inventory|orders|catalog|shipments)\b/i, runtime);
     });
   }
 

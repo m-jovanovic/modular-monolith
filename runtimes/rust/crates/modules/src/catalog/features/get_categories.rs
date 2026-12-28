@@ -64,6 +64,27 @@ impl GetCategoriesHandler {
             })
             .collect())
     }
+
+    /// Check a strict prefix of the planned writes in one bounded snapshot.
+    /// An empty SKU identifies a category, otherwise the pair identifies its product.
+    pub(crate) async fn can_seed(pool: &PgPool, plan: &[(&str, &str)]) -> AppResult<bool> {
+        let rows = sqlx::query(
+            "SELECT slug, '' AS sku FROM catalog.categories
+             UNION ALL
+             SELECT c.slug, p.sku FROM catalog.products p JOIN catalog.categories c ON c.id = p.category_id
+             LIMIT $1",
+        )
+        .bind(plan.len() as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| AppError::failure("Catalog.QueryError", e.to_string()))?;
+        let existing: Vec<(&str, &str)> =
+            rows.iter().map(|r| (r.get("slug"), r.get("sku"))).collect();
+        Ok(existing.len() < plan.len()
+            && plan[..existing.len()]
+                .iter()
+                .all(|entry| existing.contains(entry)))
+    }
 }
 
 pub(crate) async fn get_categories(

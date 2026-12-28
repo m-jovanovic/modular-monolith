@@ -2,15 +2,16 @@ package features
 
 import (
 	"context"
+	"errors"
 	"net/http"
-	"sort"
 	"strings"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/auth"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
-	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/database"
 	usersdomain "github.com/m-jovanovic/modular-monolith/runtimes/go/internal/modules/users/domain"
 )
 
@@ -30,15 +31,13 @@ type AuthTokenResponse struct {
 }
 
 type LoginUserHandler struct {
-	db             *database.DB
 	pool           *pgxpool.Pool
 	passwordHasher *auth.Argon2idPasswordHasher
 	jwtProvider    *auth.JWTManager
 }
 
-func NewLoginUserHandler(db *database.DB, pool *pgxpool.Pool, passwordHasher *auth.Argon2idPasswordHasher, jwtProvider *auth.JWTManager) *LoginUserHandler {
+func NewLoginUserHandler(pool *pgxpool.Pool, passwordHasher *auth.Argon2idPasswordHasher, jwtProvider *auth.JWTManager) *LoginUserHandler {
 	return &LoginUserHandler{
-		db:             db,
 		pool:           pool,
 		passwordHasher: passwordHasher,
 		jwtProvider:    jwtProvider,
@@ -54,60 +53,59 @@ func (h *LoginUserHandler) Handle(ctx context.Context, cmd LoginUserCommand) (do
 	}
 
 	normalizedEmail := strings.ToLower(strings.TrimSpace(cmd.Email))
-	user, err := h.db.GetByEmail(ctx, normalizedEmail)
-	if err != nil {
+	var userID uuid.UUID
+	var identityID string
+	var passwordHash *string
+	err := h.pool.QueryRow(ctx, "SELECT id, identity_id, password_hash FROM users.users WHERE email = $1", normalizedEmail).Scan(&userID, &identityID, &passwordHash)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return domain.Result[AuthTokenResponse]{}, err
 	}
 	const dummyArgon2idHash = "$argon2id$v=19$m=19456,t=2,p=1$AAECAwQFBgcICQoLDA0ODw$hFDIdEJ2XZhoZoy4PXLzYUEuMaEMBvk96XyNVwczjpY"
-	if user == nil || user.PasswordHash == nil || *user.PasswordHash == "" {
+	if passwordHash == nil || *passwordHash == "" {
 		if _, err := h.passwordHasher.Verify(ctx, cmd.Password, dummyArgon2idHash); err != nil {
 			return domain.Result[AuthTokenResponse]{}, err
 		}
 		return domain.Failure[AuthTokenResponse](usersdomain.ErrInvalidCredentials), nil
 	}
-	verified, err := h.passwordHasher.Verify(ctx, cmd.Password, *user.PasswordHash)
+	verified, err := h.passwordHasher.Verify(ctx, cmd.Password, *passwordHash)
 	if err != nil {
 		return domain.Result[AuthTokenResponse]{}, err
 	}
 	if !verified {
 		return domain.Failure[AuthTokenResponse](usersdomain.ErrInvalidCredentials), nil
 	}
-	if !user.IsActive {
+	// Verification can take long enough for access to change. Read the profile, roles and grants
+	// in one snapshot, including active accounts without any grants.
+	const profileSQL = `
+		SELECT u.email, u.first_name, u.last_name,
+		       ARRAY(SELECT r.role_name FROM users.user_roles r WHERE r.user_id = u.id ORDER BY r.role_name),
+		       ARRAY(SELECT DISTINCT p.permission_code FROM users.user_roles r
+		             JOIN users.role_permissions p ON p.role_name = r.role_name
+		             WHERE r.user_id = u.id ORDER BY p.permission_code)
+		FROM users.users u
+		WHERE u.id = $1 AND u.identity_id = $2 AND u.is_active`
+	var profile AuthTokenResponse
+	var roles []string
+	err = h.pool.QueryRow(ctx, profileSQL, userID, identityID).Scan(
+		&profile.Email, &profile.FirstName, &profile.LastName, &roles, &profile.Permissions)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Failure[AuthTokenResponse](usersdomain.ErrUserDeactivated), nil
 	}
-
-	roles := make([]string, 0, len(user.Roles))
-	for _, r := range user.Roles {
-		roles = append(roles, string(r))
-	}
-	sort.Strings(roles)
-
-	token, err := h.jwtProvider.CreateToken(user.ID, user.IdentityID, user.Email, roles)
 	if err != nil {
 		return domain.Result[AuthTokenResponse]{}, err
 	}
-
-	permsRes, found, err := queryUserPermissions(ctx, h.pool, user.IdentityID)
-	if err != nil {
-		return domain.Result[AuthTokenResponse]{}, err
-	}
-	perms := make([]string, 0)
-	if found {
-		for p := range permsRes.Permissions {
-			perms = append(perms, p)
+	profile.UserID = userID.String()
+	profile.Roles = make([]string, 0, len(roles))
+	for _, name := range roles {
+		if role, ok := usersdomain.RoleFromName(name); ok {
+			profile.Roles = append(profile.Roles, string(role))
 		}
-		sort.Strings(perms)
 	}
-
-	return domain.Success(AuthTokenResponse{
-		AccessToken: token,
-		UserID:      user.ID.String(),
-		Email:       user.Email,
-		FirstName:   user.FirstName,
-		LastName:    user.LastName,
-		Roles:       roles,
-		Permissions: perms,
-	}), nil
+	profile.AccessToken, err = h.jwtProvider.CreateToken(userID, identityID, profile.Email, profile.Roles)
+	if err != nil {
+		return domain.Result[AuthTokenResponse]{}, err
+	}
+	return domain.Success(profile), nil
 }
 
 type loginRequest struct {

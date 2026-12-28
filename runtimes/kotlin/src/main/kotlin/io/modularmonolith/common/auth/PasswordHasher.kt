@@ -35,6 +35,12 @@ class PasswordHasher : AutoCloseable {
         MessageDigest.isEqual(expected.hash, actual)
     }
 
+    suspend fun verifyForLogin(password: String, encoded: String?): Boolean {
+        if (!encoded.isNullOrBlank()) return verify(password, encoded)
+        verifyNothing(password)
+        return false
+    }
+
     /** Takes as long as [verify], so a login for an unknown email does not answer faster than a wrong password. */
     suspend fun verifyNothing(password: String) {
         verify(password, DUMMY_HASH)

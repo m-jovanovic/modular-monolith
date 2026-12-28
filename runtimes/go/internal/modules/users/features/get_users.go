@@ -58,8 +58,8 @@ func (h *GetUsersHandler) Handle(ctx context.Context, query GetUsersQuery) (doma
 	var totalCount int
 	var list []UserResponse
 
-	// The count and the page go in one batch: one pooled connection and one round trip.
 	batch := &pgx.Batch{}
+	batch.Queue(common.BeginPageRead)
 	batch.Queue(`SELECT COUNT(*)::int FROM users.users `+filter.Where(), filter.Args()...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&totalCount)
 	})
@@ -67,6 +67,7 @@ func (h *GetUsersHandler) Handle(ctx context.Context, query GetUsersQuery) (doma
 		list, err = readUsersPage(rows)
 		return err
 	})
+	batch.Queue("COMMIT")
 	if err := h.pool.SendBatch(ctx, batch).Close(); err != nil {
 		return domain.Result[domain.PagedList[UserResponse]]{}, err
 	}

@@ -1812,12 +1812,7 @@ class FullStackIntegrationTests {
                 Future<ResponseEntity<String>> pending = executor.submit(() -> exchange(
                         "/api/catalog/products/" + product + "/discontinue", HttpMethod.POST,
                         authEntity(catalog, null), String.class));
-                try {
-                    Thread.sleep(300);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException(ex);
-                }
+                awaitBlockedRequest();
                 assertFalse(pending.isDone(), "The discontinue must wait for the row lock.");
                 assertTrue(locked.updatePrice(new BigDecimal("12.50"), Instant.now()).isSuccess());
                 db.update(locked);
@@ -1869,6 +1864,17 @@ class FullStackIntegrationTests {
         awaitAllMessagingIdle();
     }
 
+    private void awaitBlockedRequest() {
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (!jdbcTemplate.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM pg_locks
+                               WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))
+                """, Boolean.class)) {
+            assertTrue(System.nanoTime() < deadline, "No request waited on the transaction holding the lock.");
+            LockSupport.parkNanos(Duration.ofMillis(20).toNanos());
+        }
+    }
+
     /** Runs {@code request} while {@code insertCompetingRow} is uncommitted, then commits it; returns the status. */
     private int whileCompetingRowIsUncommitted(
             Runnable insertCompetingRow, java.util.concurrent.Callable<ResponseEntity<String>> request)
@@ -1877,12 +1883,7 @@ class FullStackIntegrationTests {
             Future<ResponseEntity<String>> pending = transactionTemplate.execute(status -> {
                 insertCompetingRow.run();
                 Future<ResponseEntity<String>> submitted = executor.submit(request);
-                try {
-                    Thread.sleep(500);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException(ex);
-                }
+                awaitBlockedRequest();
                 assertFalse(submitted.isDone(), "The request must wait on the uncommitted unique key.");
                 return submitted;
             });
@@ -1909,12 +1910,7 @@ class FullStackIntegrationTests {
                 Future<ResponseEntity<String>> pending = executor.submit(() -> exchange("/api/users/me/profile",
                         HttpMethod.PUT, authEntity(token, Map.of("firstName", "Renamed", "lastName", "Race")),
                         String.class));
-                try {
-                    Thread.sleep(300);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException(ex);
-                }
+                awaitBlockedRequest();
                 assertFalse(pending.isDone(), "The profile update must wait for the user's row lock.");
                 user.setSingleRole(Role.WAREHOUSE_OPERATOR);
                 db.update(user);
@@ -2239,7 +2235,7 @@ class FullStackIntegrationTests {
                                     + "AND (CAST(? AS text) IS NULL OR p.name ILIKE ? OR p.sku ILIKE ?)",
                             UUID.class, category, category, status, status, pattern, pattern, pattern);
                     PagedList<ProductResponse> found = catalogQueries.searchProducts(pattern, category, status, 1, 100);
-                    assertSamePage(expected, found.totalCount(), found.items().stream().map(ProductResponse::id).toList());
+                    assertSamePage(expected, found.totalCount(), 100, found.items().stream().map(ProductResponse::id).toList());
                     assertEquals(pattern == null ? found.totalCount() : 1, found.totalCount());
                 }
             }
@@ -2258,7 +2254,7 @@ class FullStackIntegrationTests {
                                     + "AND (CAST(? AS text) IS NULL OR order_number = upper(?))",
                             UUID.class, customer, customer, status, status, search, search);
                     PagedList<OrderResponse> found = ordersQueries.findOrders(customer, status, search, 1, 100);
-                    assertSamePage(expected, found.totalCount(), found.items().stream().map(OrderResponse::id).toList());
+                    assertSamePage(expected, found.totalCount(), 100, found.items().stream().map(OrderResponse::id).toList());
                     assertTrue(expected.contains(orderId));
                     assertTrue(found.items().stream().allMatch(o -> customer == null || customer.equals(o.customerId())));
                     assertTrue(found.items().stream().allMatch(o -> status == null || status.equals(o.status())));
@@ -2284,7 +2280,7 @@ class FullStackIntegrationTests {
                                     + "AND (CAST(? AS text) IS NULL OR order_number = upper(?))",
                             UUID.class, customer, customer, status, status, search, search);
                     PagedList<ShipmentResponse> found = shipmentsQueries.findShipments(status, customer, search, 1, 100);
-                    assertSamePage(expected, found.totalCount(), found.items().stream().map(ShipmentResponse::id).toList());
+                    assertSamePage(expected, found.totalCount(), 100, found.items().stream().map(ShipmentResponse::id).toList());
                     assertTrue(expected.contains(shipmentId));
                     assertTrue(found.items().stream().allMatch(s -> status == null || status.equals(s.status())));
                 }
@@ -2302,8 +2298,7 @@ class FullStackIntegrationTests {
                     "SELECT id FROM inventory.stock_movements WHERE CAST(? AS uuid) IS NULL OR product_id = ?",
                     UUID.class, product, product);
             List<StockMovementResponse> found = inventoryQueries.findMovements(product, 200);
-            assertSamePage(expected, expected.size(), found.stream().map(StockMovementResponse::id).toList());
-            assertEquals(Math.min(200, expected.size()), found.size());
+            assertSamePage(expected, expected.size(), 200, found.stream().map(StockMovementResponse::id).toList());
             assertTrue(found.stream().allMatch(m -> product == null || product.equals(m.productId())));
         }
         assertFalse(inventoryQueries.findMovements(productId, 200).isEmpty());
@@ -2315,7 +2310,7 @@ class FullStackIntegrationTests {
                     UUID.class, lowStockOnly);
             PagedList<StockItemResponse> page = inventoryQueries.findStockItems(
                     lowStockOnly, null, null, false, PagedList.normalize(1, 100));
-            assertSamePage(expected, page.totalCount(), page.items().stream().map(StockItemResponse::id).toList());
+            assertSamePage(expected, page.totalCount(), 100, page.items().stream().map(StockItemResponse::id).toList());
             assertTrue(page.items().stream().allMatch(item -> !lowStockOnly || item.isLowStock()));
         }
         assertTrue(inventoryQueries.findStockItems(true, null, null, true, PagedList.normalize(1, 1)).totalCount() >= 1);
@@ -2341,13 +2336,11 @@ class FullStackIntegrationTests {
     }
 
     /** The first page (of at most 100 or 200 rows) holds only matching rows, and all of them when they fit. */
-    private static void assertSamePage(List<UUID> expected, int totalCount, List<UUID> page) {
+    private static void assertSamePage(List<UUID> expected, int totalCount, int limit, List<UUID> page) {
         assertEquals(expected.size(), totalCount);
         assertTrue(expected.containsAll(page), "The page holds a row the filters exclude.");
         assertEquals(page.size(), Set.copyOf(page).size());
-        if (expected.size() <= 100) {
-            assertEquals(expected.size(), page.size());
-        }
+        assertEquals(Math.min(limit, expected.size()), page.size());
     }
 
     @Test
@@ -2391,6 +2384,39 @@ class FullStackIntegrationTests {
         assertEquals(0, jdbcTemplate.queryForObject("SELECT received_quantity FROM inventory.purchase_orders WHERE id = ?",
                 Integer.class, UUID.fromString(order.substring(route.length() + 1))));
         assertEquals(Integer.MAX_VALUE - 4, inventoryFacade.getStockByProduct(product).value().quantityOnHand());
+    }
+
+    @Test
+    @Order(24)
+    void missingReservedStockRollsBackReleaseAndDispatch() {
+        UUID product = UUID.randomUUID();
+        UUID order = UUID.randomUUID();
+        assertTrue(inventoryFacade.provisionStockItem(
+                new ProvisionStockItemCommand(product, "MISS-" + product.toString().substring(0, 6), "Widget", 10, 1))
+                .isSuccess());
+        assertTrue(inventoryFacade.reserveOrderStock(reserve(order, product, 2)).isSuccess());
+        awaitAllMessagingIdle();
+        jdbcTemplate.update("""
+                INSERT INTO inventory.stock_reservation_lines (id, stock_reservation_id, product_id, sku, product_name, quantity)
+                SELECT gen_random_uuid(), id, gen_random_uuid(), 'MISSING', 'Missing', 1
+                FROM inventory.stock_reservations WHERE order_id = ?
+                """, order);
+        String count = "SELECT COUNT(*) FROM inventory.stock_movements WHERE product_id = ?";
+        Integer before = jdbcTemplate.queryForObject(count, Integer.class, product);
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> inventoryFacade.releaseOrderStock(new ReleaseOrderStockCommand(order, "ORD-MISS")));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> inventoryFacade.commitDispatchedStock(new CommitDispatchedStockCommand(order, "SHP-MISS")));
+
+        assertEquals("Reserved", jdbcTemplate.queryForObject(
+                "SELECT status FROM inventory.stock_reservations WHERE order_id = ?", String.class, order));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM inventory.cancelled_orders WHERE order_id = ?", Integer.class, order));
+        assertEquals(before, jdbcTemplate.queryForObject(count, Integer.class, product));
+        var stock = inventoryFacade.getStockByProduct(product).value();
+        assertEquals(10, stock.quantityOnHand());
+        assertEquals(2, stock.quantityReserved());
     }
 
     @Test

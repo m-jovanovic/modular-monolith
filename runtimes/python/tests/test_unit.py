@@ -10,7 +10,7 @@ import re
 import time
 import unittest
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -428,6 +428,18 @@ class CryptoConfigAndTracingTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_quoted_database_settings_keep_semicolons_and_escaped_quotes(self) -> None:
+        from psycopg.conninfo import conninfo_to_dict
+
+        raw = """Host=db;User Id='alice''s;owner';Pwd= " a;Host=other;""secret"" " ;Database=app"""
+        self.assertEqual(
+            {"host": "db", "user": "alice's;owner", "password": ' a;Host=other;"secret" ', "dbname": "app"},
+            conninfo_to_dict(parse_database_dsn(None, raw)),
+        )
+        for bad in ("'secret;Host=other", "'secret'junk", '  "secret'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "^Malformed quoted database setting[.]$"):
+                parse_database_dsn(None, f"Host=db;Pwd={bad}")
+
     def test_parse_helpers_dsn_and_settings_from_env(self) -> None:
         for raw, flag, number in ((None, True, 42), ("   ", True, 42), ("NO", False, None), ("1", True, 1)):
             with self.subTest(raw=raw), patch.dict(os.environ, {} if raw is None else {"Setting": raw}, clear=True):
@@ -680,11 +692,25 @@ class ParallelSagaSettingsTests(unittest.TestCase):
             """Runs the entry point without serving and returns the workers the modules are built with."""
             with (
                 patch.dict(os.environ, {**self._DEV, **env}, clear=True),
-                patch("uvicorn.run"),
-                patch.object(api_main, "create_app"),
+                patch("uvicorn.run") as launch,
+                patch.object(api_main, "create_app") as create,
             ):
-                api_server.run()
-                return AppSettings.from_env().outbox_workers_per_module
+                settings = AppSettings.from_env()
+                with patch.object(AppSettings, "from_env", return_value=settings):
+                    api_server.run()
+                options = dict(
+                    host="0.0.0.0", port=settings.port, log_level="info",
+                    access_log=settings.access_log, proxy_headers=False,
+                )
+                if settings.workers > 1:
+                    create.assert_not_called()
+                    launch.assert_called_once_with(
+                        "modular_monolith.api.main:create_app", factory=True, workers=settings.workers, **options
+                    )
+                else:
+                    create.assert_called_once_with(settings)
+                    launch.assert_called_once_with(create.return_value, **options)
+                return settings.outbox_workers_per_module
 
         # A single process owns all 64 connections and gets the configured 4 without a log line.
         with self.assertNoLogs("modular_monolith.outbox", level="INFO"):
@@ -1112,10 +1138,12 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
             attributes={"flag": True, "count": 3, "label": "ok"},
             status_error="err",
         )
-        disabled.enqueue(span)
-        self.assertEqual(0, len(disabled._spans))
-        await disabled.start()
-        await disabled.stop()
+        with patch.object(urllib.request, "urlopen") as send:
+            await disabled.start()
+            disabled.enqueue(span)
+            self.assertEqual(0, len(disabled._spans))
+            await disabled.stop()
+            send.assert_not_called()
 
         posted: list[bytes] = []
 
@@ -1150,9 +1178,9 @@ class InfraAsyncPrimitivesTests(unittest.IsolatedAsyncioTestCase):
 
         # The queue is bounded, and a collector that is down loses the batch without raising.
         exporter2 = OtlpHttpExporter("ModularMonolith.Test", "http://127.0.0.1:4318/v1/traces")
-        for _ in range(2050):
-            exporter2.enqueue(span)
-        self.assertEqual(2048, len(exporter2._spans))
+        for index in range(2050):
+            exporter2.enqueue(replace(span, name=str(index)))
+        self.assertEqual([str(index) for index in range(2, 2050)], [s.name for s in exporter2._spans])
         with patch.object(urllib.request, "urlopen", side_effect=OSError("connection refused")) as refused:
             await exporter2.flush()
         refused.assert_called_once()
@@ -2485,18 +2513,18 @@ class ReviewFixesTests(unittest.TestCase):
         order.confirm_cancellation(now)
         self.assertEqual(OrderStatus.CANCELLED, order.status)
 
-        for refuse in (
-            lambda o: o.mark_fulfilment_started(now),
-            lambda o: o.mark_shipped("DHL", "TRK-1", now),
-            lambda o: o.mark_delivered(now),
+        for refuse, expected in (
+            (lambda o: o.mark_fulfilment_started(now), OrderStatus.CONFIRMED),
+            (lambda o: o.mark_shipped("DHL", "TRK-1", now), OrderStatus.SHIPPED),
+            (lambda o: o.mark_delivered(now), OrderStatus.DELIVERED),
         ):
             refused = self._order(Decimal("10")).value
             refused.cancel("changed my mind", now)
             refuse(refused)
-            self.assertNotIn(refused.status, (OrderStatus.CANCELLATION_PENDING, OrderStatus.CANCELLED))
+            self.assertEqual(expected, refused.status)
             self.assertIsNone(refused.cancellation_reason)
             refused.confirm_cancellation(now)
-            self.assertNotEqual(OrderStatus.CANCELLED, refused.status)
+            self.assertEqual(expected, refused.status)
 
     def test_shipments_accepts_a_cancellation_only_before_picking(self) -> None:
         now = utc_now()

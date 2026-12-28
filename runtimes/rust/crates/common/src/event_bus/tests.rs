@@ -277,23 +277,35 @@ async fn in_memory_routes_by_topic_retries_and_replays_dead_letters() {
 #[tokio::test]
 async fn wait_for_idle_returns_false_while_a_handler_runs() {
     let runtime = create_event_bus(config(EventBusTransport::InMemory, 1), None);
+    let entered = Arc::new(Semaphore::new(0));
+    let release = Arc::new(Semaphore::new(0));
+    let gates = (entered.clone(), release.clone());
     runtime
         .subscriptions
-        .subscribe::<SampleAlphaIntegrationEvent, _, _>("slow.sub", "Slow", |_| async {
-            tokio::time::sleep(Duration::from_millis(120)).await;
-            Ok(())
+        .subscribe::<SampleAlphaIntegrationEvent, _, _>("slow.sub", "Slow", move |_| {
+            let (entered, release) = gates.clone();
+            async move {
+                entered.add_permits(1);
+                release.acquire().await.unwrap().forget();
+                Ok(())
+            }
         });
     runtime.bus.start().await.unwrap();
     let bus = Arc::clone(&runtime.bus);
     let pending =
         tokio::spawn(async move { publish_integration_event(bus.as_ref(), &alpha("slow")).await });
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    tokio::time::timeout(WAIT, entered.acquire())
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
     assert!(
         !runtime
             .diagnostics
             .wait_for_idle(Duration::from_millis(20))
             .await
     );
+    release.add_permits(1);
     pending.await.unwrap().expect("handler committed");
     assert!(
         runtime
@@ -674,6 +686,15 @@ async fn rabbitmq_delivers_retries_and_dead_letters_through_the_broker() {
         "messaging.destination.subscription.count".to_string(),
         "2".to_string()
     )));
+    let successful = spans
+        .iter()
+        .find(|span| {
+            span.kind == SpanKind::Consumer
+                && span.name == format!("process {poison_name}")
+                && span.status_error.is_none()
+        })
+        .expect("successful redrive consumer span");
+    assert_eq!(successful.parent_span_id.as_ref(), Some(&producer.span_id));
     assert!(
         spans.iter().all(|s| s.trace_id == spans[0].trace_id),
         "a redriven message keeps its trace"
@@ -730,14 +751,32 @@ async fn rabbitmq_stop_lets_the_delivery_in_flight_finish_and_ack() {
 
     // The ack reached the broker: the next process finds nothing to handle again.
     let next = create_event_bus(cfg, None);
-    let redelivered = counter(&next.subscriptions, name, 0);
+    let deliveries = Arc::new(StdMutex::new(Vec::new()));
+    let seen = deliveries.clone();
+    next.subscriptions
+        .subscribe::<SampleAlphaIntegrationEvent, _, _>(name, "Restart", move |event| {
+            seen.lock().unwrap().push((event.id, event.value.clone()));
+            async { Ok(()) }
+        });
     next.bus.start().await.unwrap();
-    publish_integration_event(next.bus.as_ref(), &alpha("next"))
+    let sent = alpha("next");
+    publish_integration_event(next.bus.as_ref(), &sent)
         .await
         .expect("publisher confirm");
-    wait_for_calls(&redelivered, 1).await;
+    tokio::time::timeout(WAIT, async {
+        while !deliveries
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(id, _)| *id == sent.id)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("new delivery after restart");
     assert!(next.diagnostics.wait_for_idle(WAIT).await);
-    assert_eq!(redelivered.load(Ordering::SeqCst), 1);
+    assert_eq!(*deliveries.lock().unwrap(), [(sent.id, sent.value)]);
     next.bus.stop().await;
 }
 

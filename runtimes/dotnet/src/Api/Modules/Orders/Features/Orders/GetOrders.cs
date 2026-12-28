@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using System.Security.Claims;
 using Dapper;
@@ -42,6 +43,7 @@ internal sealed class GetOrdersQueryHandler(NpgsqlDataSource dataSource)
             ? await TableScans.StartAsync(cancellationToken)
             : null;
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
 
         var parameters = new
         {
@@ -57,23 +59,25 @@ internal sealed class GetOrdersQueryHandler(NpgsqlDataSource dataSource)
         if (searchPattern is null)
         {
             await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(new CommandDefinition(
-                Sql(where), parameters, cancellationToken: cancellationToken));
+                Sql(where), parameters, transaction, cancellationToken: cancellationToken));
             totalCount = await multi.ReadSingleAsync<int>();
             heads = (await multi.ReadAsync<OrderHeadRow>()).ToArray();
         }
         else
         {
             FoundRow found = await connection.QuerySingleAsync<FoundRow>(new CommandDefinition(
-                SearchSql(where), parameters, cancellationToken: cancellationToken));
+                SearchSql(where), parameters, transaction, cancellationToken: cancellationToken));
             totalCount = found.TotalCount;
             heads = (await connection.QueryAsync<OrderHeadRow>(new CommandDefinition(
                 HeadsSql("WHERE o.id = ANY(@Ids)"),
                 new { found.Ids, PageSize = pageSize, Offset = 0 },
+                transaction,
                 cancellationToken: cancellationToken))).ToArray();
         }
 
         if (heads.Length == 0)
         {
+            await transaction.CommitAsync(cancellationToken);
             return new PagedList<OrderResponse>([], page, pageSize, totalCount);
         }
 
@@ -96,7 +100,8 @@ internal sealed class GetOrdersQueryHandler(NpgsqlDataSource dataSource)
 
         IEnumerable<OrderItemWithParentRow> itemRows =
             await connection.QueryAsync<OrderItemWithParentRow>(
-                new CommandDefinition(itemsSql, new { OrderIds = orderIds }, cancellationToken: cancellationToken));
+                new CommandDefinition(itemsSql, new { OrderIds = orderIds }, transaction, cancellationToken: cancellationToken));
+        await transaction.CommitAsync(cancellationToken);
 
         ILookup<Guid, OrderItemResponse> itemsByOrder = itemRows.ToLookup(
             r => r.OrderId,

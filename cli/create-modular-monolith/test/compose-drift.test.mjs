@@ -196,7 +196,9 @@ describe("generated compose files match the template's", () => {
     const ci = buildCiWorkflow({ runtime: "go", includeUi: false, eventBus: "rabbitmq" });
     for (const image of ["postgres", "rabbitmq"]) {
       const version = new RegExp(`image: ${image}:([\\d.]+)`);
-      assert.equal(version.exec(ci)?.[1], version.exec(readTemplate("docker-compose.yml"))?.[1], image);
+      const expected = version.exec(readTemplate("docker-compose.yml"));
+      assert.ok(expected, "Missing compose version for " + image);
+      assert.equal(version.exec(ci)?.[1], expected[1], image);
     }
   });
 });

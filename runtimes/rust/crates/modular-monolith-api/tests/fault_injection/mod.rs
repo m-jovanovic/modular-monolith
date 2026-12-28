@@ -117,6 +117,20 @@ async fn faults_become_opaque_server_errors(schema: &str, fault: Fault, name: &s
         ),
     )
     .await;
+    // A missing shipments table prevents the saga from creating a new shipment.
+    // Keep one pending shipment so that even this fault can be exercised directly.
+    let mut picking = String::new();
+    if schema == "shipments" {
+        let order = w.place_order(&w.product_id.clone()).await;
+        w.flush().await;
+        let shipment: Uuid =
+            sqlx::query_scalar("SELECT id FROM shipments.shipments WHERE order_id = $1")
+                .bind(Uuid::parse_str(&order).unwrap())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        picking = format!("/api/shipments/{shipment}/start-picking");
+    }
     for table in fault_tables(schema) {
         let name = format!("{schema}.{table}");
         let (step, inject, repair) = match fault {
@@ -143,18 +157,35 @@ async fn faults_become_opaque_server_errors(schema: &str, fault: Fault, name: &s
             ),
         };
         exec(&pool, &inject).await;
+        // Only direct writes have a deterministic HTTP outcome. An inbox failure may
+        // surface asynchronously, long after the originating request has succeeded.
+        w.expected_failure = match name.as_str() {
+            "users.users" | "users.user_roles" | "users.outbox_messages" => "/api/users/register",
+            "catalog.categories" => "/api/catalog/categories",
+            "catalog.products" | "catalog.outbox_messages" => "/api/catalog/products",
+            "inventory.stock_items" | "inventory.stock_movements" => "/restock",
+            "inventory.purchase_orders" => "/api/inventory/purchase-orders",
+            "inventory.purchase_order_receipts" => "/receive",
+            "orders.orders" | "orders.order_items" | "orders.outbox_messages" => "/api/orders",
+            "shipments.shipments" | "shipments.outbox_messages" => "/start-picking",
+            _ => "",
+        };
+        if w.expected_failure == "/start-picking" {
+            w.step.clone_from(&step);
+            w.call(Method::POST, &picking, &w.warehouse.clone(), None)
+                .await;
+        }
         w.run(&step).await;
+        assert!(
+            w.expected_failure.is_empty(),
+            "[{step}] missed the direct fault probe"
+        );
         exec(&pool, &repair).await;
     }
 
     // With the database healthy again, the same workload succeeds end to end.
     w.strict = true;
     w.run("healthy database").await;
-    assert!(
-        w.server_errors > 0,
-        "expected the injected faults to produce server errors"
-    );
-
     app.shutdown().await;
     server.abort();
     app.pool.close().await;
@@ -183,7 +214,7 @@ struct FaultWorkload<'a> {
     product_id: String,
     strict: bool,
     step: String,
-    server_errors: usize,
+    expected_failure: &'static str,
     idempotency_key: Option<String>,
 }
 
@@ -207,7 +238,7 @@ impl<'a> FaultWorkload<'a> {
             product_id: String::new(),
             strict: true,
             step: "setup".into(),
-            server_errors: 0,
+            expected_failure: "",
             idempotency_key: None,
         };
         w.flush().await;
@@ -276,6 +307,18 @@ impl<'a> FaultWorkload<'a> {
                 self.step
             );
         }
+        if method == Method::POST
+            && !self.expected_failure.is_empty()
+            && path.ends_with(self.expected_failure)
+        {
+            assert_eq!(
+                status,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "[{}] {method} {path} must surface the injected failure: {text}",
+                self.step
+            );
+            self.expected_failure = "";
+        }
         if self.strict && status.as_u16() >= 400 {
             panic!(
                 "[{}] {method} {path} returned {status} on a healthy database: {text}",
@@ -285,7 +328,6 @@ impl<'a> FaultWorkload<'a> {
         if status == StatusCode::SERVICE_UNAVAILABLE && path == "/ready" {
             // Readiness reports the failed schema checks instead.
         } else if status == StatusCode::INTERNAL_SERVER_ERROR {
-            self.server_errors += 1;
             assert!(
                 content_type.starts_with("application/problem+json")
                     && text.contains(r#""title":"Server failure""#),
@@ -336,7 +378,7 @@ impl<'a> FaultWorkload<'a> {
         let retried = self.place_order(product_id).await;
         self.idempotency_key = None;
         assert!(
-            first.is_empty() || retried.is_empty() || retried == first,
+            (!self.strict && (first.is_empty() || retried.is_empty())) || retried == first,
             "[{}] a retried order with the same Idempotency-Key created {retried} after {first}",
             self.step
         );
@@ -361,12 +403,17 @@ impl<'a> FaultWorkload<'a> {
     async fn flush(&self) {
         for _ in 0..3 {
             for outbox in &self.app.outboxes {
-                let _ = outbox.process_pending().await;
+                let result = outbox.process_pending().await;
+                if self.strict {
+                    result.expect("healthy outbox must drain");
+                }
             }
-            self.app
+            let idle = self
+                .app
                 .bus_diagnostics
                 .wait_for_idle(Duration::from_secs(3))
                 .await;
+            assert!(!self.strict || idle, "healthy event bus did not drain");
         }
     }
 
@@ -605,6 +652,7 @@ impl<'a> FaultWorkload<'a> {
                 || !(user_id.is_empty()
                     || product_id.is_empty()
                     || shipped_order_id.is_empty()
+                    || cancelled_order_id.is_empty()
                     || purchase_order_id.is_empty()
                     || !shipped),
             "[{step}] the workload did not complete on a healthy database"

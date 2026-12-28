@@ -217,6 +217,11 @@ mod tests {
             .expect("price updated");
         assert_eq!(p.take_domain_events().len(), 2);
 
+        p.update_price(p.unit_price, now + chrono::Duration::seconds(1))
+            .unwrap();
+        assert_eq!(p.updated_at_utc, now);
+        assert!(p.take_domain_events().is_empty());
+
         p.discontinue(now).expect("discontinued");
         assert_eq!(p.status, ProductStatus::Discontinued);
         assert!(p.publish(now).is_err());

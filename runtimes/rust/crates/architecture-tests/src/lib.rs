@@ -22,9 +22,12 @@ mod tests {
     fn discover_modules(root: &Path) -> Result<Vec<Module>, String> {
         let mut entries: Vec<PathBuf> = fs::read_dir(modules_src(root))
             .map_err(|e| format!("{MODULES_SRC}: {e}"))?
-            .flatten()
-            .map(|e| e.path())
-            .collect();
+            .map(|entry| {
+                entry
+                    .map(|e| e.path())
+                    .map_err(|e| format!("{MODULES_SRC}: {e}"))
+            })
+            .collect::<Result<_, _>>()?;
         entries.sort();
 
         let mut modules: Vec<Module> = Vec::new();
@@ -63,10 +66,16 @@ mod tests {
             Regex::new(r#"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?const\s+SCHEMA(?:_NAME)?\s*:\s*&(?:'static\s+)?str\s*=\s*"([^"]*)""#)
                 .expect("schema regex");
         let mut files = vec![module_dir.join("mod.rs")];
-        collect_rs_files(&module_dir.join("database"), &mut files);
+        let database = module_dir.join("database");
+        if database
+            .try_exists()
+            .map_err(|e| format!("{}: {e}", database.display()))?
+        {
+            collect_rs_files(&database, &mut files);
+        }
         let found: BTreeSet<String> = files
             .iter()
-            .filter_map(|f| fs::read_to_string(f).ok())
+            .map(|f| fs::read_to_string(f).unwrap_or_else(|e| panic!("{}: {e}", f.display())))
             .flat_map(|source| {
                 schema_re
                     .captures_iter(&source)
@@ -154,17 +163,32 @@ mod tests {
         out
     }
 
+    fn directory(dir: &Path) -> impl Iterator<Item = fs::DirEntry> + '_ {
+        fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .map(|entry| entry.unwrap_or_else(|e| panic!("{}: {e}", dir.display())))
+    }
+
     fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    collect_rs_files(&p, out);
-                } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
-                    out.push(p);
-                }
+        for entry in directory(dir) {
+            let p = entry.path();
+            if p.is_dir() {
+                collect_rs_files(&p, out);
+            } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(p);
             }
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "not_a_directory")]
+    fn an_unreadable_source_directory_fails_the_scan() {
+        let workspace = FakeWorkspace::new("invalid_source");
+        workspace.write("not_a_directory", "");
+        collect_rs_files(
+            &modules_src(&workspace.0).join("not_a_directory"),
+            &mut Vec::new(),
+        );
     }
 
     const PARTS: &[&str] = &["contracts", "domain", "features", "database"];
@@ -536,7 +560,7 @@ mod tests {
         let name = &module.name;
         let dir = modules_src(root).join(name);
         let mut out = Vec::new();
-        for entry in fs::read_dir(&dir).expect("module dir").flatten() {
+        for entry in directory(&dir) {
             let folder = entry.file_name().to_string_lossy().to_string();
             if entry.path().is_dir() && !PARTS.contains(&folder.as_str()) {
                 out.push(format!(
@@ -797,22 +821,41 @@ mod tests {
         }
     }
 
+    fn missing_endpoint_handler(source: &str) -> Option<String> {
+        static ENDPOINT: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\basync\s+fn\s+(\w+)\s*\([^{};]*?:\s*(?:axum::extract::)?State\s*<")
+                .unwrap()
+        });
+        static HANDLER: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\bpub\s+struct\s+\w+Handler\b").unwrap());
+        let code = code_only(source);
+        let endpoint = ENDPOINT.captures(&code)?;
+        (!HANDLER.is_match(&code)).then(|| endpoint[1].to_string())
+    }
+
+    #[test]
+    fn endpoint_check_uses_the_extractor_type_and_ignores_comments() {
+        let endpoint = "pub(crate) async fn show(id: Id, State(other): State<Arc<App>>) {}";
+        assert_eq!(
+            missing_endpoint_handler(&format!("{endpoint} // pub struct ShowHandler")).as_deref(),
+            Some("show")
+        );
+        assert_eq!(missing_endpoint_handler(&format!("/* {endpoint} */")), None);
+        assert_eq!(
+            missing_endpoint_handler(&format!("{endpoint} pub struct ShowHandler;")),
+            None
+        );
+    }
+
     #[test]
     fn every_endpoint_lives_next_to_its_handler() {
-        let endpoint_re = Regex::new(r"(?s)pub\(crate\) async fn (\w+)\(\s*State\(module\)")
-            .expect("endpoint regex");
-        let handler_re = Regex::new(r"pub struct \w+Handler\b").expect("handler regex");
         for Module { name: module, .. } in modules() {
             for (rel, source) in module_files(&workspace_root(), &module) {
                 if part_of(&rel, &module) != "features" {
                     continue;
                 }
-                if let Some(cap) = endpoint_re.captures(&source) {
-                    assert!(
-                        handler_re.is_match(&source),
-                        "{rel}: endpoint '{}' must sit in the same use-case file as its handler",
-                        &cap[1]
-                    );
+                if let Some(name) = missing_endpoint_handler(&source) {
+                    panic!("{rel}: endpoint '{name}' must sit in the same use-case file as its handler");
                 }
             }
         }
@@ -937,9 +980,15 @@ mod tests {
                     " "
                 }
             });
+            text.split(';')
+                .flat_map(|statement| self.statement_tables(statement))
+                .collect()
+        }
+
+        fn statement_tables(&self, statement: &str) -> Vec<(Option<String>, String)> {
             let mut text = self
                 .distinct_from
-                .replace_all(&text, "=")
+                .replace_all(statement, "=")
                 .replace('[', "(")
                 .replace(']', ")");
             let mut ctes = HashSet::new();
@@ -1031,6 +1080,11 @@ mod tests {
         );
     }
 
+    #[test]
+    fn ctes_are_local_to_one_statement() {
+        assert_eq!(schema_file_references("WITH recent AS (SELECT 1) SELECT * FROM recent; SELECT * FROM recent, other.people"), ["recent","other.people"]);
+    }
+
     /// Every table, view, sequence and index that schema SQL (`schema.sql` or a numbered migration) names, in
     /// lowercase and as written (`schema.table`), inner parentheses first.
     fn schema_file_references(sql: &str) -> Vec<String> {
@@ -1043,7 +1097,7 @@ mod tests {
 
     /// The files listed as `("name.sql", include_str!("name.sql"))` in a module's `migrations.rs`.
     fn listed_migrations(source: &str) -> Vec<String> {
-        let comment = Regex::new(r"//[^\n]*").expect("comment regex");
+        let comment = Regex::new(r"(?s)//[^\n]*|/\*.*?\*/").expect("comment regex");
         let entry = Regex::new(r#"\(\s*"([^"]+)"\s*,\s*include_str!\(\s*"([^"]+)"\s*\)\s*,?\s*\)"#)
             .expect("entry regex");
         entry
@@ -1079,7 +1133,7 @@ mod tests {
     #[test]
     fn migration_lists_match_their_files_and_only_name_the_owned_schema() {
         fn collect_sql_files(dir: &Path, out: &mut Vec<PathBuf>) {
-            for entry in fs::read_dir(dir).expect("read module dir").flatten() {
+            for entry in directory(dir) {
                 let path = entry.path();
                 if path.is_dir() {
                     collect_sql_files(&path, out);
@@ -1124,7 +1178,11 @@ mod tests {
             }
 
             // A new module may have no migrations.rs yet, but then it may not have .sql files either.
-            let source = fs::read_to_string(database.join("migrations.rs")).unwrap_or_default();
+            let source = match fs::read_to_string(database.join("migrations.rs")) {
+                Ok(source) => source,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => panic!("{name}/database/migrations.rs: {e}"),
+            };
             if let Err(problem) = check_migration_list(&numbered, &listed_migrations(&source)) {
                 panic!("module '{name}': {problem}");
             }
@@ -1137,6 +1195,9 @@ mod tests {
             |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
         let source = r#"
             /// `("0002_example.sql", include_str!("0002_example.sql")),`
+            /* disabled
+                ("0004_inactive.sql", include_str!("0004_inactive.sql")),
+            */
             const MIGRATIONS: &[MigrationFile] = &[
                 ("0002_a.sql", include_str!("0002_a.sql")),
                 ("0003_b.sql", include_str!("0003_b.sql")),

@@ -38,12 +38,10 @@ internal sealed class CommitDispatchedStockCommandHandler(
                 List<StockMovement> movements = [];
                 foreach (StockReservationLine line in reservation.Lines)
                 {
-                    if (lockedItems.TryGetValue(line.ProductId, out StockItem? stockItem))
-                    {
-                        movements.Add(wasReleased
-                            ? stockItem.DispatchReleased(line.Quantity, command.ShipmentNumber, utcNow)
-                            : stockItem.CommitDispatch(line.Quantity, command.ShipmentNumber, utcNow));
-                    }
+                    StockItem stockItem = lockedItems[line.ProductId];
+                    movements.Add(wasReleased
+                        ? stockItem.DispatchReleased(line.Quantity, command.ShipmentNumber, utcNow)
+                        : stockItem.CommitDispatch(line.Quantity, command.ShipmentNumber, utcNow));
                 }
 
                 await db.UpdateReservationStatusAsync(reservation, cancellationToken);

@@ -242,20 +242,7 @@ public final class AppEnvironmentConfig {
             return new DatabaseConnectionSpec(jdbc, username, password);
         }
 
-        Map<String, String> kv = new HashMap<>();
-        for (String segment : raw.split(";")) {
-            String trimmed = segment.trim();
-            if (trimmed.isEmpty()) {
-                continue;
-            }
-            int eq = trimmed.indexOf('=');
-            if (eq > 0) {
-                String key = trimmed.substring(0, eq).trim().toLowerCase(Locale.ROOT);
-                String val = trimmed.substring(eq + 1).trim();
-                kv.put(key, val);
-            }
-        }
-
+        Map<String, String> kv = databaseSettings(raw);
         String host = kv.getOrDefault("host", kv.getOrDefault("server", "localhost"));
         String port = kv.getOrDefault("port", "5432");
         String db = kv.getOrDefault("database", "modular_monolith");
@@ -265,6 +252,59 @@ public final class AppEnvironmentConfig {
         String jdbc = "jdbc:postgresql://" + host + ":" + port + "/" + db
                 + (sslMode != null && !sslMode.isBlank() ? "?sslmode=" + pgjdbcSslMode(sslMode) : "");
         return new DatabaseConnectionSpec(jdbc, user, pass);
+    }
+
+    private static Map<String, String> databaseSettings(String raw) {
+        Map<String, String> settings = new HashMap<>();
+        int pos = 0;
+        while (pos < raw.length()) {
+            int start = pos;
+            while (pos < raw.length() && raw.charAt(pos) != '=' && raw.charAt(pos) != ';') {
+                pos++;
+            }
+            if (pos == raw.length() || raw.charAt(pos) != '=') {
+                pos++;
+                continue;
+            }
+            String key = raw.substring(start, pos).trim().toLowerCase(Locale.ROOT);
+            pos++;
+            while (pos < raw.length() && Character.isWhitespace(raw.charAt(pos))) {
+                pos++;
+            }
+            char quote = pos < raw.length() ? raw.charAt(pos) : 0;
+            if (quote == '"' || quote == '\'') {
+                // ADO.NET escapes a quote inside a quoted value by doubling it.
+                StringBuilder value = new StringBuilder();
+                pos++;
+                while (true) {
+                    int end = raw.indexOf(quote, pos);
+                    if (end < 0) {
+                        throw new IllegalStateException("Unterminated quoted database setting.");
+                    }
+                    value.append(raw, pos, end);
+                    pos = end + 1;
+                    if (pos == raw.length() || raw.charAt(pos) != quote) {
+                        break;
+                    }
+                    value.append(quote);
+                    pos++;
+                }
+                while (pos < raw.length() && Character.isWhitespace(raw.charAt(pos))) {
+                    pos++;
+                }
+                if (pos < raw.length() && raw.charAt(pos) != ';') {
+                    throw new IllegalStateException("Unexpected text after quoted database setting.");
+                }
+                settings.put(key, value.toString());
+            } else {
+                int valueStart = pos;
+                int end = raw.indexOf(';', pos);
+                pos = end == -1 ? raw.length() : end;
+                settings.put(key, raw.substring(valueStart, pos).stripTrailing());
+            }
+            pos++;
+        }
+        return settings;
     }
 
     /** Npgsql's {@code SSL Mode} values ({@code VerifyFull}) in pgjdbc's spelling ({@code verify-full}). */

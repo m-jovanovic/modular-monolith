@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -205,6 +206,99 @@ func startTestApp(t *testing.T, database string, configure func(*common.Config))
 	}
 	flushAllOutboxesAndBus(t, ctx, app)
 	return ctx, cancel, app, cfg
+}
+
+func TestLoginSeesAccessChangesDuringVerification(t *testing.T) {
+	t.Parallel()
+	ctx, _, app, cfg := startTestApp(t, "login_snapshot", func(*common.Config) {})
+	loginDuring := func(update string) *httptest.ResponseRecorder {
+		t.Helper()
+		// Block preparation of the permission query until the concurrent change has committed.
+		app.Pool.Reset()
+		var rec *httptest.ResponseRecorder
+		whileHolding(t, ctx, app.Pool, "%users.role_permissions%", []string{
+			"LOCK TABLE users.role_permissions IN ACCESS EXCLUSIVE MODE", update,
+		}, func() int {
+			rec = doJSON(t, app.Handler, http.MethodPost, "/api/users/login", "", map[string]string{
+				"email": "buyer@example.com", "password": "Demo!Buyer123",
+			})
+			return rec.Code
+		})
+		return rec
+	}
+
+	rec := loginDuring("UPDATE users.user_roles SET role_name = 'CatalogManager' WHERE user_id = (SELECT id FROM users.users WHERE email = 'buyer@example.com')")
+	var profile usersfeatures.AuthTokenResponse
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &profile) != nil ||
+		!slices.Equal(profile.Roles, []string{"CatalogManager"}) || !slices.Contains(profile.Permissions, "catalog:modify") {
+		t.Fatalf("role and permissions disagree: %d %v %v", rec.Code, profile.Roles, profile.Permissions)
+	}
+	token, err := jwt.Parse(profile.AccessToken, func(*jwt.Token) (any, error) { return []byte(cfg.JwtSecretKey), nil })
+	if err != nil || !token.Valid {
+		t.Fatalf("invalid token: %v", err)
+	}
+	roles, err := json.Marshal(token.Claims.(jwt.MapClaims)["roles"])
+	if err != nil || string(roles) != `["CatalogManager"]` {
+		t.Fatalf("stale token roles: %s (%v)", roles, err)
+	}
+	mustExec(t, ctx, app.Pool, "DELETE FROM users.user_roles WHERE user_id = (SELECT id FROM users.users WHERE email = 'buyer@example.com')")
+	empty := loginAs(t, app.Handler, "buyer@example.com", "Demo!Buyer123")
+	if len(empty.Roles) != 0 || len(empty.Permissions) != 0 {
+		t.Fatal("an active account without grants must have empty roles and permissions")
+	}
+	rec = loginDuring("UPDATE users.users SET is_active = false WHERE email = 'buyer@example.com'")
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Users.Deactivated") {
+		t.Fatalf("expected deactivation to prevent login, got %d", rec.Code)
+	}
+}
+
+func TestCountAndPageShareASnapshot(t *testing.T) {
+	t.Parallel()
+	ctx, _, app, _ := startTestApp(t, "page_snapshot", func(cfg *common.Config) { cfg.SeedDemoData = false })
+	pool := app.Pool
+	// The view pauses the count after it has its snapshot. A second matching row commits before the page is read.
+	mustExec(t, ctx, pool, `
+		ALTER TABLE users.users RENAME TO source_users;
+		CREATE VIEW users.users AS SELECT u.* FROM users.source_users u CROSS JOIN (SELECT pg_advisory_xact_lock_shared(69)) pause;
+		ALTER TABLE inventory.purchase_orders RENAME TO source_orders;
+		CREATE VIEW inventory.purchase_orders AS SELECT p.* FROM inventory.source_orders p CROSS JOIN (SELECT pg_advisory_xact_lock_shared(69)) pause;
+		INSERT INTO inventory.stock_items (id, product_id, sku, product_name, quantity_on_hand, quantity_reserved, reorder_threshold, is_discontinued, updated_at_utc)
+			VALUES (gen_random_uuid(), gen_random_uuid(), 'TEST', 'Test', 0, 0, 0, false, now())`)
+	for _, tc := range []struct {
+		table, insert string
+		read          func(int) (int, int, error)
+	}{
+		{"users.users", `INSERT INTO users.source_users (id, email, first_name, last_name, identity_id, is_active, created_at_utc)
+			VALUES (gen_random_uuid(), gen_random_uuid()::text, 'Test', 'User', gen_random_uuid()::text, true, now())`,
+			func(page int) (int, int, error) {
+				result, err := usersfeatures.NewGetUsersHandler(pool).Handle(ctx, usersfeatures.GetUsersQuery{Page: page, PageSize: 10})
+				if err != nil {
+					return 0, 0, err
+				}
+				return len(result.Value().Items), result.Value().TotalCount, nil
+			}},
+		{"inventory.purchase_orders", `INSERT INTO inventory.source_orders (id, product_id, supplier, ordered_quantity, received_quantity, status, created_at_utc, updated_at_utc)
+			SELECT gen_random_uuid(), product_id, 'Test', 1, 0, 'Open', now(), now() FROM inventory.stock_items`,
+			func(page int) (int, int, error) {
+				result, err := invfeatures.NewGetPurchaseOrdersHandler(pool).Handle(ctx, "", "", page, 10)
+				return len(result.Items), result.TotalCount, err
+			}},
+	} {
+		mustExec(t, ctx, pool, tc.insert)
+		var total int
+		var err error
+		items := whileHolding(t, ctx, pool, "%"+tc.table+"%", []string{"SELECT pg_advisory_xact_lock(69)", tc.insert}, func() int {
+			var count int
+			count, total, err = tc.read(1)
+			return count
+		})
+		if err != nil || items != 1 || total != 1 {
+			t.Fatalf("%s first page: %d rows, total %d (%v)", tc.table, items, total, err)
+		}
+		if items, total, err := tc.read(2); err != nil || items != 0 || total != 2 {
+			t.Fatalf("%s past the end: %d rows, total %d (%v)", tc.table, items, total, err)
+		}
+	}
 }
 
 // expectStatus sends the request, fails the test on another status, and returns the response body.
@@ -703,13 +797,21 @@ func TestEndToEndModularMonolithPostgresIntegration(t *testing.T) {
                   AND EXISTS (SELECT 1 FROM inventory.cancelled_orders WHERE order_id=$1)`, orderID).Scan(&accepted)
 			return err == nil && accepted
 		}, "the cancellation to be accepted by Shipments and recorded by Inventory")
-		if err = app.Bus.Publish(ctx, ordcontracts.OrderPlacedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
+		placedID, reservedID := uuid.New(), uuid.New()
+		if err = app.Bus.Publish(ctx, ordcontracts.OrderPlacedIntegrationEvent{ID: placedID, OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
 			t.Fatal(err)
 		}
-		if err = app.Bus.Publish(ctx, invcontracts.OrderStockReservedIntegrationEvent{ID: uuid.New(), OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
+		if err = app.Bus.Publish(ctx, invcontracts.OrderStockReservedIntegrationEvent{ID: reservedID, OccurredAtUTC: time.Now().UTC(), OrderID: orderID}); err != nil {
 			t.Fatal(err)
 		}
 		flushAllOutboxesAndBus(t, ctx, app)
+		waitUntil(t, 10*time.Second, func() bool {
+			var processed bool
+			err := pool.QueryRow(ctx, `
+               SELECT EXISTS (SELECT 1 FROM inventory.inbox_message_consumers WHERE inbox_message_id=$1 AND name='inventory.order-placed')
+                  AND EXISTS (SELECT 1 FROM shipments.inbox_message_consumers WHERE inbox_message_id=$2 AND name='shipments.order-stock-reserved')`, placedID, reservedID).Scan(&processed)
+			return err == nil && processed
+		}, "Inventory and Shipments to commit both late deliveries")
 		var count int
 		err = pool.QueryRow(ctx, ` SELECT (SELECT count(*) FROM inventory.stock_reservations WHERE order_id=$1)
                                           + (SELECT count(*) FROM shipments.shipments WHERE order_id=$1) `, orderID).Scan(&count)

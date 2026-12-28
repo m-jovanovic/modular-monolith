@@ -26,7 +26,7 @@ func TestFirstAdministrator(t *testing.T) {
 
 	const email, password = "owner@example.com", "Owner!Passw0rd"
 	var active *App
-	start := func(email, password string) (http.Handler, string) {
+	start := func(email, password string) http.Handler {
 		t.Helper()
 		cfg := baseTestConfig(dbURL)
 		cfg.SeedDemoData = false
@@ -36,15 +36,18 @@ func TestFirstAdministrator(t *testing.T) {
 			t.Fatalf("newApp failed: %v", err)
 		}
 		active = app
-		// newApp has applied the setting by now. Applying it again must change nothing; it shows what is logged.
+		return app.Handler
+	}
+	// newApp installs its own logger. Repeat only refused attempts to inspect the reason.
+	refusalLog := func(email, password string) string {
+		t.Helper()
+		start(email, password)
 		var logs bytes.Buffer
 		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-		if email != "" {
-			if err := app.Users.EnsureFirstAdmin(ctx, email, password); err != nil {
-				t.Fatal(err)
-			}
+		if err := active.Users.EnsureFirstAdmin(ctx, email, password); err != nil {
+			t.Fatal(err)
 		}
-		return app.Handler, logs.String()
+		return logs.String()
 	}
 	admins := func() (n int) {
 		t.Helper()
@@ -63,7 +66,7 @@ func TestFirstAdministrator(t *testing.T) {
 	}
 
 	// Nothing configured: nobody is an administrator.
-	handler, _ := start("", "")
+	handler := start("", "")
 	register(handler, "squatter@example.com", "Squatter!Passw0rd")
 	register(handler, "ada@example.com", "Ada!Passw0rd")
 	if admins() != 0 {
@@ -71,10 +74,10 @@ func TestFirstAdministrator(t *testing.T) {
 	}
 
 	// Somebody else registered the configured email, or the password is too weak: no administrator, the host still starts.
-	if _, logs := start("squatter@example.com", password); admins() != 0 || !strings.Contains(logs, "registered with a different password") {
+	if logs := refusalLog("squatter@example.com", password); admins() != 0 || !strings.Contains(logs, "registered with a different password") {
 		t.Fatalf("an account with another password must not be promoted: %s", logs)
 	}
-	if _, logs := start(email, "short"); admins() != 0 || !strings.Contains(logs, "first administrator was not created") {
+	if logs := refusalLog(email, "short"); admins() != 0 || !strings.Contains(logs, "first administrator was not created") {
 		t.Fatalf("a weak password must be refused: %s", logs)
 	}
 
@@ -95,7 +98,7 @@ func TestFirstAdministrator(t *testing.T) {
 	}
 
 	// The operator's own account is promoted when the configured password is its password.
-	handler, _ = start(" ADA@example.com ", "Ada!Passw0rd")
+	handler = start(" ADA@example.com ", "Ada!Passw0rd")
 	if got := loginAs(t, handler, "ada@example.com", "Ada!Passw0rd"); len(got.Roles) != 1 || got.Roles[0] != "Admin" {
 		t.Fatalf("expected ada to be the administrator, got %v", got.Roles)
 	}
@@ -109,7 +112,7 @@ func TestFirstAdministrator(t *testing.T) {
 	if _, err := pool.Exec(ctx, "DELETE FROM users.user_roles WHERE role_name = 'Admin'"); err != nil {
 		t.Fatal(err)
 	}
-	handler, _ = start(email, password)
+	handler = start(email, password)
 	owner := loginAs(t, handler, email, password)
 	if rec := doJSON(t, handler, http.MethodGet, "/api/users", owner.AccessToken, nil); rec.Code != http.StatusOK || admins() != 1 {
 		t.Fatalf("the first administrator must be able to list users: %d, %d administrators", rec.Code, admins())

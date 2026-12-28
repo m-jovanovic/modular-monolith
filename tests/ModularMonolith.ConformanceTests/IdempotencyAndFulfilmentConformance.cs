@@ -62,14 +62,17 @@ public sealed partial class PolyglotRuntimeConformanceTests
             $"[{runtime}] Concurrent retries with one Idempotency-Key must return one order, got [{string.Join(", ", orderIds)}].");
         using (HttpResponseMessage replay = await PlaceAsync(buyer, key))
         {
+            Assert.Equal(HttpStatusCode.Created, replay.StatusCode);
             Assert.Equal(orderId, (await replay.Content.ReadFromJsonAsync<CreatedOrderDto>())!.OrderId);
         }
 
         // Keys are scoped to the customer: another customer's identical key places its own order.
+        Guid otherOrderId;
         using (HttpResponseMessage otherCustomer = await PlaceAsync(admin, key))
         {
             Assert.Equal(HttpStatusCode.Created, otherCustomer.StatusCode);
-            Assert.NotEqual(orderId, (await otherCustomer.Content.ReadFromJsonAsync<CreatedOrderDto>())!.OrderId);
+            otherOrderId = (await otherCustomer.Content.ReadFromJsonAsync<CreatedOrderDto>())!.OrderId;
+            Assert.NotEqual(orderId, otherOrderId);
         }
 
         using (HttpResponseMessage tooLong = await PlaceAsync(buyer, new string('k', 101)))
@@ -81,8 +84,13 @@ public sealed partial class PolyglotRuntimeConformanceTests
         }
 
         await WaitForOutboxAndBusIdleAsync(anonClient, db);
-        Assert.Equal(1, await db.ExecuteScalarAsync<int>(
-            "SELECT COUNT(*)::int FROM orders.orders WHERE idempotency_key = @Key AND id = @Id", new { Key = key, Id = orderId }));
+        Guid buyerId = (await GetJsonAsync(runtime, buyer, "/api/users/me")).GetProperty("id").GetGuid();
+        Guid adminId = (await GetJsonAsync(runtime, admin, "/api/users/me")).GetProperty("id").GetGuid();
+        var orders = (await db.QueryAsync<(Guid CustomerId, Guid OrderId)>(
+            "SELECT customer_id, id FROM orders.orders WHERE idempotency_key = @key", new { key })).ToArray();
+        Assert.Equal(2, orders.Length);
+        Assert.Contains((buyerId, orderId), orders);
+        Assert.Contains((adminId, otherOrderId), orders);
 
         // Picking starts: the order is told, and cancelling is refused from then on.
         ShipmentDto shipment = Assert.Single(await ListShipmentsAsync(warehouse), s => s.OrderId == orderId);

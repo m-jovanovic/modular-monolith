@@ -18,8 +18,8 @@ class ReleaseOrderStock(private val db: InventoryDb, private val clock: Clock) {
         val items = db.lockStockItems(reservation.lines.map { it.productId })
         val now = clock.now()
         reservation.release(now)
-        val movements = reservation.lines.mapNotNull { line ->
-            items[line.productId]?.releaseReservation(line.quantity, orderNumber, now)
+        val movements = reservation.lines.map { line ->
+            items.getValue(line.productId).releaseReservation(line.quantity, orderNumber, now)
         }
         db.save(items.values, movements)
         db.update(reservation)

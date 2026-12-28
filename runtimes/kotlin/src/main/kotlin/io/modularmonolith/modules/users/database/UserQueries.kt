@@ -22,6 +22,25 @@ data class UserResponse(
 )
 
 class UserQueries(private val database: Database) {
+    class Credentials(val id: Uuid, val passwordHash: String)
+    class LoginProfile(val user: UserResponse, val identityId: String, val permissions: List<String>)
+
+    suspend fun credentials(email: String): Credentials? = database.queryOne(
+        "SELECT id, password_hash FROM users.users WHERE email = ? AND password_hash IS NOT NULL",
+        email,
+    ) { Credentials(it.uuid("id"), it.string("password_hash")) }
+
+    /** One snapshot after password verification, including active users without any grants. */
+    suspend fun loginProfile(verified: Credentials): LoginProfile? = database.queryOne(
+        """
+        SELECT $COLUMNS, u.identity_id,
+               ARRAY(SELECT DISTINCT rp.permission_code FROM users.user_roles ur
+                JOIN users.role_permissions rp ON rp.role_name = ur.role_name WHERE ur.user_id = u.id) AS permissions
+        FROM users.users u WHERE u.id = ? AND u.password_hash = ?
+        """,
+        verified.id, verified.passwordHash,
+    ) { LoginProfile(toResponse(it), it.string("identity_id"), it.strings("permissions").sorted()) }
+
     suspend fun user(id: Uuid): UserResponse? = database.queryOne(
         "SELECT $COLUMNS FROM users.users u WHERE u.id = ?", id, map = ::toResponse,
     )
@@ -65,11 +84,11 @@ class UserQueries(private val database: Database) {
         lastName = row.string("last_name"),
         isActive = row.boolean("is_active"),
         createdAtUtc = row.instant("created_at_utc"),
-        roles = row.stringOrNull("roles")?.split(',')?.sorted().orEmpty(),
+        roles = row.strings("roles").sorted(),
     )
 
     private companion object {
         const val COLUMNS = """u.id, u.email, u.first_name, u.last_name, u.is_active, u.created_at_utc,
-               (SELECT string_agg(r.role_name, ',') FROM users.user_roles r WHERE r.user_id = u.id) AS roles"""
+               ARRAY(SELECT r.role_name FROM users.user_roles r WHERE r.user_id = u.id) AS roles"""
     }
 }

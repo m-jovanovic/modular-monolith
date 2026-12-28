@@ -205,11 +205,11 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 			t.Fatal("the paging fixture needs its own order")
 		}
 		w.flush()
-		var page struct {
-			Page     int `json:"page"`
-			PageSize int `json:"pageSize"`
-		}
 		for query, want := range map[string]int{"page=0&pageSize=0": 1, "pageSize=1000": 100} {
+			var page struct {
+				Page     int `json:"page"`
+				PageSize int `json:"pageSize"`
+			}
 			body := expect(http.MethodGet, "/api/catalog/products?"+query, w.admin, nil, http.StatusOK, "items")
 			if json.Unmarshal(body, &page) != nil || page.Page != 1 || page.PageSize != want {
 				t.Fatalf("products?%s: expected page 1 size %d, got %s", query, want, body)
@@ -223,11 +223,16 @@ func TestWarehouseLoginAndPagingEdgeCases(t *testing.T) {
 		if json.Unmarshal(body, &orders) != nil || len(orders.Items) != 0 || orders.TotalCount == 0 {
 			t.Fatalf("a page past the end should be empty but keep the total: %s", body)
 		}
+		exec(`INSERT INTO inventory.stock_movements
+			(id, stock_item_id, product_id, sku, movement_type, quantity_delta, reference, occurred_at_utc)
+			SELECT gen_random_uuid(), id, product_id, sku, 'Restock', 1, 'paging', now()
+			FROM inventory.stock_items CROSS JOIN generate_series(1, 201)
+			WHERE product_id = $1`, w.productID)
 		for query, want := range map[string]int{"limit=0": 1, "limit=1000": 200} {
 			var movements []json.RawMessage
 			body := expect(http.MethodGet, "/api/inventory/movements?"+query, w.warehouse, nil, http.StatusOK, "")
-			if json.Unmarshal(body, &movements) != nil || len(movements) > want || len(movements) == 0 {
-				t.Fatalf("movements?%s: expected 1..%d rows, got %d", query, want, len(movements))
+			if json.Unmarshal(body, &movements) != nil || len(movements) != want {
+				t.Fatalf("movements?%s: expected %d rows, got %d", query, want, len(movements))
 			}
 		}
 	})

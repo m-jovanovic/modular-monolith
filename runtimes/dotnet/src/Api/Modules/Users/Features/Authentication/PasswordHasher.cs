@@ -148,18 +148,20 @@ internal static class PasswordHasher
         // libsodium (through NSec) computes Argon2id natively: several times faster than a managed implementation,
         // and its 19 MiB working memory never touches the GC heap. It supports one lane and 16-byte salts, which is
         // what Hash produces; any other PHC hash (imported from elsewhere) falls back to BouncyCastle.
-        if (parallelism == 1 && salt.Length == SaltSize && hashSize >= 16)
-        {
-            PasswordBasedKeyDerivationAlgorithm argon2id = PasswordBasedKeyDerivationAlgorithm.Argon2id(new NSec.Cryptography.Argon2Parameters
-            {
-                DegreeOfParallelism = 1,
-                MemorySize = memoryKiB,
-                NumberOfPasses = iterations
-            });
-            return argon2id.DeriveBytes(Encoding.UTF8.GetBytes(password), salt, hashSize);
-        }
+        return parallelism == 1 && salt.Length == SaltSize && hashSize >= 16
+            ? DeriveArgon2idNative(password, salt, memoryKiB, iterations, hashSize)
+            : DeriveArgon2idManaged(password, salt, memoryKiB, iterations, parallelism, hashSize);
+    }
 
-        return DeriveArgon2idManaged(password, salt, memoryKiB, iterations, parallelism, hashSize);
+    internal static byte[] DeriveArgon2idNative(string password, byte[] salt, int memoryKiB, int iterations, int hashSize)
+    {
+        PasswordBasedKeyDerivationAlgorithm argon2id = PasswordBasedKeyDerivationAlgorithm.Argon2id(new NSec.Cryptography.Argon2Parameters
+        {
+            DegreeOfParallelism = 1,
+            MemorySize = memoryKiB,
+            NumberOfPasses = iterations
+        });
+        return argon2id.DeriveBytes(Encoding.UTF8.GetBytes(password), salt, hashSize);
     }
 
     internal static byte[] DeriveArgon2idManaged(
@@ -186,10 +188,6 @@ internal static class PasswordHasher
         generator.GenerateBytes(Encoding.UTF8.GetBytes(password), output);
         return output;
     }
-
-    /// <summary>Test hook: the native path.</summary>
-    internal static byte[] DeriveArgon2idNative(string password, byte[] salt, int memoryKiB, int iterations, int hashSize) =>
-        DeriveArgon2id(password, salt, memoryKiB, iterations, 1, hashSize);
 }
 
 /// <summary>

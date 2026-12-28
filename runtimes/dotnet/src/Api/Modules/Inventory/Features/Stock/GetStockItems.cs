@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using Dapper;
 using Microsoft.AspNetCore.Builder;
@@ -44,6 +45,7 @@ internal sealed class GetStockItemsQueryHandler(NpgsqlDataSource dataSource)
             : $"%{query.SearchTerm.Trim()}%";
         string? status = string.IsNullOrWhiteSpace(query.Status) ? null : query.Status.Trim();
         await using DbConnection connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
 
         await using SqlMapper.GridReader multi = await connection.QueryMultipleAsync(new CommandDefinition(
             Sql(
@@ -53,9 +55,11 @@ internal sealed class GetStockItemsQueryHandler(NpgsqlDataSource dataSource)
                     searchPattern is null ? null : "(s.sku || ' ' || s.product_name) COLLATE pg_c_utf8 ILIKE @SearchPattern"),
                 query.LowStockFirst ? $"{IsLowStock} DESC, s.product_name ASC, s.sku ASC" : "s.sku ASC"),
             new { Status = status, SearchPattern = searchPattern, PageSize = pageSize, Offset = offset },
+            transaction,
             cancellationToken: cancellationToken));
         int totalCount = await multi.ReadSingleAsync<int>();
         StockItemResponse[] items = (await multi.ReadAsync<StockItemResponse>()).ToArray();
+        await transaction.CommitAsync(cancellationToken);
         return new PagedList<StockItemResponse>(items, page, pageSize, totalCount);
     }
 

@@ -619,22 +619,21 @@ async fn retention_purges_only_expired_messages(h: &Harness) {
     .unwrap();
 
     let purged = h.app.catalog.outbox().purge_expired().await.expect("purge");
-    assert!(
-        purged >= 2,
-        "expected the two expired messages purged, got {purged}"
-    );
-    let remaining: i64 = sqlx::query_scalar(
+    assert_eq!(purged, 2);
+    let remaining: (Vec<Uuid>,Vec<Uuid>,i64,i64) = sqlx::query_as(
         "SELECT
-            (SELECT COUNT(*) FROM catalog.outbox_messages WHERE id = ANY($1)) +
-            (SELECT COUNT(*) FROM catalog.inbox_messages WHERE id = ANY($1)) +
-            (SELECT COUNT(*) FROM catalog.outbox_message_consumers WHERE outbox_message_id = ANY($1)) +
+            ARRAY(SELECT id FROM catalog.outbox_messages WHERE id = ANY($1) ORDER BY id),
+            ARRAY(SELECT id FROM catalog.inbox_messages WHERE id = ANY($1)),
+            (SELECT COUNT(*) FROM catalog.outbox_message_consumers WHERE outbox_message_id = ANY($1)),
             (SELECT COUNT(*) FROM catalog.inbox_message_consumers WHERE inbox_message_id = ANY($1))",
     )
     .bind(&ids)
     .fetch_one(pool)
     .await
     .unwrap();
-    assert_eq!(remaining, 3, "only the fresh and pending messages stay");
+    let mut expected = vec![fresh_outbox, pending];
+    expected.sort();
+    assert_eq!(remaining, (expected, vec![fresh_inbox], 0, 0));
     sqlx::query("DELETE FROM catalog.outbox_messages WHERE id = ANY($1)")
         .bind(vec![fresh_outbox, pending])
         .execute(pool)
@@ -643,7 +642,7 @@ async fn retention_purges_only_expired_messages(h: &Harness) {
 }
 
 /// Runs `command` while another transaction holds the row (after running `change` on it) and
-/// commits only after a pause, so a command that loads without a lock would act on the old row.
+/// commits only once PostgreSQL reports that the transaction blocks a competing request.
 async fn while_row_is_held<T>(
     h: &Harness,
     change: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
@@ -651,11 +650,7 @@ async fn while_row_is_held<T>(
 ) -> T {
     let mut held = h.app.pool.begin().await.unwrap();
     change.execute(&mut *held).await.unwrap();
-    let (result, ()) = tokio::join!(command, async move {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        held.commit().await.unwrap();
-    });
-    result
+    super::snapshots::commit_when_blocked(&h.app.pool, held, command).await
 }
 
 async fn commands_wait_for_a_concurrent_writer_and_see_its_change(h: &Harness) {

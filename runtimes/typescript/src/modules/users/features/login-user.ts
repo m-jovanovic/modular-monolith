@@ -1,10 +1,9 @@
-import { GetUserPermissionsQueryHandler } from "./get-user-permissions.js";
-import { UsersDb } from "../database/users-db.js";
+import type { DbQueryExecutor } from "../../../common/database.js";
 import { isValidEmail, Validator } from "../../../common/kernel.js";
 import { type HmacJwtProvider } from "../../../common/auth/jwt.js";
 import { type Argon2idPasswordHasher } from "../../../common/auth/crypto.js";
 import { type DomainError, Errors, Result } from "../../../common/domain/index.js";
-import { UserErrors } from "../domain/index.js";
+import { Role, UserErrors } from "../domain/index.js";
 
 import type { Hono } from "hono";
 import { type AppHttpEnv, parseJsonBody, problemResponse, resultProblemResponse } from "../../../common/web/api-results.js";
@@ -37,10 +36,9 @@ const DUMMY_ARGON2ID_HASH =
 export class LoginUserCommandHandler {
   public constructor(
     private readonly deps: {
-      db: UsersDb;
+      db: DbQueryExecutor;
       passwordHasher: Argon2idPasswordHasher;
       jwtProvider: HmacJwtProvider;
-      getUserPermissionsHandler: GetUserPermissionsQueryHandler;
     },
   ) {}
 
@@ -51,41 +49,53 @@ export class LoginUserCommandHandler {
     }
 
     const normalizedEmail = command.email.trim().toLowerCase();
-    const user = await this.deps.db.findUserByEmail(normalizedEmail);
+    const [user] = await this.deps.db.query<{ id: string; identity_id: string; password_hash: string | null }>(
+      "SELECT id, identity_id, password_hash FROM users.users WHERE email = $1",
+      [normalizedEmail],
+    );
 
-    if (!user || !user.passwordHash) {
+    if (!user?.password_hash) {
       await this.deps.passwordHasher.verify(command.password, DUMMY_ARGON2ID_HASH, signal);
       return Result.fail<AuthTokenResponse>(UserErrors.invalidCredentials);
     }
 
-    if (!(await this.deps.passwordHasher.verify(command.password, user.passwordHash, signal))) {
+    if (!(await this.deps.passwordHasher.verify(command.password, user.password_hash, signal))) {
       return Result.fail<AuthTokenResponse>(UserErrors.invalidCredentials);
     }
 
-    if (!user.isActive) {
+    // A role change or deactivation can commit during hashing. Read the active account and grants together.
+    const rows = await this.deps.db.query<{
+      email: string; first_name: string; last_name: string; role_name: string | null; permission_code: string | null;
+    }>(
+      `SELECT u.email, u.first_name, u.last_name, ur.role_name, rp.permission_code
+       FROM users.users u
+       LEFT JOIN users.user_roles ur ON ur.user_id = u.id
+       LEFT JOIN users.role_permissions rp ON rp.role_name = ur.role_name
+       WHERE u.id = $1 AND u.identity_id = $2 AND u.is_active`,
+      [user.id, user.identity_id],
+    );
+    const current = rows[0];
+    if (!current) {
       return Result.fail<AuthTokenResponse>(UserErrors.deactivated);
     }
 
-
-    const roles = user.roles.map((r) => r.name).sort();
-    const accessToken = await this.deps.jwtProvider.createToken(
-      user.id,
-      user.identityId,
-      user.email,
-      roles,
-    );
-
-    const permRes = await this.deps.getUserPermissionsHandler.handle({ identityId: user.identityId });
-    const permissions = permRes.isSuccess ? Array.from(permRes.value.permissions).sort() : [];
+    const roles = new Set<string>();
+    const permissions = new Set<string>();
+    for (const row of rows) {
+      if (row.role_name && Role.fromName(row.role_name)) roles.add(row.role_name);
+      if (row.permission_code !== null) permissions.add(row.permission_code);
+    }
+    const roleNames = [...roles].sort();
+    const accessToken = await this.deps.jwtProvider.createToken(user.id, user.identity_id, current.email, roleNames);
 
     return Result.ok({
       accessToken,
       userId: user.id,
-      email: user.email,
-      firstName: user.firstName,
-      lastName: user.lastName,
-      roles,
-      permissions,
+      email: current.email,
+      firstName: current.first_name,
+      lastName: current.last_name,
+      roles: roleNames,
+      permissions: [...permissions].sort(),
     });
   }
 }

@@ -3,9 +3,11 @@ package features
 import (
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/domain"
 	"github.com/m-jovanovic/modular-monolith/runtimes/go/internal/common/web"
@@ -81,4 +83,29 @@ func queryCategories(ctx context.Context, pool *pgxpool.Pool) ([]CategoryRespons
 		})
 	}
 	return out, rows.Err()
+}
+
+// SeedEntry identifies a category (empty SKU) or a product under that category.
+type SeedEntry struct{ Slug, SKU string }
+
+// CanSeed checks for a strict prefix of the planned writes in one bounded snapshot.
+func (h *GetCategoriesHandler) CanSeed(ctx context.Context, plan []SeedEntry) (bool, error) {
+	rows, err := h.pool.Query(ctx, `
+		SELECT slug, '' AS sku FROM catalog.categories
+		UNION ALL
+		SELECT c.slug, p.sku FROM catalog.products p JOIN catalog.categories c ON c.id = p.category_id
+		LIMIT $1`, len(plan))
+	if err != nil {
+		return false, err
+	}
+	existing, err := pgx.CollectRows(rows, pgx.RowToStructByPos[SeedEntry])
+	if err != nil || len(existing) == len(plan) {
+		return false, err
+	}
+	for _, expected := range plan[:len(existing)] {
+		if !slices.Contains(existing, expected) {
+			return false, nil
+		}
+	}
+	return true, nil
 }

@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - "benchmarks/agent/**"
+      - "benchmarks/run.sh"
       - ".github/workflows/agent-benchmark.yml"
       - "scripts/verify.*"
       - "scripts/PolyglotCli.cs"

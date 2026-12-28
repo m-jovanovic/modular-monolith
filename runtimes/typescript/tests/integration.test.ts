@@ -9,6 +9,7 @@ import { type AppRuntimeInstance, bootstrapModularMonolithApp } from "../src/api
 import { type IIntegrationEvent } from "../src/common/event-bus/events.js";
 import { getSpanExporter, setSpanExporter } from "../src/common/telemetry.js";
 import { Money, newUuid } from "../src/common/domain/index.js";
+import { Argon2idPasswordHasher } from "../src/common/auth/crypto.js";
 import { HmacJwtProvider } from "../src/common/auth/jwt.js";
 import { createIdempotentIntegrationEventHandler } from "../src/common/inbox/inbox.js";
 import { DbQueryExecutor, createPgPool, type PgPool, type PgPoolClient, runInSchemaTransaction, setSilenceLimit, verifyZeroPublicSchemaTables } from "../src/common/database.js";
@@ -41,9 +42,11 @@ import { ShipmentsDb } from "../src/modules/shipments/database/shipments-db.js";
 import { CancelShipmentByOrderCommandHandler } from "../src/modules/shipments/features/cancel-shipment-by-order.js";
 import { CreateShipmentForOrderCommandHandler } from "../src/modules/shipments/features/create-shipment-for-order.js";
 import { createUserProfileUpdatedIntegrationEvent, createUserRegisteredIntegrationEvent } from "../src/modules/users/contracts/index.js";
+import { LoginUserCommandHandler } from "../src/modules/users/features/login-user.js";
 import { UsersDb } from "../src/modules/users/database/users-db.js";
 import { UpdateUserProfileCommandHandler } from "../src/modules/users/features/update-user-profile.js";
 import { ChangeUserRoleCommandHandler } from "../src/modules/users/features/change-user-role.js";
+import { GetUserPermissionsQueryHandler } from "../src/modules/users/features/get-user-permissions.js";
 import { InMemoryCacheService } from "../src/common/auth/cache.js";
 
 const TEST_DATABASE_URL = process.env["APP_TEST_DATABASE_URL"]?.trim() ?? "";
@@ -169,14 +172,15 @@ async function withoutAdministrators(pool: PgPool, work: () => Promise<void>): P
 }
 
 /** Waits until another session is blocked on a lock while running a statement that mentions `tableFragment`. */
-async function waitForLockWait(pool: PgPool, tableFragment: string): Promise<void> {
+async function waitForLockWait(pool: PgPool, holderPid: number, tableFragment: string, count: number): Promise<void> {
   const deadline = Date.now() + 10_000;
   for (;;) {
     const waiting = await pool.query(
-      "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1 AND pid <> pg_backend_pid()",
-      [`%${tableFragment}%`],
+      `SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+       AND query LIKE $1 AND $2 = ANY(pg_blocking_pids(pid))`,
+      [`%${tableFragment}%`, holderPid],
     );
-    if (waiting.rows.length > 0) {
+    if (waiting.rows.length >= count) {
       return;
     }
     assert.ok(Date.now() < deadline, `Expected a statement on ${tableFragment} to wait for a lock`);
@@ -191,6 +195,7 @@ async function whileBlocked<T>(
   prepare: (holder: PgPoolClient) => Promise<unknown>,
   work: () => Promise<T>,
   beforeCommit?: (holder: PgPoolClient) => Promise<void>,
+  waiters = 1,
 ): Promise<T> {
   const holder = await pool.connect();
   let pending: Promise<T> | undefined;
@@ -198,8 +203,9 @@ async function whileBlocked<T>(
   try {
     await holder.query("BEGIN");
     await prepare(holder);
+    const backend = await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
     pending = work();
-    await waitForLockWait(pool, table);
+    await waitForLockWait(pool, backend.rows[0]!.pid, table, waiters);
     await beforeCommit?.(holder);
     await holder.query("COMMIT");
     committed = true;
@@ -456,14 +462,15 @@ describe(
         purged += await processor.purgeExpired();
       }
       assert.ok(purged >= 2, `expected the two expired messages purged, got ${purged}`);
-      const remaining = await runtime.pool.query<{ count: number }>(
-        `SELECT ((SELECT COUNT(*) FROM catalog.outbox_messages WHERE id = ANY($1::uuid[])) +
-                 (SELECT COUNT(*) FROM catalog.inbox_messages WHERE id = ANY($1::uuid[])) +
-                 (SELECT COUNT(*) FROM catalog.outbox_message_consumers WHERE outbox_message_id = ANY($1::uuid[])) +
-                 (SELECT COUNT(*) FROM catalog.inbox_message_consumers WHERE inbox_message_id = ANY($1::uuid[])))::int AS count`,
+      const remaining = await runtime.pool.query(
+        `SELECT 'outbox' AS source, id FROM catalog.outbox_messages WHERE id = ANY($1::uuid[])
+         UNION ALL SELECT 'inbox', id FROM catalog.inbox_messages WHERE id = ANY($1::uuid[])
+         UNION ALL SELECT 'outbox receipt', outbox_message_id FROM catalog.outbox_message_consumers WHERE outbox_message_id = ANY($1::uuid[])
+         UNION ALL SELECT 'inbox receipt', inbox_message_id FROM catalog.inbox_message_consumers WHERE inbox_message_id = ANY($1::uuid[])`,
         [ids],
       );
-      assert.equal(remaining.rows[0]?.count, 3);
+      assert.deepEqual(remaining.rows.map(({ source, id }) => [source, id]).sort(),
+        [["outbox", freshOutbox], ["outbox", pending], ["inbox", freshInbox]].sort());
       await runtime.pool.query("DELETE FROM catalog.outbox_messages WHERE id = ANY($1::uuid[])", [[freshOutbox, pending]]);
 
       // Customers see their own orders and shipments, not the warehouse ledger.
@@ -910,6 +917,38 @@ describe(
       assert.equal((await stockOf(productId))?.on_hand, 1);
     });
 
+    it("missing stock rolls back the entire release and dispatch", async () => {
+      const deps = { db: new InventoryDb(runtime.pool, new OutboxWakeupSignal()), clock: () => new Date() };
+      const orderId = newUuid();
+      const orderNumber = "ORD-INCOMPLETE";
+      const productId = await stockedProduct(10);
+      const missing = newUuid();
+      const result = await new ReserveOrderStockCommandHandler(deps).handle({
+        orderId, orderNumber, recipientName: "Ada", shippingStreet: "1 Main",
+        shippingCity: "London", shippingCountry: "UK", shippingPostalCode: "N1",
+        lines: [{ productId, sku: "REAL", productName: "Real", quantity: 3 }],
+      });
+      assert.ok(result.isSuccess);
+      await runtime.pool.query(
+        `INSERT INTO inventory.stock_reservation_lines (id, stock_reservation_id, product_id, sku, product_name, quantity)
+         SELECT $1, id, $2, 'MISSING', 'Missing', 1 FROM inventory.stock_reservations WHERE order_id = $3`,
+        [newUuid(), missing, orderId],
+      );
+
+      for (const transition of [
+        () => new ReleaseOrderStockCommandHandler(deps).handle({ orderId, orderNumber }),
+        () => new CommitDispatchedStockCommandHandler(deps).handle({ orderId, shipmentNumber: "SHP-1" }),
+      ]) {
+        await assert.rejects(transition, new RegExp(missing));
+        assert.deepEqual(await stockOf(productId), { on_hand: 10, reserved: 3, movements: 2 });
+        const { rows } = await runtime.pool.query(
+          `SELECT status, EXISTS(SELECT 1 FROM inventory.cancelled_orders WHERE order_id = $1) AS cancelled
+           FROM inventory.stock_reservations WHERE order_id = $1`, [orderId],
+        );
+        assert.deepEqual(rows, [{ status: "Reserved", cancelled: false }]);
+      }
+    });
+
     it("saga events delivered twice, or for an order that is not there, change nothing the second time", async () => {
       const clock = () => new Date();
       const inventory = new InventoryDb(runtime.pool, new OutboxWakeupSignal());
@@ -1017,7 +1056,12 @@ describe(
       assert.ok(created.isSuccess);
       const id = created.value;
       const pick = () => db.changeShipment(id, (shipment) => shipment.startPicking(new Date()));
-      const results = await Promise.all([pick(), pick()]);
+      // A SHARE lock admits both reads but holds both UPDATEs until both requests have seen the original status.
+      const results = await whileBlocked(
+        runtime.pool, "UPDATE shipments.shipments",
+        (holder) => holder.query("LOCK TABLE shipments.shipments IN SHARE MODE"),
+        () => Promise.all([pick(), pick()]), undefined, 2,
+      );
       assert.deepEqual(results.map((r) => (r.isFailure ? r.error.code : "changed")).sort(), ["Shipments.ChangedConcurrently", "changed"]);
     });
 
@@ -1226,7 +1270,7 @@ describe(
       await verifyZeroPublicSchemaTables(runtime.pool);
     });
 
-    it("Users module handles registration, login errors, profile update sync, role RBAC & cache eviction", async () => {
+    it("Users module handles registration, login errors, profile update sync, role RBAC & cache eviction", async (t) => {
       // Validation & bad credentials on login
       await expectStatus(400, "POST", "/api/users/login", { rawBody: "" });
       await expectStatus(400, "POST", "/api/users/login", { body: { email: "bad", password: "" } });
@@ -1271,13 +1315,16 @@ describe(
       const newUserAuth = await login(runtime, uniqueEmail, "Demo!User123");
       const userToken = newUserAuth.accessToken;
 
-      // GET /api/users/me twice (second request hits the permission cache)
+      const lookups = t.mock.method(GetUserPermissionsQueryHandler.prototype, "handle");
       const me1 = await reqJson<{ id: string; firstName: string }>(runtime, "GET", "/api/users/me", {
         token: userToken,
       });
       assert.equal(me1.status, 200);
       assert.equal(me1.data.firstName, "Grace");
+      assert.equal(lookups.mock.callCount(), 1);
       await expectStatus(200, "GET", "/api/users/me", { token: userToken });
+      assert.equal(lookups.mock.callCount(), 1);
+      lookups.mock.restore();
 
       // PUT /api/users/me/profile (invalid body, validation error, valid update -> propagates to Orders)
       await expectStatus(400, "PUT", "/api/users/me/profile", { token: userToken, rawBody: "" });
@@ -1491,6 +1538,40 @@ describe(
         "SELECT first_name FROM orders.customers WHERE id = $1::uuid", [userId],
       );
       assert.deepEqual(projected.rows, [{ first_name: "Admiral" }]);
+    });
+
+    it("login rechecks status, roles and grants after password verification", async () => {
+      const command = { email: "snapshot-" + newUuid() + "@example.com", password: "Demo!User123" };
+      const registration = await reqJson<{ userId: string }>(runtime, "POST", "/api/users/register", {
+        body: { ...command, firstName: "Ada", lastName: "Byron" },
+      });
+      assert.equal(registration.status, 201);
+      const passwordHasher = new Argon2idPasswordHasher();
+      const jwtProvider = new HmacJwtProvider(config.jwt);
+      const handler = new LoginUserCommandHandler({ db: new DbQueryExecutor(runtime.pool), passwordHasher, jwtProvider });
+      const verify = passwordHasher.verify.bind(passwordHasher);
+      const changedWhileHashing = (sql: string) => {
+        passwordHasher.verify = async (password, hash) => {
+          const valid = await verify(password, hash);
+          await runtime.pool.query(sql, [registration.data.userId]);
+          return valid;
+        };
+        return handler.handle(command);
+      };
+
+      const changed = await changedWhileHashing("UPDATE users.user_roles SET role_name = 'CatalogManager' WHERE user_id = $1");
+      assert.ok(changed.isSuccess);
+      assert.deepEqual(changed.value.roles, ["CatalogManager"]);
+      assert.equal((await jwtProvider.verifyToken(changed.value.accessToken))?.["role"], "CatalogManager");
+      assert.ok(changed.value.permissions.includes("catalog:modify"));
+
+      const empty = await changedWhileHashing("DELETE FROM users.user_roles WHERE user_id = $1");
+      assert.ok(empty.isSuccess);
+      assert.deepEqual(empty.value.roles, []);
+      assert.deepEqual(empty.value.permissions, []);
+      const disabled = await changedWhileHashing("UPDATE users.users SET is_active = FALSE WHERE id = $1");
+      assert.ok(disabled.isFailure);
+      assert.equal(disabled.error.code, "Users.Deactivated");
     });
 
     it("a profile update and a role change of one user never overwrite each other's columns", async () => {
@@ -2425,7 +2506,8 @@ describe(
         const delivered = await runtime.pool.query(
           `SELECT 1 FROM orders.outbox_messages
             WHERE id=$1 AND processed_on_utc IS NOT NULL AND error IS NULL AND next_attempt_on_utc IS NULL
-              AND EXISTS (SELECT 1 FROM shipments.inbox_message_consumers WHERE inbox_message_id=$1)`,
+              AND (SELECT array_agg(name::text) FROM shipments.inbox_message_consumers WHERE inbox_message_id=$1)
+                  = ARRAY['shipments.order-cancelled']`,
           [eventId],
         );
         assert.equal(delivered.rowCount, 1, "The retried row must be delivered once to Shipments");
@@ -2465,6 +2547,7 @@ describe(
       const rsaPair = generateKeyPairSync("rsa", { modulusLength: 2048 });
       const rsaJwk = { ...rsaPair.publicKey.export({ format: "jwk" }), kid: "oidc-test-kid" };
 
+      const spanNames: string[] = [];
       const mockIdp = http.createServer((req, res) => {
         const addr = mockIdp.address() as AddressInfo;
         const baseUrl = `http://127.0.0.1:${addr.port}`;
@@ -2481,7 +2564,17 @@ describe(
           return;
         }
         if (req.url === "/v1/traces") {
-          res.writeHead(200).end();
+          let payload = "";
+          req.setEncoding("utf8");
+          req.on("data", (chunk: string) => { payload += chunk; });
+          req.on("end", () => {
+            for (const resource of JSON.parse(payload).resourceSpans) {
+              for (const scope of resource.scopeSpans) {
+                for (const span of scope.spans) spanNames.push(span.name);
+              }
+            }
+            res.writeHead(200).end();
+          });
           return;
         }
         res.writeHead(404).end();
@@ -2713,6 +2806,7 @@ describe(
         setSpanExporter(prevExporter);
         mockIdp.close();
       }
+      assert.ok(spanNames.includes("GET /api/users/me"));
     });
 
     // A new installation without demo data gets its first administrator from the configuration.

@@ -9,12 +9,11 @@ from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
 
 from modular_monolith.common.auth import Argon2idPasswordHasher, Hs512JwtProvider
+from modular_monolith.common.database import PostgresQueryExecutor
 from modular_monolith.common.domain import Result
 from modular_monolith.common.kernel import Validator
 from modular_monolith.common.web import RequestModel, problem_response
-from modular_monolith.modules.users.database.users_db import UsersDb
-from modular_monolith.modules.users.domain import UserErrors
-from modular_monolith.modules.users.features.get_user_permissions import GetUserPermissionsQueryHandler
+from modular_monolith.modules.users.domain import Role, UserErrors
 
 
 @dataclass(frozen=True)
@@ -44,12 +43,10 @@ class LoginUserCommandHandler:
         self,
         password_hasher: Argon2idPasswordHasher,
         jwt_provider: Hs512JwtProvider,
-        permissions_query: GetUserPermissionsQueryHandler,
-        db: UsersDb,
+        db: PostgresQueryExecutor,
     ) -> None:
         self._hasher = password_hasher
         self._jwt = jwt_provider
-        self._permissions_query = permissions_query
         self._db = db
 
     async def handle(self, command: LoginUserCommand) -> Result[AuthTokenResponse]:
@@ -65,29 +62,41 @@ class LoginUserCommandHandler:
 
         normalized_email = command.email.strip().lower()
         # The read returns its connection to the pool before Argon2id spends tens of milliseconds of CPU.
-        user = await self._db.get_user_by_email(normalized_email)
-        if user is None or not user.password_hash:
+        user = await self._db.fetch_one(
+            "SELECT id, identity_id, password_hash FROM users.users WHERE email = %s", (normalized_email,)
+        )
+        if user is None or not user["password_hash"]:
             await asyncio.to_thread(self._hasher.verify_password, command.password, _DUMMY_ARGON2ID_HASH)
             return Result.failure(UserErrors.INVALID_CREDENTIALS)
 
-        if not await asyncio.to_thread(self._hasher.verify_password, command.password, user.password_hash):
+        if not await asyncio.to_thread(self._hasher.verify_password, command.password, user["password_hash"]):
             return Result.failure(UserErrors.INVALID_CREDENTIALS)
 
-        if not user.is_active:
+        # A role change or deactivation can commit during hashing. Read the active account and grants together.
+        rows = await self._db.fetch_all(
+            """
+            SELECT u.email, u.first_name, u.last_name, ur.role_name, rp.permission_code
+            FROM users.users u
+            LEFT JOIN users.user_roles ur ON ur.user_id = u.id
+            LEFT JOIN users.role_permissions rp ON rp.role_name = ur.role_name
+            WHERE u.id = %s AND u.identity_id = %s AND u.is_active
+            """,
+            (user["id"], user["identity_id"]),
+        )
+        if not rows:
             return Result.failure(UserErrors.DEACTIVATED)
 
-        roles = sorted(r.name for r in user.roles)
-        token = self._jwt.create_token(user.id, user.identity_id, user.email, roles)
-        perms_res = await self._permissions_query.handle(user.identity_id)
-        permissions = sorted(perms_res.value.permissions) if perms_res.is_success else []
-
+        current = rows[0]
+        roles = sorted({r["role_name"] for r in rows if r["role_name"] and Role.from_name(r["role_name"])})
+        permissions = sorted({r["permission_code"] for r in rows if r["permission_code"] is not None})
+        token = self._jwt.create_token(user["id"], user["identity_id"], current["email"], roles)
         return Result.success(
             AuthTokenResponse(
                 access_token=token,
-                user_id=user.id,
-                email=user.email,
-                first_name=user.first_name,
-                last_name=user.last_name,
+                user_id=user["id"],
+                email=current["email"],
+                first_name=current["first_name"],
+                last_name=current["last_name"],
                 roles=roles,
                 permissions=permissions,
             )

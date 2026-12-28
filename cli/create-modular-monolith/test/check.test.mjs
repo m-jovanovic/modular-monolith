@@ -102,6 +102,8 @@ describe("check: module boundaries", () => {
       ...moduleSkeleton("src/Modules", ["orders", "catalog", "billing"], ".cs", { capitalize: true }),
       "src/Modules/Orders/Features/PlaceOrder.cs": [
         "using App.Modules.Catalog.Contracts;", // allowed
+        "/* the next line is still a comment",
+        "   using App.Modules.Billing.Domain; */",
         "using App.Modules.Catalog.Domain;", // MM001
         "using App.Modules.Billing.Contracts;", // MM002
         "// using App.Modules.Billing.Domain; is only a comment",
@@ -119,8 +121,8 @@ describe("check: module boundaries", () => {
     });
     const result = runCheck({ manifestPath: path.join(root, "modular-monolith.json") });
     assert.deepEqual(rulesOf(result), [
-      "MM001 src/Modules/Orders/Features/PlaceOrder.cs:2",
-      "MM002 src/Modules/Orders/Features/PlaceOrder.cs:3",
+      "MM001 src/Modules/Orders/Features/PlaceOrder.cs:4",
+      "MM002 src/Modules/Orders/Features/PlaceOrder.cs:5",
       "MM003 src/Program.cs:3",
     ]);
   });
@@ -203,7 +205,8 @@ describe("check: module boundaries", () => {
       "modular-monolith.json": manifest(["src/modules", "missing/root"], { exclude: ["src/modules/legacy/**"] }),
       ...moduleSkeleton("src/modules", ["orders", "catalog"], ".ts"),
       "src/modules/orders/contracts/keep.ts": "",
-      "src/modules/shipping/index.ts": "export {};",
+      ...Object.fromEntries(Array.from({ length: 2000 }, (_, i) => ["src/modules/shipping/" + i + ".txt", ""])),
+      "src/modules/shipping/nested/index.ts": "export {};",
       "src/modules/docs-only/README.md": "",
       "src/modules/legacy/old.ts": 'import "../catalog/domain/x.js";',
     });

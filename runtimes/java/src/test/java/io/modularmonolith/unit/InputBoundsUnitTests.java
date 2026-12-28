@@ -50,10 +50,11 @@ class InputBoundsUnitTests {
     @Test
     void anOrderHasAtMostOneHundredLines() {
         PlaceOrderCommandHandler handler = new PlaceOrderCommandHandler(null, null, null);
-        List<PlaceOrderLineRequest> tooMany = IntStream.range(0, PlaceOrderCommandHandler.MAX_LINES + 1)
+        List<PlaceOrderLineRequest> tooMany = IntStream.range(0, 101)
                 .mapToObj(i -> new PlaceOrderLineRequest(UUID.randomUUID(), 0))
                 .toList();
         assertEquals(List.of("Items.MaxLength"), errorCodes(handler.handle(order(tooMany))));
+        assertEquals(100, errorCodes(handler.handle(order(tooMany.subList(0, 100)))).size());
     }
 
     @Test
@@ -79,7 +80,10 @@ class InputBoundsUnitTests {
                 .mapToObj(i -> "SKU 'SKU-" + i + "-ABCDEFGHIJKL' requested 5 but only 1 available.")
                 .toList();
         String reason = ReserveOrderStock.describeShortages(many);
-        assertTrue(reason.length() <= ReserveOrderStock.MAX_REJECTION_REASON_LENGTH, reason);
+        assertTrue(reason.length() <= 1_000, reason);
+        String exact = "a".repeat(1_000);
+        assertEquals(exact, ReserveOrderStock.describeShortages(List.of(exact)));
+        assertEquals("1 more line cannot be reserved.", ReserveOrderStock.describeShortages(List.of(exact + "a")));
         assertTrue(reason.startsWith(many.get(0) + " " + many.get(1)), reason);
         assertTrue(reason.endsWith(" more lines cannot be reserved."), reason);
     }

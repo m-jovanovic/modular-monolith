@@ -88,10 +88,9 @@ export function registerUsersModule(deps: {
   });
 
   const loginUserHandler = new LoginUserCommandHandler({
-    db,
+    db: deps.dbQuery,
     passwordHasher: deps.passwordHasher,
     jwtProvider: deps.jwtProvider,
-    getUserPermissionsHandler,
   });
 
   const updateProfileHandler = new UpdateUserProfileCommandHandler({

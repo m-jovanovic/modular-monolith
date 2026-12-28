@@ -2,6 +2,7 @@ mod fault_injection;
 mod first_admin;
 mod hardening;
 mod projection_order;
+mod snapshots;
 mod supplier_receiving;
 
 use std::collections::HashMap;
@@ -244,7 +245,7 @@ async fn wait_for_async_drain(app: &ModularMonolithApp) {
                 let cnt: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
                     .fetch_one(&app.pool)
                     .await
-                    .unwrap_or(0);
+                    .expect("count pending outbox messages");
                 pending_total += cnt;
             }
             if pending_total == 0
@@ -259,6 +260,7 @@ async fn wait_for_async_drain(app: &ModularMonolithApp) {
         }
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
+    panic!("outboxes and subscribers did not drain");
 }
 
 #[track_caller]
@@ -543,17 +545,26 @@ async fn full_modular_monolith_e2e_lifecycle_and_sagas() {
         .await
         .unwrap();
     assert_eq!(me_resp.status(), StatusCode::OK);
+    // Force a DB miss to fail: /me reads user details, but only auth needs role_permissions.
+    let mut lock = app.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE users.role_permissions IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
     // A mixed-case scheme must still authenticate on a permission cache hit.
     assert_eq!(
         client
             .get(format!("{base}/api/users/me"))
             .header("Authorization", format!("bEaReR {buyer_token}"))
+            .timeout(Duration::from_secs(5))
             .send()
             .await
             .unwrap()
             .status(),
         StatusCode::OK
     );
+
+    lock.rollback().await.unwrap();
 
     // Register user + duplicate conflict + validation error
     let reg_resp = client
@@ -2136,6 +2147,41 @@ async fn oidc_mode_jit_provisioning_local_auth_disabled_and_dead_letter_replay()
 
 #[tokio::test]
 #[ignore = "needs APP_TEST_DATABASE_URL"]
+async fn demo_seeding_leaves_an_existing_catalog_alone() {
+    let db = TestDatabase::create("existing_catalog").await;
+    let mut cfg = default_test_config(db.url.clone());
+    cfg.seed_demo_data = false;
+    let app = build_app(cfg).await.unwrap();
+    // Unrelated and mixed catalogs, a custom SKU, a missing earlier product,
+    // two empty demo categories, and the right SKUs assigned to the wrong categories.
+    for (step, expected) in [
+        ("INSERT INTO catalog.categories (id, slug, name, description, created_at_utc) VALUES (gen_random_uuid(), 'equipment', 'Equipment', '', now())", (1, 0)),
+        ("INSERT INTO catalog.categories (id, slug, name, description, created_at_utc) VALUES (gen_random_uuid(), 'compute-nodes', 'Compute', '', now())", (2, 0)),
+        ("DELETE FROM catalog.categories WHERE slug = 'equipment';
+          INSERT INTO catalog.products (id, category_id, sku, name, description, unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc)
+          SELECT gen_random_uuid(), id, 'CUSTOM', 'Custom', '', 1, 'USD', 1, 'Draft', now(), now() FROM catalog.categories", (1, 1)),
+        ("UPDATE catalog.products SET sku = 'GPU-MOD-H200'", (1, 1)),
+        ("DELETE FROM catalog.products;
+          INSERT INTO catalog.categories (id, slug, name, description, created_at_utc) VALUES (gen_random_uuid(), 'optical-networking', 'Optical', '', now())", (2, 0)),
+        ("INSERT INTO catalog.products (id, category_id, sku, name, description, unit_price, currency, weight_grams, status, created_at_utc, updated_at_utc)
+          SELECT gen_random_uuid(), id, CASE slug WHEN 'compute-nodes' THEN 'SRV-BLADE-X2' ELSE 'GPU-MOD-H200' END, 'Custom', '', 1, 'USD', 1, 'Draft', now(), now() FROM catalog.categories", (2, 2)),
+    ] {
+        sqlx::raw_sql(step).execute(&app.pool).await.unwrap();
+        app.catalog.seed_demo_catalog().await.unwrap();
+        let counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM catalog.categories), (SELECT COUNT(*) FROM catalog.products)",
+        )
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, expected, "{step}");
+    }
+    app.shutdown().await;
+    app.pool.close().await;
+}
+
+#[tokio::test]
+#[ignore = "needs APP_TEST_DATABASE_URL"]
 async fn demo_seeding_resumes_with_concurrent_startup_and_reports_invalid_users() {
     use modular_monolith_modules::users::DemoUser;
 
@@ -2377,6 +2423,14 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     .await
     .expect("reject unprovisioned");
 
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM inventory.stock_reservations WHERE order_id = $1")
+            .bind(unprov_order_id)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "Rejected");
+
     let direct_order_id = Uuid::now_v7();
     let reserve_cmd = ReserveOrderStockCommand {
         customer_id: None,
@@ -2397,6 +2451,56 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
     ReserveOrderStockHandler::handle(&app.inventory.db, &app.inventory.clock, reserve_cmd.clone())
         .await
         .expect("reserve outside tx");
+    // A missing line must prevent release and dispatch of the entire reservation.
+    let missing_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO inventory.stock_reservation_lines
+             (id, stock_reservation_id, product_id, sku, product_name, quantity)
+         SELECT $1, id, $2, 'MISSING-SKU', 'Missing', 1
+         FROM inventory.stock_reservations WHERE order_id = $3",
+    )
+    .bind(Uuid::now_v7())
+    .bind(missing_id)
+    .bind(direct_order_id)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    for result in [
+        ReleaseOrderStockHandler::handle(
+            &app.inventory.db,
+            &app.inventory.clock,
+            direct_order_id,
+            "ORD-DIRECT",
+        )
+        .await,
+        CommitDispatchedStockHandler::handle(
+            &app.inventory.db,
+            &app.inventory.clock,
+            direct_order_id,
+            "SHP-DIRECT",
+        )
+        .await,
+    ] {
+        assert_eq!(result.unwrap_err().code, "Inventory.MissingReservedStock");
+    }
+    let state: (String, i32, i64) = sqlx::query_as(
+        "SELECT status, (SELECT quantity_reserved FROM inventory.stock_items WHERE product_id = $2),
+         (SELECT COUNT(*) FROM inventory.stock_movements
+          WHERE product_id = $2 AND movement_type IN ('Released', 'Dispatched'))
+         FROM inventory.stock_reservations WHERE order_id = $1",
+    )
+    .bind(direct_order_id)
+    .bind(direct_prod_id)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(state, ("Reserved".into(), 2, 0));
+    sqlx::query("DELETE FROM inventory.stock_reservation_lines WHERE product_id = $1")
+        .bind(missing_id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+
     // Idempotent second reserve
     ReserveOrderStockHandler::handle(&app.inventory.db, &app.inventory.clock, reserve_cmd)
         .await
@@ -2418,6 +2522,14 @@ async fn module_tx_inbox_idempotency_outbox_errors_and_schema_health() {
         )
         .await
         .expect(attempt);
+        let released: (String, i32, i32, i64, i64) = sqlx::query_as(
+            "SELECT r.status, s.quantity_on_hand, s.quantity_reserved,
+             (SELECT COUNT(*) FROM inventory.stock_movements WHERE product_id = $2 AND movement_type = 'Reserved'),
+             (SELECT COUNT(*) FROM inventory.stock_movements WHERE product_id = $2 AND movement_type = 'Released')
+             FROM inventory.stock_reservations r CROSS JOIN inventory.stock_items s
+             WHERE r.order_id = $1 AND s.product_id = $2",
+        ).bind(direct_order_id).bind(direct_prod_id).fetch_one(&app.pool).await.unwrap();
+        assert_eq!(released, ("Released".into(), 4, 0, 1, 1));
     }
     CommitDispatchedStockHandler::handle(
         &app.inventory.db,
