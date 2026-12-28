@@ -696,7 +696,8 @@ class ParallelSagaSettingsTests(unittest.TestCase):
                 patch.object(api_main, "create_app") as create,
             ):
                 settings = AppSettings.from_env()
-                api_server.run()
+                with patch.object(AppSettings, "from_env", return_value=settings):
+                    api_server.run()
                 options = dict(
                     host="0.0.0.0", port=settings.port, log_level="info",
                     access_log=settings.access_log, proxy_headers=False,

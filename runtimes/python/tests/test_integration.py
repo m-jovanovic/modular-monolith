@@ -2257,6 +2257,8 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(1, (await cur.fetchone())["due"])
 
     async def test_a_parked_message_is_listed_and_a_retry_runs_only_the_failed_handler_again(self) -> None:
+        from modular_monolith.common.event_bus.events import IntegrationEvent
+        from modular_monolith.common.inbox import idempotent
         from modular_monolith.common.metrics import OUTBOX_FAILED, OUTBOX_PARKED, Metrics
         from modular_monolith.common.outbox import (
             OutboxOptions,
@@ -2265,10 +2267,21 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
             retry_failed_message,
         )
 
-        ran: list[str] = []
+        async with self.pool.connection() as conn:
+            for table in ("inbox_messages", "inbox_message_consumers"):
+                await conn.execute(f"CREATE TABLE {self.SCHEMA}.{table} (LIKE users.{table} INCLUDING ALL)")
 
-        async def _first(_ev: _StepDomainEvent) -> None:
+        ran: list[str] = []
+        effects: list[UUID] = []
+
+        async def _apply(event: IntegrationEvent) -> None:
+            effects.append(event.id)
+
+        consume = idempotent(self.db, "test.step", _apply)
+
+        async def _first(ev: _StepDomainEvent) -> None:
             ran.append("first")
+            await consume(IntegrationEvent(ev.id, ev.occurred_on_utc))
 
         async def _second(ev: _StepDomainEvent) -> None:
             if ev.sequence > 0:
@@ -2339,12 +2352,15 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(await retry_failed_message([outbox], module, message_id))
             self.assertFalse(await self.db.wakeup.wait(0))
 
-            # With a single attempt allowed, the retried message still becomes due.
+            # A one-attempt retry resets the counter to zero. Both handlers run again, but the inbox
+            # must not apply the successful handler's effect twice.
+            self.assertCountEqual([healthy.id, poison.id], effects)
             only_one = OutboxProcessor(self.db, OutboxOptions(1, 0, retention_days=0, workers=1))
             ran.clear()
             self.assertTrue(await retry_failed_message([only_one], "OutboxWorkersTest", poison.id))
             await only_one.process_pending()
-            self.assertEqual(["second"], ran)
+            self.assertEqual(["first", "second"], ran)
+            self.assertCountEqual([healthy.id, poison.id], effects)
             failed_again = next(m for m in await list_failed_messages([only_one]) if m.id == poison.id)
             self.assertTrue(failed_again.is_parked)
             self.assertEqual("always fails", failed_again.error)
