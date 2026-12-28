@@ -237,8 +237,12 @@ def _extract_imports(py_file: Path, root: Path = ROOT_DIR) -> list[str]:
                         imports.append(candidate)
                     elif alias.name == "*" and base in ("modular_monolith", "modular_monolith.modules"):
                         imports.append("modular_monolith.modules.*")
-        elif isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
             function = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if isinstance(node.func, ast.Name):
+                function = names.get(function, function).split(".")[-1]
             if function in ("import_module", "__import__") and isinstance(node.args[0].value, str):
                 imports.append(node.args[0].value)
 
@@ -288,15 +292,46 @@ def _isolation_violations(root: Path, modules: dict[str, str]) -> list[str]:
     return violations
 
 
-def _abstractions(py_file: Path) -> list[str]:
+def _abstractions(py_file: Path, root: Path = ROOT_DIR) -> list[str]:
     tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+    aliases = {
+        alias.asname: alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.asname
+    }
     names: list[str] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):
-            bases = {b.id if isinstance(b, ast.Name) else getattr(b, "attr", "") for b in node.bases}
-            if bases & {"Protocol", "ABC"}:
-                names.append(f"{_module_name_for_path(py_file)}.{node.name}")
+        if not isinstance(node, ast.ClassDef):
+            continue
+        for base in node.bases:
+            if isinstance(base, ast.Subscript):
+                base = base.value
+            name = aliases.get(base.id, base.id) if isinstance(base, ast.Name) else getattr(base, "attr", "")
+            if name in {"Protocol", "ABC"}:
+                names.append(f"{_module_name_for_path(py_file, root)}.{node.name}")
+                break
     return names
+
+
+def _registers_routes(source: str) -> bool:
+    verbs = {"get", "post", "put", "patch", "delete", "options", "head", "api_route", "route"}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in {
+            "add_api_route", "add_route"
+        }:
+            return True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for decorator in node.decorator_list:
+                if (
+                    isinstance(decorator, ast.Call)
+                    and isinstance(decorator.func, ast.Attribute)
+                    and decorator.func.attr in verbs
+                ):
+                    return True
+    return False
+
 
 class ArchitectureAndBoundaryTests(unittest.TestCase):
     def test_modules_have_root_contracts_domain_features_and_database(self) -> None:
@@ -418,14 +453,18 @@ class ArchitectureAndBoundaryTests(unittest.TestCase):
                         violations.append(f"{_module_name_for_path(py_file)}.{node.name}")
         self.assertEqual([], violations, f"Use the module Db class and plain handlers: {violations}")
 
+    def test_route_detection_handles_renamed_routers_and_direct_calls(self) -> None:
+        self.assertTrue(_registers_routes("@api.get('/')\nasync def index(): pass"))
+        self.assertTrue(_registers_routes("api.add_api_route('/', index)"))
+        self.assertFalse(_registers_routes("# @router.get('/')\nvalues.get('key')"))
+
     def test_only_features_register_http_routes(self) -> None:
-        route_re = re.compile(r"@router\.(?:get|post|put|patch|delete)\(")
         violations: list[str] = []
         for m in MODULES:
             for py_file in sorted((MODULES_DIR / m).rglob("*.py")):
                 if _module_area(_module_name_for_path(py_file)) == (m, "features"):
                     continue
-                if route_re.search(py_file.read_text(encoding="utf-8")):
+                if _registers_routes(py_file.read_text(encoding="utf-8")):
                     violations.append(_module_name_for_path(py_file))
 
         self.assertEqual([], violations, f"HTTP routes belong in features/: {violations}")
@@ -596,13 +635,11 @@ class SqlSchemaPerModuleTests(unittest.TestCase):
     def test_inventory_stock_reservation_uses_ordered_for_update_lock_and_xmin(self) -> None:
         if "inventory" not in MODULES:
             return
-        inv_infra = "\n".join(
-            f.read_text(encoding="utf-8") for f in _iter_layer_files(MODULES_DIR / "inventory", "database")
-        )
-        self.assertIn("FROM inventory.stock_items", inv_infra)
-        self.assertIn("ORDER BY product_id", inv_infra)
-        self.assertIn("FOR UPDATE", inv_infra)
-        self.assertIn("xmin", inv_infra)
+        from modular_monolith.modules.inventory.database.inventory_db import InventoryDb
+
+        query = " ".join(InventoryDb._STOCK_SELECT_FOR_UPDATE.split())
+        self.assertIn("xmin::text AS row_version FROM inventory.stock_items", query)
+        self.assertIn("WHERE product_id = ANY(%s) ORDER BY product_id FOR UPDATE", query)
 
 
 class UnregisteredModuleTests(unittest.TestCase):
@@ -631,6 +668,17 @@ class UnregisteredModuleTests(unittest.TestCase):
         modules = _discover_modules(self.modules_dir)
         sql = [v for mod in modules for v in _scan_sql(self.modules_dir, mod, modules)[1]]
         return _layout_violations(self.modules_dir, modules) + _isolation_violations(self.root, modules) + sql
+
+    def test_aliased_and_generic_abstractions_are_detected(self) -> None:
+        self._write(
+            "base.py",
+            "from typing import Protocol as Port\nfrom abc import ABC as Base\n"
+            "class Reader(Port[T]): pass\nclass Writer(Base): pass\nclass Store(dict[str, int]): pass",
+        )
+        self.assertEqual(
+            ["modular_monolith.modules.base.Reader", "modular_monolith.modules.base.Writer"],
+            _abstractions(self.modules_dir / "base.py", self.root),
+        )
 
     def test_a_clean_module_passes(self) -> None:
         self._write_module(
@@ -672,6 +720,8 @@ class UnregisteredModuleTests(unittest.TestCase):
             "import modular_monolith.common.domain\nx: modular_monolith.modules.purchase_orders.domain.PurchaseOrder",
             "from modular_monolith import modules as m\nm.purchase_orders.domain.PurchaseOrder()",
             "import importlib\nimportlib.import_module('modular_monolith.modules.purchase_orders.domain')",
+            "from importlib import import_module as load\nload('modular_monolith.modules.purchase_orders.domain')",
+            "from builtins import __import__ as load\nload('modular_monolith.modules.purchase_orders.domain')",
         ):
             with self.subTest(imports):
                 self._write_module("billing", "billing", imports, "")

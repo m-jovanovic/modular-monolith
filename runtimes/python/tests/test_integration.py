@@ -1032,8 +1032,8 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         all_stock = self.client.get("/api/inventory/stock", params={"pageSize": 2}).json()
         self.assertEqual((1, 2, 2), (all_stock["page"], all_stock["pageSize"], len(all_stock["items"])))
         self.assertTrue(all_stock["hasNextPage"])
-        low = self.client.get("/api/inventory/stock", params={"lowStockOnly": True}).json()
-        self.assertTrue(all(item["isLowStock"] for item in low["items"]))
+        low_filter = {"lowStockOnly": True, "search": sku}
+        self.assertEqual([], self.client.get("/api/inventory/stock", params=low_filter).json()["items"])
         found = self.client.get("/api/inventory/stock", params={"search": f" {sku.lower()} "}).json()
         self.assertEqual([product_id], [item["productId"] for item in found["items"]])
         for path in ("orders", "shipments", "inventory/stock", "inventory/purchase-orders", "users"):
@@ -1120,6 +1120,12 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         s = self.client.get(f"/api/inventory/stock/{product_id}").json()
         self.assertEqual(3, s["quantityOnHand"])
         self.assertTrue(s["isLowStock"])
+
+        low = self.client.get("/api/inventory/stock", params=low_filter).json()
+        self.assertEqual([(product_id, True)], [(item["productId"], item["isLowStock"]) for item in low["items"]])
+        page = self.client.get("/api/inventory/stock", params={"lowStockOnly": True}).json()
+        self.assertTrue(page["items"])
+        self.assertTrue(all(item["isLowStock"] for item in page["items"]))
 
         # Movements endpoint (auth + filtered)
         self._expect_status(401, "GET", "/api/inventory/movements")
@@ -1210,6 +1216,7 @@ class PostgresApiIntegrationTests(unittest.TestCase):
             )
         )
         self.assertIsNotNone(shipment)
+        self.assertEqual("Receiving Dock A", shipment["recipientName"])
         self.assertEqual(confirmed["items"][0]["productName"], shipment["items"][0]["productName"])
         shipment_id = shipment["id"]
 
@@ -1524,6 +1531,16 @@ class PostgresApiIntegrationTests(unittest.TestCase):
         self.assertIn(lost.json()["title"], ("Shipments.ChangedConcurrently", "Shipments.InvalidTransition"))
         self.assertEqual(1, _dispatched_event_count(shipment["id"]))
 
+        def _committed() -> bool:
+            stock = self.client.get(f"/api/inventory/stock/{product_id}").json()
+            return (stock["quantityOnHand"], stock["quantityReserved"]) == (8, 0)
+
+        self.assertTrue(_poll_until(_committed), "Dispatch must commit exactly the two reserved units")
+        movements = self.client.get(
+            "/api/inventory/movements", headers=self.warehouse_headers, params={"productId": product_id}
+        ).json()
+        self.assertEqual([-2], [m["quantityDelta"] for m in movements if m["movementType"] == "Dispatched"])
+
     def test_11_reads_apply_each_optional_filter_only_when_it_is_set(self) -> None:
         product_id, sku = self._create_active_product_and_wait_stock(sku_prefix="FILTER", initial_stock=5)
         category_id = self.client.get(f"/api/catalog/products/{product_id}").json()["categoryId"]
@@ -1749,11 +1766,21 @@ class PostgresApiIntegrationTests(unittest.TestCase):
                         "exp": exp,
                     }
                 )
-                r1 = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok1}"})
-                self.assertEqual(200, r1.status_code)
-                self.assertEqual("Alan", r1.json()["firstName"])
-                r1_cached = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok1}"})
-                self.assertEqual(200, r1_cached.status_code)
+                from modular_monolith.modules.users.features.get_user_permissions import GetUserPermissionsQueryHandler
+
+                with patch.object(
+                    GetUserPermissionsQueryHandler, "handle", autospec=True,
+                    side_effect=GetUserPermissionsQueryHandler.handle
+                ) as lookups:
+                    r1 = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok1}"})
+                    self.assertEqual(200, r1.status_code)
+                    self.assertEqual("Alan", r1.json()["firstName"])
+                    # The first request queries the missing identity and then the newly provisioned one.
+                    self.assertEqual(2, lookups.await_count)
+                    r1_cached = client.get("/api/users/me", headers={"Authorization": f"Bearer {tok1}"})
+                    self.assertEqual(200, r1_cached.status_code)
+                    self.assertEqual(r1.json(), r1_cached.json())
+                    self.assertEqual(2, lookups.await_count)
 
                 # Case 2: full name split ("Grace Hopper")
                 sub2 = f"oidc-sub-{uuid4().hex[:8]}"
@@ -2317,7 +2344,10 @@ class OutboxWorkersTests(unittest.IsolatedAsyncioTestCase):
             ran.clear()
             self.assertTrue(await retry_failed_message([only_one], "OutboxWorkersTest", poison.id))
             await only_one.process_pending()
-            self.assertIn("second", ran)
+            self.assertEqual(["second"], ran)
+            failed_again = next(m for m in await list_failed_messages([only_one]) if m.id == poison.id)
+            self.assertTrue(failed_again.is_parked)
+            self.assertEqual("always fails", failed_again.error)
 
     async def test_one_worker_and_one_consumer_handle_events_in_outbox_order(self) -> None:
         from modular_monolith.common.event_bus import EventBusConfig, EventBusOptions, create_event_bus
@@ -2410,6 +2440,32 @@ class OrderSagaOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
                 (order_id,),
             )
             return dict(await cur.fetchone())
+
+    async def test_missing_order_callbacks_succeed_without_creating_an_order(self) -> None:
+        from modular_monolith.common.kernel import system_clock
+        from modular_monolith.modules.orders.features.confirm_order_cancellation import (
+            ConfirmOrderCancellationCommandHandler,
+        )
+        from modular_monolith.modules.orders.features.confirm_order_stock import ConfirmOrderStockCommandHandler
+        from modular_monolith.modules.orders.features.mark_order_delivered import MarkOrderDeliveredCommandHandler
+        from modular_monolith.modules.orders.features.mark_order_fulfilment_started import (
+            MarkOrderFulfilmentStartedCommandHandler,
+        )
+        from modular_monolith.modules.orders.features.mark_order_shipped import MarkOrderShippedCommandHandler
+        from modular_monolith.modules.orders.features.reject_order_stock import RejectOrderStockCommandHandler
+
+        missing = uuid4()
+        async with self.db.transaction_scope():
+            for callback in (
+                await ConfirmOrderStockCommandHandler(system_clock, self.db).handle(missing),
+                await RejectOrderStockCommandHandler(system_clock, self.db).handle(missing, "No stock"),
+                await MarkOrderFulfilmentStartedCommandHandler(system_clock, self.db).handle(missing),
+                await MarkOrderShippedCommandHandler(system_clock, self.db).handle(missing, "UPS", "TRK"),
+                await MarkOrderDeliveredCommandHandler(system_clock, self.db).handle(missing),
+                await ConfirmOrderCancellationCommandHandler(system_clock, self.db).handle(missing),
+            ):
+                self.assertTrue(callback.is_success)
+            self.assertIsNone(await self.db.get_order(missing))
 
     async def test_dispatched_after_delivered_persists_carrier_and_tracking_code(self) -> None:
         from modular_monolith.common.domain import utc_now
@@ -2647,18 +2703,9 @@ class InventoryDiscontinuedOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
         async with self.db.transaction_scope():
             await self._discontinue(product_id)
             discontinued.set()
-            # The tombstone is not committed yet; the published handler has to wait for the product lock.
-            async with self.pool.connection() as observer:
-                while True:
-                    cur = await observer.execute(
-                        "SELECT COUNT(*) AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
-                        "WHERE l.locktype = 'advisory' AND NOT l.granted AND a.query LIKE %s",
-                        ("%pg_advisory_xact_lock%",),
-                    )
-                    if (await cur.fetchone())["n"] > 0:
-                        break
-                    self.assertFalse(publish.done(), "The published handler did not wait for the product lock.")
-                    await asyncio.sleep(0.01)
+            await _wait_until_blocked_on(
+                self, self.pool, self.db.require_scope().conn, "pg_advisory_xact_lock", publish
+            )
             self.assertEqual([], (await self._state(product_id))["items"])
 
         await publish
@@ -2727,6 +2774,15 @@ class CustomerProjectionOutOfOrderTests(unittest.IsolatedAsyncioTestCase):
             await handler.handle(event)
         row = await self._row()
         return row[:4] if row is not None else None
+
+    async def test_two_profile_writes_in_one_transaction_commit_only_the_latest_profile(self) -> None:
+        async with self.db.transaction_scope():
+            await self.registered_handler.handle(self._registered(self.T1, "Ada", "Byron"))
+            await self.updated_handler.handle(self._updated(self.T2, "Ada", "Lovelace"))
+            customer = await self.db.get_customer(self.user_id)
+            self.assertEqual("Lovelace", customer.last_name)
+            self.assertIsNone(await self._row())
+        self.assertEqual((self.email, "Ada", "Lovelace", self.T2), (await self._row())[:4])
 
     async def test_profile_updated_before_registered_keeps_the_updated_name(self) -> None:
         self.assertIsNone(await self._row())
@@ -2881,7 +2937,7 @@ class UserProfileUpdateLockTests(unittest.IsolatedAsyncioTestCase):
         async with pool.connection() as holder, holder.transaction():
             await holder.execute("SELECT id FROM users.users WHERE id = %s FOR UPDATE", (user_id,))
             update = asyncio.create_task(_update_profile())
-            await _wait_until_blocked_on(self, pool, "users.users", update)
+            await _wait_until_blocked_on(self, pool, holder, "users.users", update)
             released_at = utc_now()
 
         with self.assertRaises(_Rollback):
@@ -2896,16 +2952,17 @@ class UserProfileUpdateLockTests(unittest.IsolatedAsyncioTestCase):
             await conn.execute("DELETE FROM users.users WHERE id = %s", (user_id,))
 
 
-async def _wait_until_blocked_on(test: unittest.TestCase, pool: Any, table: str, task: asyncio.Task[Any]) -> None:
-    """Returns once a statement touching `table` waits for a lock, failing if `task` finished first."""
-    async with pool.connection() as observer:
+async def _wait_until_blocked_on(
+    test: unittest.TestCase, pool: Any, holder: Any, table: str, task: asyncio.Task[Any]
+) -> None:
+    async with asyncio.timeout(5), pool.connection() as observer:
         while True:
             cur = await observer.execute(
-                "SELECT COUNT(*) AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
-                "WHERE NOT l.granted AND a.query LIKE %s",
-                (f"%{table}%",),
+                "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' "
+                "AND %s = ANY(pg_blocking_pids(pid)) AND query LIKE %s",
+                (holder.info.backend_pid, f"%{table}%"),
             )
-            if (await cur.fetchone())["n"] > 0:
+            if await cur.fetchone():
                 return
             test.assertFalse(task.done(), f"The command did not wait for the {table} row lock.")
             await asyncio.sleep(0.01)
@@ -2976,7 +3033,7 @@ class CommandRowLockAndUniqueRaceTests(unittest.IsolatedAsyncioTestCase):
                     ("SELECT id FROM users.users WHERE id IN (%s, %s)", (first, second)),
                 )
             )
-            await asyncio.wait_for(_wait_until_blocked_on(self, self.pool, "pg_advisory_xact_lock", read), 5)
+            await _wait_until_blocked_on(self, self.pool, writer, "pg_advisory_xact_lock", read)
             await writer.execute(
                 "INSERT INTO users.users (id, email, first_name, last_name, identity_id, is_active, created_at_utc) "
                 "VALUES (%s, %s, 'Ada', 'Byron', %s, TRUE, now())",
@@ -3006,7 +3063,7 @@ class CommandRowLockAndUniqueRaceTests(unittest.IsolatedAsyncioTestCase):
         async with self.pool.connection() as holder, holder.transaction():
             await holder.execute("SELECT id FROM catalog.products WHERE id = %s FOR UPDATE", (product_id,))
             update = asyncio.create_task(update_price(UpdateProductPriceCommand(product_id, Decimal("12.50"))))
-            await _wait_until_blocked_on(self, self.pool, "catalog.products", update)
+            await _wait_until_blocked_on(self, self.pool, holder, "catalog.products", update)
             await holder.execute("UPDATE catalog.products SET status = 'Discontinued' WHERE id = %s", (product_id,))
 
         res = await update
@@ -3042,7 +3099,7 @@ class CommandRowLockAndUniqueRaceTests(unittest.IsolatedAsyncioTestCase):
         async with self.pool.connection() as holder, holder.transaction():
             await holder.execute("SELECT id FROM users.users WHERE id = %s FOR UPDATE", (user_id,))
             change = asyncio.create_task(handler.handle(ChangeUserRoleCommand(user_id, "WarehouseOperator")))
-            await _wait_until_blocked_on(self, self.pool, "users.users", change)
+            await _wait_until_blocked_on(self, self.pool, holder, "users.users", change)
             await holder.execute("UPDATE users.users SET first_name = 'Grace' WHERE id = %s", (user_id,))
 
         self.assertTrue((await change).is_success)
@@ -3605,6 +3662,21 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             await bus.start()
             self.addAsyncCleanup(bus.stop)
 
+            from modular_monolith.api.main import _seed_demo_workspace
+
+            async def _seeded_rows() -> list[dict[str, Any]]:
+                await _seed_demo_workspace(users_app, catalog_app)
+                return await qe.fetch_all(
+                    "SELECT 'user' AS kind, u.id, u.email AS name, r.role_name AS role FROM users.users u "
+                    "JOIN users.user_roles r ON r.user_id = u.id "
+                    "UNION ALL SELECT 'category', id, slug, NULL FROM catalog.categories "
+                    "UNION ALL SELECT 'product', id, sku, NULL FROM catalog.products ORDER BY 1, 2, 4"
+                )
+
+            seeded = await _seeded_rows()
+            self.assertEqual({"user", "category", "product"}, {row["kind"] for row in seeded})
+            self.assertEqual(seeded, await _seeded_rows())
+
             with self.assertRaises(ValueError):
                 await users_app.seed_user(
                     RegisterUserCommand(
@@ -3819,9 +3891,16 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             p_id = uuid4()
             async with inv_db.transaction_scope():
                 self.assertEqual({}, await inv_db.get_by_product_ids_for_update([]))
-                await prov_h.handle(ProvisionStockItemCommand(p_id, f"EDGE-{p_id.hex[:6]}", "Edge", 5, 1))
-                # Idempotent second provision
-                await prov_h.handle(ProvisionStockItemCommand(p_id, f"EDGE-{p_id.hex[:6]}", "Edge", 5, 1))
+                provision_item = ProvisionStockItemCommand(p_id, f"EDGE-{p_id.hex[:6]}", "Edge", 5, 1)
+                self.assertTrue((await prov_h.handle(provision_item)).is_success)
+                self.assertTrue((await prov_h.handle(provision_item)).is_success)
+            self.assertEqual(
+                [{"movement_type": "InitialStock", "quantity_delta": 5}],
+                await qe.fetch_all(
+                    "SELECT movement_type, quantity_delta FROM inventory.stock_movements WHERE product_id = %s",
+                    (p_id,),
+                ),
+            )
 
             # Direct update when row_version is None + optimistic concurrency xmin failure
             async with inv_db.transaction_scope():
@@ -3926,14 +4005,15 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreaterEqual(await purger.purge_expired(), 2)
             async with pool.connection() as conn, conn.cursor() as cur:
                 await cur.execute(
-                    "SELECT (SELECT COUNT(*) FROM orders.outbox_messages WHERE id IN (%s, %s)) AS outbox, "
+                    "SELECT (SELECT COUNT(*) FROM orders.outbox_messages WHERE id = %s) AS expired, "
+                    "(SELECT COUNT(*) FROM orders.outbox_messages WHERE id = %s) AS fresh, "
                     "(SELECT COUNT(*) FROM orders.outbox_message_consumers WHERE outbox_message_id = %s) AS oc, "
                     "(SELECT COUNT(*) FROM orders.inbox_messages WHERE id = %s) AS inbox, "
                     "(SELECT COUNT(*) FROM orders.inbox_message_consumers WHERE inbox_message_id = %s) AS ic",
                     (old_out, fresh_out, old_out, old_in, old_in),
                 )
                 counts = await cur.fetchone()
-            self.assertEqual({"outbox": 1, "oc": 0, "inbox": 0, "ic": 0}, dict(counts))
+            self.assertEqual({"expired": 0, "fresh": 1, "oc": 0, "inbox": 0, "ic": 0}, dict(counts))
 
             # Shipments handler edge cases: idempotent create + cancel missing / dispatched shipment
             create_ship_h = CreateShipmentForOrderCommandHandler(clock, ship_db)
@@ -3955,12 +4035,24 @@ class InfrastructureAndHandlerEdgeCaseTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(s1.value, s2.value)
                 ship_obj = await ship_db.get_shipment_by_order_id(so_id)
                 assert ship_obj is not None
-                ship_obj.dispatch("UPS", "TRK-EDGE", utc_now())
+                self.assertTrue(ship_obj.dispatch("UPS", "TRK-EDGE", utc_now()).is_success)
                 ship_db.update_shipment(ship_obj)
                 await ship_db.save_changes()
                 # Cancel after dispatch is a graceful no-op
                 late = CancelShipmentByOrderCommand(order_id=so_id, order_number="ORD-X")
                 self.assertTrue((await cancel_ship_h.handle(late)).is_success)
+            self.assertEqual(
+                {"status": "Dispatched", "tracking_code": "TRK-EDGE", "cancelled": False, "accepted": False},
+                await qe.fetch_one(
+                    "SELECT status, tracking_code, "
+                    "EXISTS(SELECT FROM shipments.cancelled_orders WHERE order_id = s.order_id) AS cancelled, "
+                    "EXISTS(SELECT FROM shipments.outbox_messages "
+                    "WHERE type = 'OrderCancellationAcceptedDomainEvent.v1' "
+                    "AND content->>'orderId' = s.order_id::text) AS accepted "
+                    "FROM shipments.shipments s WHERE id = %s",
+                    (s1.value,),
+                ),
+            )
 
             # A status change that loses a race is refused: the write only lands on the status it read.
             def _deliver_after_a_competing_change(shipment: Any) -> Any:
