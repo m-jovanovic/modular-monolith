@@ -44,9 +44,9 @@ func (h *UpdateProductDetailsHandler) Handle(ctx context.Context, cmd UpdateProd
 }
 
 type updateProductDetailsRequest struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	WeightGrams int32  `json:"weightGrams"`
+	Name        string  `json:"name"`
+	Description *string `json:"description"`
+	WeightGrams int32   `json:"weightGrams"`
 }
 
 func UpdateProductDetailsEndpoint(h *UpdateProductDetailsHandler) http.HandlerFunc {
@@ -63,7 +63,7 @@ func UpdateProductDetailsEndpoint(h *UpdateProductDetailsHandler) http.HandlerFu
 		res, err := h.Handle(r.Context(), UpdateProductDetailsCommand{
 			ProductID:   id,
 			Name:        req.Name,
-			Description: req.Description,
+			Description: web.StringOr(req.Description, ""),
 			WeightGrams: int(req.WeightGrams),
 		})
 		web.WriteNoContent(w, res, err)

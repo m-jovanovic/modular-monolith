@@ -763,6 +763,10 @@ class FullStackIntegrationTests {
                 authEntity(buyerToken, null), JsonNode.class);
         assertEquals(HttpStatus.OK, happyOrder.getStatusCode());
         assertEquals("Confirmed", happyOrder.getBody().get("status").asString());
+        JsonNode items = happyOrder.getBody().get("items");
+        assertEquals(1, items.size());
+        assertEquals(usdProdId.toString(), items.get(0).get("productId").asString());
+        assertEquals(3, items.get(0).get("quantity").asInt());
         assertEquals("Warehouse Receiving", jdbcTemplate.queryForObject(
                 "SELECT recipient_name FROM shipments.shipments WHERE order_id = ?", String.class, happyOrderId));
         assertEquals(0, new BigDecimal("750.00").compareTo(happyOrder.getBody().get("totalAmount").decimalValue()));
@@ -793,6 +797,11 @@ class FullStackIntegrationTests {
         assertNotNull(shipmentId);
         assertEquals(HttpStatus.OK, exchange("/api/shipments?status=Pending", HttpMethod.GET,
                 authEntity(warehouseToken, null), JsonNode.class).getStatusCode());
+        JsonNode page = exchange("/api/shipments?status=Pending&page=1&pageSize=1&search="
+                        + happyOrder.getBody().get("orderNumber").asString(),
+                HttpMethod.GET, authEntity(buyerToken, null), JsonNode.class).getBody();
+        assertEquals(1, page.get("totalCount").asInt());
+        assertEquals(shipmentId.toString(), page.get("items").get(0).get("id").asString());
         assertEquals(HttpStatus.OK, exchange("/api/shipments/" + shipmentId, HttpMethod.GET,
                 authEntity(warehouseToken, null), JsonNode.class).getStatusCode());
         assertEquals(HttpStatus.NOT_FOUND, exchange("/api/shipments/" + UUID.randomUUID(), HttpMethod.GET,

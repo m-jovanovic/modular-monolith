@@ -58,7 +58,8 @@ class KernelConfigTests {
         val config = config(
             "PORT" to " ", "ASPNETCORE_HTTP_PORTS" to " 9000 ", "APP_ENV" to "development",
             "Database__ApplyMigrationsOnStartup" to "false", "DATABASE_SEED_DEMO_DATA" to "1",
-            "Jwt__ExpirationInMinutes" to "soon", "Cors__AllowedOrigins__0" to "https://a.example",
+            "Jwt__ExpirationInMinutes" to " ", "JWT_EXPIRATION_MINUTES" to " 45 ",
+            "Cors__AllowedOrigins__0" to "https://a.example",
             "Cors__AllowedOrigins__2" to "https://b.example", "EventBus__ChannelCapacity" to "1",
             "EventBus__ConsumerConcurrency" to "0", "ForwardedHeaders__TrustedProxies" to "10.0.0.0/8",
         )
@@ -66,7 +67,7 @@ class KernelConfigTests {
         assertTrue(config.isDevelopment)
         assertFalse(config.applyMigrationsOnStartup)
         assertTrue(config.seedDemoData)
-        assertEquals(60, config.jwt.expirationMinutes)
+        assertEquals(45, config.jwt.expirationMinutes)
         assertEquals(setOf("https://a.example", "https://b.example"), config.corsOrigins)
         assertEquals(16, config.eventBus.channelCapacity)
         assertEquals(1, config.eventBus.consumerConcurrency)
@@ -113,6 +114,39 @@ class KernelConfigTests {
         assertEquals("jdbc:postgresql://localhost:5432/modular_monolith", AppConfig.parseDatabase("").jdbcUrl)
         assertEquals("jdbc:postgresql://x/y", AppConfig.parseDatabase("jdbc:postgresql://x/y").jdbcUrl)
         assertEquals("jdbc:postgresql://c:5432/e", config("ConnectionStrings__Database" to "Host=c;Database=e").database.jdbcUrl)
+    }
+
+    @Test
+    fun keepsServiceNamesAndCredentialsWhenParsingDatabaseUrls() {
+        for (key in listOf("DATABASE_URL", "ConnectionStrings__Database")) {
+            val database = config(key to "postgres://u%40x:p+%3A%40@test_db:5433/isolated?sslmode=require").database
+            assertEquals("jdbc:postgresql://test_db:5433/isolated?sslmode=require", database.jdbcUrl)
+            assertEquals("u@x", database.username)
+            assertEquals("p+:@", database.password)
+        }
+        assertEquals("jdbc:postgresql://test_db:5432/app", AppConfig.parseDatabase("postgresql://test_db/app").jdbcUrl)
+        assertEquals("jdbc:postgresql://[::1]:5432/app", AppConfig.parseDatabase("postgres://[::1]/app").jdbcUrl)
+        assertEquals("jdbc:postgresql://[::1]:5433/app", AppConfig.parseDatabase("postgres://[::1]:5433/app").jdbcUrl)
+        for (address in listOf("", "test_db:bad", "test_db:0", "test_db:65536")) {
+            val bad = assertFailsWith<IllegalStateException> { AppConfig.parseDatabase("postgres://u:secret@$address/app") }
+            assertFalse(bad.message.orEmpty().contains("secret"))
+        }
+        assertFailsWith<IllegalStateException> { AppConfig.parseDatabase("postgres:///app") }
+    }
+
+    @Test
+    fun rejectsMalformedNumbersByTheSelectedSettingName() {
+        for ((key, value) in listOf(
+            "Outbox__MaxAttempts" to "oops",
+            "Jwt__ExpirationInMinutes" to "soon",
+            "JWT_EXPIRATION_MINUTES" to "1.5",
+            "ASPNETCORE_HTTP_PORTS" to "2147483648",
+        )) {
+            refuses(key, mapOf("JWT_SECRET_KEY" to secret, key to value))
+        }
+        assertEquals(10, config("Outbox__MaxAttempts" to " ").outbox.maxAttempts)
+        assertEquals(9000, config("PORT" to "9000", "ASPNETCORE_HTTP_PORTS" to "bad").port)
+        refuses("PORT", mapOf("JWT_SECRET_KEY" to secret, "PORT" to "bad", "ASPNETCORE_HTTP_PORTS" to "9000"))
     }
 
     @Test

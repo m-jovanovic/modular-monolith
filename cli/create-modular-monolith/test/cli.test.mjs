@@ -55,8 +55,15 @@ function checkProjectInstructions(targetDir) {
   assert.deepEqual(readOnlySchemas.map((entry) => entry.name), []);
 }
 
-function toolMajorVersion(cmd, args, pattern) {
-  const { stdout, stderr, status } = spawnSync(cmd, args, { encoding: "utf8" });
+// On Windows these tools normally ship as mvn.cmd and gradle.bat. Only pass fixed test arguments.
+function toolCommand(cmd, args, platform = process.platform) {
+  return platform === "win32" && (cmd === "mvn" || cmd === "gradle")
+    ? ["cmd.exe", ["/d", "/s", "/c", cmd, ...args]]
+    : [cmd, args];
+}
+
+function toolMajorVersion(cmd, args, pattern, env = process.env) {
+  const { stdout, stderr, status } = spawnSync(...toolCommand(cmd, args), { encoding: "utf8", env });
   if (status !== 0) return 0;
   const match = pattern.exec(stdout + stderr);
   return match ? Number(match[1]) : 0;
@@ -65,6 +72,23 @@ function toolMajorVersion(cmd, args, pattern) {
 it("reads the version a successful JDK probe writes to stderr", () => {
   const args = ["-e", "console.error('openjdk version \"27\"')"];
   assert.equal(toolMajorVersion(process.execPath, args, /version "(\d+)/), 27);
+});
+
+it("detects and launches Maven and Gradle through Windows command shims", async () => {
+  for (const [tool, ext, version, pattern, major] of [
+    ["mvn", "cmd", "Apache Maven 3.10.2", /Apache Maven (\d+)/, 3],
+    ["gradle", "bat", "Gradle 9.8.1", /Gradle (\d+)/, 9],
+  ]) {
+    const args = ["-v"];
+    assert.deepEqual(toolCommand(tool, args, "win32"), ["cmd.exe", ["/d", "/s", "/c", tool, "-v"]]);
+    assert.deepEqual(toolCommand(tool, args, "linux"), [tool, args]);
+    if (process.platform !== "win32") continue;
+    fs.writeFileSync(path.join(TMP_ROOT, tool + "." + ext), "@echo off\r\nif %1==-v (echo " + version + ") else (echo %*)\r\n");
+    const env = { ...process.env, PATH: TMP_ROOT + path.delimiter + process.env.PATH };
+    assert.equal(toolMajorVersion(tool, args, pattern, env), major);
+    const { stdout } = await execFileAsync(...toolCommand(tool, ["-q", "test"]), { cwd: TMP_ROOT, env });
+    assert.equal(stdout.trim(), "-q test");
+  }
 });
 
 const HAS_CARGO = toolMajorVersion("cargo", ["--version"], /cargo (\d+)/) > 0;
@@ -176,8 +200,9 @@ describe("create-modular-monolith CLI", () => {
       assert.equal(fs.existsSync(path.join(targetDir, "Dockerfile")), true);
       assert.equal(fs.existsSync(path.join(targetDir, "verify.ps1")), true);
       assert.equal(fs.existsSync(path.join(targetDir, "verify.sh")), true);
-      assert.equal(fs.existsSync(path.join(targetDir, "infra", "gateway", "traefik.yml")), true);
-      assert.equal(fs.existsSync(path.join(targetDir, "infra", "gateway", "dynamic", "routes.yml")), true);
+      for (const file of ["traefik.yml", "dynamic/routes.yml", "verify.mjs", "probes.mjs"]) {
+        assert.ok(fs.existsSync(path.join(targetDir, "infra", "gateway", file)), file);
+      }
       assert.equal(fs.existsSync(path.join(targetDir, "CLAUDE.md")), true);
       assert.equal(fs.existsSync(path.join(targetDir, ".mcp.json")), true);
       assert.equal(
@@ -215,6 +240,8 @@ describe("create-modular-monolith CLI", () => {
       assert.equal(compose.includes("  web:"), false);
 
       if (runtime === "rust") {
+        assert.match(fs.readFileSync(path.join(targetDir, "verify.sh"), "utf8"), /^MIN_LINE_COVERAGE=60$/m);
+        assert.match(fs.readFileSync(path.join(targetDir, "verify.ps1"), "utf8"), /^\$MinLineCoverage = 60$/m);
         const seed = fs.readFileSync(path.join(targetDir, "crates/modular-monolith-api/src/seed.rs"), "utf8");
         assert.match(seed, /users\.seed_demo_users\(/);
         assert.equal(fs.existsSync(path.join(targetDir, "crates/modules/src/catalog")), false);
@@ -329,12 +356,12 @@ describe("create-modular-monolith CLI", () => {
 
     it("compiles and passes ArchUnit and unit tests on the scaffolded Java skeleton", { skip: !HAS_JDK25_MAVEN && "JDK 25+ and Maven not installed" }, async () => {
       const skelJava = await scaffoldSkeleton("java", "verify");
-      await execFileAsync("mvn", ["-B", "-q", "test"], { cwd: skelJava, maxBuffer: 50 * 1024 * 1024 });
+      await execFileAsync(...toolCommand("mvn", ["-B", "-q", "test"]), { cwd: skelJava, maxBuffer: 50 * 1024 * 1024 });
     });
 
     it("compiles and passes Konsist and unit tests on the scaffolded Kotlin skeleton", { skip: !HAS_JDK27_GRADLE && "JDK 27+ and Gradle not installed" }, async () => {
       const skelKotlin = await scaffoldSkeleton("kotlin", "verify");
-      await execFileAsync("gradle", ["--no-daemon", "-q", "test"], {
+      await execFileAsync(...toolCommand("gradle", ["--no-daemon", "-q", "test"]), {
         cwd: skelKotlin,
         maxBuffer: 50 * 1024 * 1024,
       });

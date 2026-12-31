@@ -90,6 +90,7 @@ jobs:
             web:
               - 'web/**'
               - 'infra/gateway/**'
+              - 'tests/scripts/gateway.test.mjs'
             cli:
               - 'cli/**'
               - 'tests/scripts/generated-admin.sh'
@@ -367,6 +368,7 @@ jobs:
           LOG_DIR="$(mktemp -d)"
           trap 'rm -rf "$LOG_DIR"' EXIT
 
+          node --test tests/scripts/gateway.test.mjs
           docker pull -q traefik:v3.8 >/dev/null 2>&1 &
           PID_PULL=$!
 

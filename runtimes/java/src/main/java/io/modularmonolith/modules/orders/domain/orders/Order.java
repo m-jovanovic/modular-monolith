@@ -21,7 +21,6 @@ public final class Order extends Entity {
 
     public record OrderItem(
             UUID id,
-            UUID orderId,
             UUID productId,
             String sku,
             String productName,
@@ -100,7 +99,7 @@ public final class Order extends Entity {
                 return Result.failure(OrderErrors.AMOUNT_TOO_LARGE);
             }
             o.items.add(new OrderItem(
-                    Uuids.newUuid(), orderId, line.productId(), line.sku(), line.productName(),
+                    Uuids.newUuid(), line.productId(), line.sku(), line.productName(),
                     line.quantity(), line.unitPrice(), lineTotal));
             sum = sum.add(lineTotal);
         }

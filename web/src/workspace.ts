@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PagedList, PurchaseOrder } from './api';
 
 export type ReadPage<T> = (page: number, signal: AbortSignal) => Promise<PagedList<T>>;
@@ -172,7 +172,8 @@ export function useList<T extends { id: string }>(
     // `read` is new on every render. The key and the version say when its answer changes.
   }, [key, version, enabled]);
 
-  useEffect(() => {
+  // A reconnect can arrive as soon as the error is visible, before passive effects run.
+  useLayoutEffect(() => {
     if (!failed) return;
     const retry = () => (failed === 'page' ? more() : reload());
     window.addEventListener('online', retry);

@@ -377,7 +377,7 @@ func (w *faultWorkload) run(step string) {
 		w.call(http.MethodGet, "/api/orders/"+shippedOrderID, w.buyer, nil)
 	}
 
-	if w.strict && (userID == "" || productID == "" || shippedOrderID == "" || cancelledOrderID == "" || !delivered || purchaseOrderID == "") {
+	if w.strict && (userID == "" || productID == "" || draftID == "" || shippedOrderID == "" || cancelledOrderID == "" || !delivered || purchaseOrderID == "") {
 		w.t.Fatalf("[%s] the workload did not complete on a healthy database", step)
 	}
 }

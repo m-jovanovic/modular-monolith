@@ -42,8 +42,8 @@ func (h *RestockItemHandler) Handle(ctx context.Context, cmd RestockItemCommand)
 }
 
 type restockRequest struct {
-	Quantity  int32  `json:"quantity"`
-	Reference string `json:"reference"`
+	Quantity  int32   `json:"quantity"`
+	Reference *string `json:"reference"`
 }
 
 func RestockItemEndpoint(h *RestockItemHandler) http.HandlerFunc {
@@ -57,7 +57,7 @@ func RestockItemEndpoint(h *RestockItemHandler) http.HandlerFunc {
 			web.WriteProblem(w, verr)
 			return
 		}
-		res, err := h.Handle(r.Context(), RestockItemCommand{ProductID: productID, Quantity: int(req.Quantity), Reference: req.Reference})
+		res, err := h.Handle(r.Context(), RestockItemCommand{ProductID: productID, Quantity: int(req.Quantity), Reference: web.StringOr(req.Reference, "")})
 		web.WriteNoContent(w, res, err)
 	}
 }

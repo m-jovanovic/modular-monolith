@@ -93,16 +93,16 @@ type createProductRequest struct {
 	CategoryID         uuid.UUID    `json:"categoryId"`
 	SKU                string       `json:"sku"`
 	Name               string       `json:"name"`
-	Description        string       `json:"description"`
+	Description        *string      `json:"description"`
 	UnitPrice          domain.Money `json:"unitPrice"`
-	Currency           string       `json:"currency"`
+	Currency           *string      `json:"currency"`
 	WeightGrams        int32        `json:"weightGrams"`
 	PublishImmediately bool         `json:"publishImmediately"`
 }
 
 func CreateProductEndpoint(h *CreateProductHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		req := createProductRequest{Currency: "USD", PublishImmediately: true}
+		req := createProductRequest{PublishImmediately: true}
 		if verr, ok := web.DecodeJSON(r, &req); !ok {
 			web.WriteProblem(w, verr)
 			return
@@ -112,9 +112,9 @@ func CreateProductEndpoint(h *CreateProductHandler) http.HandlerFunc {
 			CategoryID:         req.CategoryID,
 			SKU:                req.SKU,
 			Name:               req.Name,
-			Description:        req.Description,
+			Description:        web.StringOr(req.Description, ""),
 			UnitPrice:          req.UnitPrice,
-			Currency:           req.Currency,
+			Currency:           web.StringOr(req.Currency, "USD"),
 			WeightGrams:        int(req.WeightGrams),
 			PublishImmediately: req.PublishImmediately,
 		})
